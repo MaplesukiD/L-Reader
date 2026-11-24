@@ -14,7 +14,7 @@ object CachedEngineManager :
     private val logger = KotlinLogging.logger("CachedEngineManager")
 
     override fun onCacheRemove(key: String, value: TextToSpeechProvider<TextToSpeechSource>): Boolean {
-        logger.atDebug { message = "Engine timeout destroy: $key" }
+        logger.debug { "Engine timeout destroy: $key" }
         value.onDestroy()
 
         return super.onCacheRemove(key, value)
@@ -35,7 +35,7 @@ object CachedEngineManager :
     }
 
     fun expireAll() {
-        logger.atDebug { message = "Expire all cached engine" }
+        logger.debug { "Expire all cached engine" }
         cache.removeAll {
             it.onDestroy()
             true

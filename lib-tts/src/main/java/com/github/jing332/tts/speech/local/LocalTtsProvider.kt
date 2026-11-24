@@ -51,6 +51,10 @@ class LocalTtsProvider(
     }
 
     override suspend fun syncPlay(params: SystemParams, source: LocalTtsSource) {
+        com.github.jing332.tts.TtsTrace.log(
+            "LocalTtsProvider.syncPlay head=${params.text.take(30)}",
+            Throwable("syncPlay-caller")
+        )
         tts.play(
             params.text,
             locale = source.locale,
@@ -71,16 +75,27 @@ class LocalTtsProvider(
 
 
     override suspend fun onInit() {
-        mTts = AndroidTtsEngine(context).apply { init(engine) }
-
-        state = EngineState.Initialized
+        val ttsEngine = AndroidTtsEngine(context)
+        val ok = ttsEngine.init(engine)
+        mTts = ttsEngine
+        // 初始化失败必须如实记录：把状态设成 Initialized 会让上层在坏引擎上反复
+        // synthesizeToFile —— 每次都要等超时（几十秒），而且某些机型会直接外放文字
+        state = if (ok) EngineState.Initialized
+        else EngineState.Uninitialized(
+            EngineException("TTS 引擎「$engine」初始化失败（TextToSpeech status=ERROR）")
+        )
+        com.github.jing332.tts.TtsTrace.log("TTS-READY engine='$engine' ok=$ok state=${state::class.simpleName}")
     }
 
     override fun onStop() {
+        // 原实现是空的：导致"停止"按钮只能停播放器，停不掉引擎里正在念的东西
+        runCatching { mTts?.stop() }
     }
 
     override fun onDestroy() {
         mTts?.release()
         mTts = null
+        // 销毁后必须回到未初始化，否则下次请求会拿到空引擎直接失败
+        state = EngineState.Uninitialized()
     }
 }

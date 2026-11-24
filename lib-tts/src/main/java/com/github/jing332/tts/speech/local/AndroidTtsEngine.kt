@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.PipedInputStream
@@ -42,6 +43,12 @@ class AndroidTtsEngine(
 
     private var mTts: TextToSpeech? = null
 
+    /** 只有 TextToSpeech 初始化成功（status=SUCCESS）才允许调用 synthesizeToFile/speak */
+    private var mReady: Boolean = false
+
+    val isReady: Boolean
+        get() = mReady
+
     private var mEngineName: String = ""
 
     /**
@@ -54,7 +61,13 @@ class AndroidTtsEngine(
         }
 
         suspendCancellableCoroutine<Boolean> { continuation ->
+            mReady = false
             mTts = TextToSpeech(context, { status ->
+                mReady = status == TextToSpeech.SUCCESS
+                com.github.jing332.tts.TtsTrace.log(
+                    "TTS-INIT engine='$engineName' status=$status " +
+                            "(0=SUCCESS -1=ERROR 2=TTS_NOT_INSTALLED)"
+                )
                 when (status) {
                     TextToSpeech.SUCCESS -> {
                         continuation.resume(true)
@@ -116,6 +129,9 @@ class AndroidTtsEngine(
 
     /**
      * Generate a wav file for the given text.
+     *
+     * 必须有超时：引擎不回调 onDone/onError 时，这把 mutex 永远拿不回来，
+     * 会连带卡死共用同一把锁的 getStream（表现为听书/合成彻底没反应）。
      */
     suspend fun getFile(
         text: String,
@@ -125,6 +141,7 @@ class AndroidTtsEngine(
         params: AudioParams = AudioParams(),
     ): Result<File, TtsEngineError> = mutex.withLock {
         val tts = mTts ?: return@withLock Err(TtsEngineError.Initialization)
+        if (!mReady) return@withLock Err(TtsEngineError.Initialization)
         coroutineScope {
             val filename = System.currentTimeMillis().toString() + ".wav"
             val file = File(cacheDir, filename)
@@ -145,35 +162,53 @@ class AndroidTtsEngine(
                 return@coroutineScope Err(TtsEngineError.Engine)
             }
 
-            // 使用 suspendCancellableCoroutine 等待合成完成
-            suspendCancellableCoroutine<Result<File, TtsEngineError>> { continuation ->
-                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
+            val result = kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                suspendCancellableCoroutine<Result<File, TtsEngineError>> { continuation ->
+                    tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                        }
+
+                        override fun onDone(utteranceId: String?) {
+                            if (continuation.isActive) continuation.resume(Ok(file))
+                        }
+
+                        override fun onError(utteranceId: String?) {
+                            // 合成出错：删掉半成品文件再报错
+                            delete()
+                            if (continuation.isActive) continuation.resume(Err(TtsEngineError.Engine))
+                        }
+
+                    })
+
+                    continuation.invokeOnCancellation {
+                        runCatching { mTts?.stop() }
                     }
-
-                    override fun onDone(utteranceId: String?) {
-                        continuation.resume(Ok(file))
-                    }
-
-                    override fun onError(utteranceId: String?) {
-                        // 合成出错，删除文件并返回错误
-                        delete()
-                        continuation.resume(Err(TtsEngineError.Engine)) // 可以考虑更具体的错误
-                    }
-
-                })
-
-                continuation.invokeOnCancellation {
-                    delete()
-                    mTts?.stop()
                 }
             }
+
+            // 超时：停掉引擎、删掉半成品，把错误吐出去，别让协程和锁一起挂住
+            if (result == null) {
+                runCatching { mTts?.stop() }
+                delete()
+                return@coroutineScope Err(TtsEngineError.Engine)
+            }
+            result
         }
     }
 
 
     /**
      * Generate a pcm audio stream for the given text.
+     *
+     * 注意：这里**不用管道**。原实现靠 onStart 回调返回 PipedInputStream、靠 onAudioAvailable 喂数据，
+     * 一旦引擎不回调 onStart（或监听器装在 synthesizeToFile 之后、错过回调），就会永远挂住——
+     * 表现为"音频永远生成不出来、进度不动"。
+     * 现在改成：先装监听器 → synthesizeToFile → 等 onDone → 直接读文件 → 剥掉 WAV 头返回裸 PCM。
+     *
+     * ⚠️ 不要"优化"回流式：
+     *   vivo 等第三方引擎在绑定失败时会直接外放声音、且永不回调 onDone，
+     *   任何依赖 onAudioAvailable/管道边合成边读的写法都会死锁（曾实测卡 52 秒并外放）。
+     *   这里的"落盘再读"是为绕开该缺陷的刻意选择，不是没优化。
      */
     suspend fun getStream(
         text: String,
@@ -183,61 +218,95 @@ class AndroidTtsEngine(
         params: AudioParams = AudioParams(),
     ): Result<InputStream, TtsEngineError> = mutex.withLock {
         val tts = mTts ?: return@withLock Err(TtsEngineError.Initialization)
+        // 初始化失败的引擎绝不能拿来 synthesizeToFile：某些机型的引擎会直接外放文字
+        if (!mReady) return@withLock Err(TtsEngineError.Initialization)
 
-        coroutineScope {
-            val filename = System.currentTimeMillis().toString() + ".wav"
-            val file = File(cacheDir, filename)
-            if (file.parentFile?.exists() != true && file.parentFile?.mkdirs() != true)
-                return@coroutineScope Err(TtsEngineError.File)
+        com.github.jing332.tts.TtsTrace.log("GETSTREAM len=${text.length} head=${text.take(30)}")
 
-            fun delete() {
-                try {
-                    file.delete()
-                } catch (_: Exception) {
-                }
-            }
+        val filename = System.currentTimeMillis().toString() + ".wav"
+        val file = File(cacheDir, filename)
+        if (file.parentFile?.exists() != true && file.parentFile?.mkdirs() != true)
+            return@withLock Err(TtsEngineError.File)
 
-            val bundle = setEnginePlayParams(tts, locale, voice, extraParams, params)
-            val ret = tts.synthesizeToFile(text, bundle, file, filename)
-            if (ret != TextToSpeech.SUCCESS)
-                return@coroutineScope Err(TtsEngineError.Engine)
-
-            suspendCancellableCoroutine<Result<InputStream, TtsEngineError>> { continuation ->
-                val pos = PipedOutputStream()
-                val pis = PipedInputStream(pos)
-                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String) {
-                        continuation.resume(Ok(pis))
-                    }
-
-                    override fun onDone(utteranceId: String) {
-                        runCatching {
-                            pos.close()
-                        }
-                        delete()
-                    }
-
-                    override fun onError(utteranceId: String) {
-                        runCatching {
-                            pos.close()
-                        }
-                        delete()
-                    }
-
-                    override fun onAudioAvailable(utteranceId: String, audio: ByteArray) {
-                        super.onAudioAvailable(utteranceId, audio)
-                        pos.write(audio)
-                    }
-                })
-
-                continuation.invokeOnCancellation {
-                    delete()
-                    pos.close()
-                    mTts?.stop()
-                }
-            }
+        fun delete() {
+            runCatching { file.delete() }
         }
 
+        val bundle = setEnginePlayParams(tts, locale, voice, extraParams, params)
+
+        // 监听器一定要先装：synthesizeToFile 是异步的，先调用再装监听会漏掉 onDone
+        val done = kotlinx.coroutines.withTimeoutOrNull(30_000) {
+            suspendCancellableCoroutine<Boolean> { continuation ->
+                fun finish(ok: Boolean) {
+                    if (continuation.isActive) continuation.resume(ok)
+                }
+
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+
+                    override fun onDone(utteranceId: String?) = finish(true)
+
+                    override fun onError(utteranceId: String?) = finish(false)
+
+                    override fun onError(utteranceId: String?, errorCode: Int) = finish(false)
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) = finish(false)
+
+                    override fun onAudioAvailable(utteranceId: String, audio: ByteArray) {}
+                })
+
+                val ret = tts.synthesizeToFile(text, bundle, file, filename)
+                if (ret != TextToSpeech.SUCCESS) finish(false)
+
+                continuation.invokeOnCancellation {
+                    runCatching { tts.stop() }
+                    delete()
+                }
+            }
+        } ?: false
+
+        if (!done) {
+            delete()
+            com.github.jing332.tts.TtsTrace.log("GETSTREAM 失败/超时 len=${text.length}")
+            return@withLock Err(TtsEngineError.Engine)
+        }
+
+        val bytes = runCatching { file.readBytes() }.getOrNull()
+        delete()
+        if (bytes == null || bytes.isEmpty()) {
+            com.github.jing332.tts.TtsTrace.log("GETSTREAM 空文件 len=${text.length}")
+            return@withLock Err(TtsEngineError.File)
+        }
+
+        Ok(ByteArrayInputStream(stripWavHeader(bytes)))
+    }
+
+    /** 引擎写出来的是 WAV，这里剥掉头，返回裸 PCM（与旧 onAudioAvailable 的语义一致） */
+    private fun stripWavHeader(bytes: ByteArray): ByteArray {
+        if (bytes.size < 44) return bytes
+        val isRiff = bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()
+        if (!isRiff) return bytes
+
+        fun le32(off: Int): Int =
+            (bytes[off].toInt() and 0xff) or
+                    ((bytes[off + 1].toInt() and 0xff) shl 8) or
+                    ((bytes[off + 2].toInt() and 0xff) shl 16) or
+                    ((bytes[off + 3].toInt() and 0xff) shl 24)
+
+        var i = 12
+        while (i + 8 <= bytes.size) {
+            val id = String(bytes, i, 4, Charsets.US_ASCII)
+            val size = le32(i + 4)
+            if (id == "data") {
+                val start = i + 8
+                val end = if (size > 0 && start + size <= bytes.size) start + size else bytes.size
+                return bytes.copyOfRange(start, end)
+            }
+            if (size <= 0) break
+            i += 8 + size + (size and 1)
+        }
+        return bytes
     }
 
     suspend fun getAudio(
@@ -313,6 +382,12 @@ class AndroidTtsEngine(
     ): Result<Unit, TtsEngineError> = mutex.withLock {
         val tts = mTts ?: return@withLock Err(TtsEngineError.Initialization)
 
+        // ===== 调试追踪：谁在念 =====
+        com.github.jing332.tts.TtsTrace.log(
+            "SPEAK len=${text.length} head=${text.take(30)}",
+            Throwable("speak-caller")
+        )
+
         val bundle = setEnginePlayParams(tts, locale, voice, extraParams, params)
         // The [utteranceId] Cannot be null, it will cause no [OnUtteranceProgressListener]
         val ret = tts.speak(text, queueMode, bundle, "")
@@ -341,6 +416,11 @@ class AndroidTtsEngine(
     fun release() {
         mTts?.shutdown()
         mTts = null
+    }
+
+    /** 立刻停止正在进行的合成/朗读（不销毁引擎） */
+    fun stop() {
+        runCatching { mTts?.stop() }
     }
 
     interface Listener {
