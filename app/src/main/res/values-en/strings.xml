@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">TTS Server</string>
+    <string name="app_name">LeanReader</string>
     <string name="app_name_dev">D·TTS Server</string>
     <string name="app_switch">Switch</string>
     <string name="help">Help</string>
