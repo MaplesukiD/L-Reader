@@ -1,0 +1,20 @@
+*.iml
+.idea
+.gradle
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+*.jks
+
+.kotlin
+lib-rhino-android
+
+# 构建产物
+*.apk
+*.aab
+/app/release
+/release
