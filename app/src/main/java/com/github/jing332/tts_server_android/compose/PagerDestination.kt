@@ -1,57 +1,42 @@
 package com.github.jing332.tts_server_android.compose
 
-import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.TextSnippet
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
-import com.github.jing332.tts_server_android.R
 
+/**
+ * 底部两个 tab：书架 / 设置。
+ * 阅读流程收进书架：书架 → 目录 → 正文，返回逐级退回。
+ */
 sealed class PagerDestination(
     val index: Int,
-    @StringRes val strId: Int,
+    val label: String,
     val icon: @Composable () -> Unit = {},
 ) {
     companion object {
-        val routes by lazy {
-            listOf(
-                SystemTts,
-                SystemTtsLog,
-                SystemTtsForwarder,
-                Settings
-            )
-        }
+        val routes by lazy { listOf(Shelf, Settings) }
     }
 
-    object SystemTts : PagerDestination(0, R.string.system_tts, {
-        Icon(
-            modifier = Modifier.size(24.dp),
-            painter = painterResource(id = R.drawable.ic_config),
-            contentDescription = null
-        )
+    /** 书架：所有导入的书；打开后同一 tab 内进入目录 / 正文 */
+    object Shelf : PagerDestination(0, "书架", {
+        Icon(Icons.Filled.Home, contentDescription = null)
     })
 
-    object SystemTtsLog : PagerDestination(1, R.string.log, {
-        Icon(
-            Icons.AutoMirrored.Default.TextSnippet,
-            contentDescription = null
-        )
+    /** 设置 */
+    object Settings : PagerDestination(1, "设置", {
+        Icon(Icons.Filled.Settings, contentDescription = null)
     })
+}
 
-    object SystemTtsForwarder : PagerDestination(2, R.string.forwarder, {
-        Icon(
-            modifier = Modifier.size(24.dp),
-            painter = painterResource(R.drawable.ic_app_notification),
-            contentDescription = null
-        )
-    })
-
-    object Settings : PagerDestination(3, R.string.settings, {
-        Icon(Icons.Default.Settings, null)
-    })
+/** 设置页里的二级入口 */
+object SettingsSubPage {
+    const val NONE = 0
+    const val TTS = 1
+    const val LOGS = 2
+    const val APP = 3
+    const val QUEUE = 4
+    const val AUDIO = 5
+    const val OTHER = 6
 }

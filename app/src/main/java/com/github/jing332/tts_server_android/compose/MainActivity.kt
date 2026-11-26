@@ -100,7 +100,8 @@ class MainActivity : ComposeActivity() {
                 }
 
                 LaunchedEffect(Unit) {
-                    showAutoCheckUpdaterDialog = AppConfig.isAutoCheckUpdateEnabled.value
+                    // 自用改版：默认不自动检查更新，避免启动就弹"检查更新失败"
+                    showAutoCheckUpdaterDialog = false
                 }
 
                 val excludeFromRecent by AppConfig.isExcludeFromRecent
