@@ -63,11 +63,23 @@ class HearBookProgress(context: Context) {
 
     // ---------------- 设置 ----------------
 
-    /** 听书总开关：关 = 纯阅读（不合成不播） */
-    fun hearMode(): Boolean = sp.getBoolean("hear_mode", true)
+    /**
+     * 听书总开关：关 = 纯阅读（不合成不播）。
+     * 默认 false = 纯阅读优先：新用户打开一本书不会立刻开始在后台合成音频，
+     * 想听再去抽屉/设置里打开（之后记住选择）。
+     * 想改成"听书优先"，把这里改回 true 即可（一行）。
+     */
+    fun hearMode(): Boolean = sp.getBoolean("hear_mode", false)
 
     fun setHearMode(on: Boolean) {
         sp.edit().putBoolean("hear_mode", on).apply()
+    }
+
+    /** 一次性默认值迁移标记：老版本默认听书开，新版默认纯阅读 */
+    fun defaultsMigrated(): Boolean = sp.getBoolean("defaults_migrated_v1", false)
+
+    fun setDefaultsMigrated() {
+        sp.edit().putBoolean("defaults_migrated_v1", true).apply()
     }
 
     fun speed(): Float = sp.getFloat("speed", 1f)
@@ -78,10 +90,6 @@ class HearBookProgress(context: Context) {
 
     /** 一组多少字（首组之外），默认 400：本地引擎固定开销贵，组大一点调用次数少几倍 */
     fun groupSize(): Int = sp.getInt("group_size", 400)
-
-    fun setGroupSize(v: Int) {
-        sp.edit().putInt("group_size", if (v < 20) 20 else v).apply()
-    }
 
     /** 后台播放（前台服务 + 通知栏控制 + 锁屏继续） */
     fun bgPlay(): Boolean = sp.getBoolean("bg_play", true)
@@ -258,12 +266,6 @@ class HearBookProgress(context: Context) {
     /** 某天全部书的收听秒数 */
     fun listenSeconds(offset: Int = 0): Int = sumFor("ls", offset)
 
-    fun readSecondsOfBook(bookId: String, offset: Int = 0): Int =
-        sp.getInt("rd_${bookId}_${dayKey(offset)}", 0)
-
-    fun listenSecondsOfBook(bookId: String, offset: Int = 0): Int =
-        sp.getInt("ls_${bookId}_${dayKey(offset)}", 0)
-
     fun weekReadSeconds(): Int = (0..6).sumOf { readSeconds(it) }
 
     fun weekListenSeconds(): Int = (0..6).sumOf { listenSeconds(it) }
@@ -279,38 +281,48 @@ class HearBookProgress(context: Context) {
 
     fun lastOpenAt(bookId: String): Long = sp.getLong("open_$bookId", 0L)
 
-    // ---------------- 书签 ----------------
+    // ---------------- 划线（字符级）----------------
 
-    fun bookmarks(bookId: String): List<HearBookmark> {
+    fun annotations(bookId: String): List<HearAnnotation> {
         val raw = sp.getString("bm_$bookId", null) ?: return emptyList()
         return runCatching {
-            kotlinx.serialization.json.Json.decodeFromString<List<HearBookmark>>(raw)
+            kotlinx.serialization.json.Json.decodeFromString<List<HearAnnotation>>(raw)
         }.getOrDefault(emptyList())
     }
 
-    fun addBookmark(bookId: String, bm: HearBookmark) {
-        val list = bookmarks(bookId).toMutableList()
-        if (list.any { it.chapter == bm.chapter && it.sentence == bm.sentence }) return
-        list.add(0, bm)
-        kotlinx.serialization.json.Json.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(HearBookmark.serializer()),
-            list
-        ).let { sp.edit().putString("bm_$bookId", it).apply() }
+    /** 某本书的所有划线（按章节+位置排序，目录页列表用） */
+    fun annotationsOf(bookId: String): List<HearAnnotation> =
+        annotations(bookId).sortedWith(compareBy({ it.chapter }, { it.startSentence }))
+
+    /**
+     * 新增或更新一条划线。key = 章节 + 起止位置：
+     * 同 key 直接覆盖，不会产生重复条目。
+     */
+    fun addAnnotation(bookId: String, an: HearAnnotation) {
+        val list = annotations(bookId).toMutableList()
+        val idx = list.indexOfFirst {
+            it.chapter == an.chapter && it.startSentence == an.startSentence &&
+                    it.startChar == an.startChar && it.endSentence == an.endSentence &&
+                    it.endChar == an.endChar
+        }
+        if (idx >= 0) list[idx] = an else list.add(0, an)
+        saveAnnotations(bookId, list)
     }
 
-    fun removeBookmark(bookId: String, bm: HearBookmark) {
-        val list = bookmarks(bookId).filterNot { it.chapter == bm.chapter && it.sentence == bm.sentence }
-        kotlinx.serialization.json.Json.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(HearBookmark.serializer()),
-            list
-        ).let { sp.edit().putString("bm_$bookId", it).apply() }
+    fun removeAnnotation(bookId: String, an: HearAnnotation) {
+        val list = annotations(bookId).filterNot {
+            it.chapter == an.chapter && it.startSentence == an.startSentence &&
+                    it.startChar == an.startChar && it.endSentence == an.endSentence &&
+                    it.endChar == an.endChar
+        }
+        saveAnnotations(bookId, list)
     }
 
-    /** 点击正文弹出的抽屉里，默认展开「阅读设置」还是「播放」 */
-    fun lastSheetTab(): Int = sp.getInt("read_sheet_tab", 0)
-
-    fun setLastSheetTab(v: Int) {
-        sp.edit().putInt("read_sheet_tab", v).apply()
+    private fun saveAnnotations(bookId: String, list: List<HearAnnotation>) {
+        kotlinx.serialization.json.Json.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(HearAnnotation.serializer()),
+            list
+        ).let { sp.edit().putString("bm_$bookId", it).apply() }
     }
 
     private fun parsePair(raw: String): Pair<Int, Int>? {

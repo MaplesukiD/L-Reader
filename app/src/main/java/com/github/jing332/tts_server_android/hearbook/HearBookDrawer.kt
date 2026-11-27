@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,13 +90,16 @@ fun ReaderDrawer(
     autoPage: Boolean,
     autoPageSec: Int,
     autoScrollSpeed: Float,
-    bookmarks: List<HearBookmark>,
     skipBrackets: Boolean,
     dialogVoice: String,
     chapter: Int,
     chapterTitles: List<String>,
     playing: Boolean,
     sleepMinutes: Int,
+    /** 本章播放状态：进度滑块用 */
+    play: HearBookSession.PlayState,
+    /** 组内播放位置（毫秒）：单独一条流，只有滑块订阅 */
+    positionMs: Int,
     onDismiss: () -> Unit,
     onFontSize: (Int) -> Unit,
     onLineHeight: (Int) -> Unit,
@@ -110,8 +114,6 @@ fun ReaderDrawer(
     onAutoPage: (Boolean) -> Unit,
     onAutoPageSec: (Int) -> Unit,
     onAutoScrollSpeed: (Float) -> Unit,
-    onBookmarkJump: (HearBookmark) -> Unit,
-    onBookmarkDelete: (HearBookmark) -> Unit,
     onOpenChapters: () -> Unit,
     onSeekChapter: (Int) -> Unit,
     onTogglePlay: () -> Unit,
@@ -121,6 +123,7 @@ fun ReaderDrawer(
     onDialogVoice: (String) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
+    onSeekTo: (group: Int, offsetMs: Int) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // 1 = 章节滑块层，2 = 设置层（覆盖上层，下层不变）
@@ -132,17 +135,20 @@ fun ReaderDrawer(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(Modifier.fillMaxWidth()) {
-            // 听书模式：抽屉顶部常驻一个播放器（大按钮 + 上下章 + 倍速 + 睡眠）
+            // 听书模式：抽屉顶部常驻一个播放器（进度滑块 + 大按钮 + 上下章 + 倍速 + 睡眠）
             if (hearMode) {
                 DrawerPlayerBlock(
                     playing = playing,
                     speed = speed,
                     sleepMinutes = sleepMinutes,
+                    play = play,
+                    positionMs = positionMs,
                     onTogglePlay = onTogglePlay,
                     onPrev = onPrevChapter,
                     onNext = onNextChapter,
                     onSpeed = onSpeed,
                     onSleep = onSleep,
+                    onSeekTo = onSeekTo,
                 )
                 HorizontalDivider()
             }
@@ -168,7 +174,6 @@ fun ReaderDrawer(
                     autoPage = autoPage,
                     autoPageSec = autoPageSec,
                     autoScrollSpeed = autoScrollSpeed,
-                    bookmarks = bookmarks,
                     playing = playing,
                     sleepMinutes = sleepMinutes,
                     skipBrackets = skipBrackets,
@@ -185,8 +190,6 @@ fun ReaderDrawer(
                     onAutoPage = onAutoPage,
                     onAutoPageSec = onAutoPageSec,
                     onAutoScrollSpeed = onAutoScrollSpeed,
-                    onBookmarkJump = onBookmarkJump,
-                    onBookmarkDelete = onBookmarkDelete,
                     onTogglePlay = onTogglePlay,
                     onSleep = onSleep,
                     onSkipBrackets = onSkipBrackets,
@@ -351,7 +354,6 @@ private fun SettingsLayer(
     autoPage: Boolean,
     autoPageSec: Int,
     autoScrollSpeed: Float,
-    bookmarks: List<HearBookmark>,
     playing: Boolean,
     sleepMinutes: Int,
     skipBrackets: Boolean,
@@ -368,8 +370,6 @@ private fun SettingsLayer(
     onAutoPage: (Boolean) -> Unit,
     onAutoPageSec: (Int) -> Unit,
     onAutoScrollSpeed: (Float) -> Unit,
-    onBookmarkJump: (HearBookmark) -> Unit,
-    onBookmarkDelete: (HearBookmark) -> Unit,
     onTogglePlay: () -> Unit,
     onSleep: (Int) -> Unit,
     onSkipBrackets: (Boolean) -> Unit,
@@ -526,33 +526,6 @@ private fun SettingsLayer(
             }
         }
 
-        if (bookmarks.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(8.dp))
-            Text("书签（${bookmarks.size}）", style = MaterialTheme.typography.labelMedium)
-            bookmarks.take(20).forEach { bm ->
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f).clickable { onBookmarkJump(bm) }) {
-                        Text(
-                            "第 ${bm.chapter + 1} 章",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(bm.text, fontSize = 12.sp, maxLines = 1)
-                    }
-                    Text(
-                        "删除",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.clickable { onBookmarkDelete(bm) }
-                    )
-                }
-            }
-        }
         Spacer(Modifier.height(12.dp))
     }
 
@@ -598,19 +571,51 @@ private fun DrawerPlayerBlock(
     playing: Boolean,
     speed: Float,
     sleepMinutes: Int,
+    play: HearBookSession.PlayState,
+    positionMs: Int,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onSpeed: (Float) -> Unit,
     onSleep: (Int) -> Unit,
+    onSeekTo: (Int, Int) -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        val total = play.totalGroups
+        // 有可播内容才显示进度滑块：已播 = 之前组的时长 + 组内位置
+        if (total > 0 && play.readyGroups > 0) {
+            Slider(
+                value = play.curGroup.coerceIn(0, total - 1).toFloat(),
+                onValueChange = { onSeekTo(it.toInt(), 0) },
+                valueRange = 0f..(total - 1).coerceAtLeast(1).toFloat(),
+                steps = (total - 2).coerceAtLeast(0),
+                modifier = Modifier.fillMaxWidth().height(24.dp),
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    fmtMs(play.groupBaseMs + positionMs),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "已生成 ${if (total > 0) play.generated * 100 / total else 0}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    fmtMs(play.knownMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         // 上一章
         Text(
             "‹",
@@ -656,7 +661,14 @@ private fun DrawerPlayerBlock(
             val i = all.indexOfFirst { it == sleepMinutes }.coerceAtLeast(0)
             onSleep(all[(i + 1) % all.size])
         }
+        }
     }
+}
+
+/** 毫秒 -> mm:ss */
+private fun fmtMs(ms: Int): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    return "%02d:%02d".format(total / 60, total % 60)
 }
 
 /** 播放器里的小胶囊按钮（倍速 / 睡眠），点一下切到下一个档位 */
@@ -779,50 +791,3 @@ fun ReaderFooter(pageText: String, color: Color) {
     }
 }
 
-/** 长按正文弹出的操作气泡 */
-@Composable
-fun ReaderBubble(
-    x: Float,
-    y: Float,
-    hearMode: Boolean,
-    onDismiss: () -> Unit,
-    onCopy: () -> Unit,
-    onBookmark: () -> Unit,
-    onJump: () -> Unit,
-) {
-    val density = LocalDensity.current
-    val dx = with(density) { 56.dp.toPx() }
-    val dy = with(density) { 52.dp.toPx() }
-
-    Popup(
-        offset = IntOffset(
-            (x - dx).toInt().coerceAtLeast(0),
-            (y - dy).toInt().coerceAtLeast(0)
-        ),
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
-    ) {
-        Row(
-            Modifier
-                .background(MaterialTheme.colorScheme.inverseSurface, RoundedCornerShape(14.dp))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BubbleAction("复制") { onCopy(); onDismiss() }
-            BubbleAction("书签") { onBookmark(); onDismiss() }
-            if (hearMode) BubbleAction("跳转到这里") { onJump(); onDismiss() }
-        }
-    }
-}
-
-@Composable
-private fun BubbleAction(text: String, onClick: () -> Unit) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.inverseOnSurface,
-        modifier = Modifier
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    )
-}

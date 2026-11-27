@@ -33,7 +33,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 private data class SearchHit(
     val chapter: Int,
@@ -43,8 +45,11 @@ private data class SearchHit(
 )
 
 /**
- * 书内搜索：逐章读原文、按句匹配，点结果直接跳到那一章那一句。
+ * 书内搜索：逐章匹配，点结果直接跳到那一章那一句。
  * 结果上限 200 条，避免大书把内存打爆。
+ *
+ * 全书搜索第一次会建一份「章节 -> 句子列表」的内存索引（读一遍盘），
+ * 之后换关键词只查内存，不再每次输入都重新读盘 + 重新分句。
  */
 @Composable
 fun HearBookSearchDialog(
@@ -63,8 +68,10 @@ fun HearBookSearchDialog(
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var truncated by remember { mutableStateOf(false) }
-    // false = 本章（默认，秒出），true = 全书（要读盘）
+    // false = 本章（默认，秒出），true = 全书（首次建索引）
     var searchAll by remember { mutableStateOf(false) }
+    /** 全书索引：本次对话框内只建一次 */
+    var bookIndex by remember { mutableStateOf<Map<Int, List<String>>?>(null) }
 
     LaunchedEffect(query, searchAll) {
         val q = query.trim()
@@ -97,13 +104,14 @@ fun HearBookSearchDialog(
                 return@withContext out to cut
             }
 
+            // 全书：先拿索引（只建一次），再在内存里匹配
+            val index = bookIndex ?: buildBookIndex(book, repo).also { bookIndex = it }
             for (c in book.chapters) {
                 if (out.size >= 200) {
                     cut = true
                     break
                 }
-                val ch = repo.readChapter(book.id, c.index) ?: continue
-                val sentences = TxtParser.splitSentences(ch.content)
+                val sentences = index[c.index] ?: continue
                 for ((i, s) in sentences.withIndex()) {
                     if (!s.contains(q, ignoreCase = true)) continue
                     out.add(
@@ -223,14 +231,19 @@ fun HearBookSearchDialog(
     )
 }
 
-/** 空态占位（搜索无结果时用不到，保留给其它页面） */
-@Composable
-fun SearchEmptyHint() {
-    Column(
-        Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("输入关键词开始搜索", style = MaterialTheme.typography.bodySmall)
+/**
+ * 建全书索引：章节号 -> 句子列表。只读一遍盘，之后搜索都在内存里进行。
+ * 大书（几千章）可能要几秒，期间可取消（协程取消时在下一章边界退出）。
+ */
+private suspend fun buildBookIndex(
+    book: BookMeta,
+    repo: HearBookRepository,
+): Map<Int, List<String>> {
+    val map = HashMap<Int, List<String>>(book.chapters.size)
+    for (c in book.chapters) {
+        coroutineContext.ensureActive()
+        val ch = repo.readChapter(book.id, c.index) ?: continue
+        map[c.index] = TxtParser.splitSentences(ch.content)
     }
+    return map
 }

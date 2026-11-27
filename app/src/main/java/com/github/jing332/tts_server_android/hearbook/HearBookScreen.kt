@@ -9,6 +9,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,6 +40,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -114,7 +118,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -140,11 +147,6 @@ private fun coverColor(name: String): Color =
 /** 封面位图缓存：滚动书架时不用反复解码 */
 private val coverCache = android.util.LruCache<String, android.graphics.Bitmap>(8)
 
-private fun fmt(ms: Int): String {
-    val total = (ms / 1000).coerceAtLeast(0)
-    return "%02d:%02d".format(total / 60, total % 60)
-}
-
 // ---------------- 阅读外观 ----------------
 
 private data class ReadPalette(val name: String, val bg: Color, val text: Color, val sub: Color)
@@ -162,9 +164,10 @@ private val READ_FONTS = listOf(
 )
 
 /**
- * 听书页 v7
- * - 正文点一下 = 呼出上拉抽屉（播放控制 + 阅读设置），长按某句才"从这句播"
- * - 所有页面底部都有迷你播放条，随时能停
+ * 听书/阅读主页（书架 → 目录 → 正文 三级，都在书架 tab 内）
+ * - 正文点中间区域 = 呼出抽屉（播放控制 + 阅读设置），长按某句才"从这句播"
+ * - 全局开关（听书模式/后台播放/倍速）从 HearBookSession 单一来源读，
+ *   不在各页面镜像状态，避免设置页改了书架页不跟着变
  * - 目录长按进多选，章节右侧直接显示百分比和完成标记
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -190,10 +193,15 @@ fun HearBookScreen(
     val progress = remember { HearBookProgress(context) }
     val scope = rememberCoroutineScope()
 
-    var hearMode by remember { mutableStateOf(HearBookSession.hearModeSession) }
-    var bgPlay by remember { mutableStateOf(progress.bgPlay()) }
+    // 全局开关一律从会话单一来源读，不再每个页面实例各镜像一份
+    // （以前设置页改了书架页不跟着变，就是镜像状态导致的）
+    val hearMode by HearBookSession.hearMode.collectAsState()
+    val bgPlay by HearBookSession.bgPlay.collectAsState()
     var books by remember { mutableStateOf<List<BookMeta>>(emptyList()) }
     var toast by remember { mutableStateOf("") }
+    /** 正在导入：任务 + (已导入章数, 总章数)，null = 没在导入 */
+    var importJob by remember { mutableStateOf<Job?>(null) }
+    var importProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showEnginePicker by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
@@ -235,8 +243,10 @@ fun HearBookScreen(
         runCatching { HearBookTts.skipBrackets = progress.skipBrackets() }
     }
 
-    // 返回键：正文 → 目录 → 书架，不退出 App
-    androidx.activity.compose.BackHandler(enabled = reader != null || book != null) {
+    // 返回键：正文 → 目录 → 书架，不退出 App。
+    // 只有书架 tab 实例注册：设置 tab 也存活着同一份会话状态，
+    // 不判 tab 的话在设置页按返回会误关正在读的书
+    androidx.activity.compose.BackHandler(enabled = tab == 0 && (reader != null || book != null)) {
         if (reader != null) HearBookSession.closeReader()
         else HearBookSession.backToShelf()
     }
@@ -280,30 +290,52 @@ fun HearBookScreen(
     val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
+            var tmp: File? = null
             try {
-                val tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
+                tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
                 context.contentResolver.openInputStream(uri)?.use { ins ->
                     tmp.outputStream().use { ins.copyTo(it) }
                 }
                 val name = bookNameFromUri(uri) ?: tmp.nameWithoutExtension
                 val ttsId = HearBookSession.engines().firstOrNull()?.id ?: 0L
-                val meta = repo.importTxt(tmp, name, ttsId, progress.groupSize())
+                val meta = repo.importTxt(
+                    tmp, name, ttsId, progress.groupSize(),
+                    onProgress = { done, total ->
+                        // 导入进度：大书要好几秒，让用户知道在干嘛、能取消
+                        importProgress = done to total
+                    },
+                )
                 tmp.delete()
+                importJob = null
+                importProgress = null
                 HearBookLog.info("导入", "「${meta.name}」${meta.chapters.size} 章")
                 withContext(Dispatchers.Main) {
                     toast = "已导入「${meta.name}」共 ${meta.chapters.size} 章"
                     reloadBooks()
                     HearBookSession.openBook(meta.id)
                 }
+            } catch (e: CancellationException) {
+                // 用户取消：删掉半成品，别在书架留一本缺章的书
+                runCatching { tmp?.delete() }
+                throw e
             } catch (e: Exception) {
                 HearBookLog.error("导入", e.message ?: "未知错误")
+                importJob = null
+                importProgress = null
                 withContext(Dispatchers.Main) { toast = "导入失败：${e.message}" }
             }
-        }
+        }.also { importJob = it }
     }
 
     val hint = if (toast.isNotEmpty()) toast else status
-    val showMini = play.chapter >= 0
+    val importing = importProgress
+    // 操作提示 2.5 秒后自动消失，不长期挂在顶部
+    LaunchedEffect(toast) {
+        if (toast.isNotEmpty()) {
+            delay(2500)
+            toast = ""
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         when (tab) {
@@ -311,13 +343,8 @@ fun HearBookScreen(
             2 -> HearBookSettingsPane(
                 hearMode = hearMode,
                 bgPlay = bgPlay,
-                onHearMode = {
-                    hearMode = it
-                    HearBookSession.hearModeSession = it
-                    HearBookSession.setHearMode(it)
-                },
+                onHearMode = { HearBookSession.setHearMode(it) },
                 onBgPlay = { on ->
-                    bgPlay = on
                     HearBookSession.setBgPlay(on)
                     if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         runCatching { notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
@@ -344,10 +371,13 @@ fun HearBookScreen(
                     )
                 },
                 hint = hint,
-                footer = {
-                    // 迷你播放条已移除
-                },
-                onOpen = { b ->
+                importing = importing,
+                onCancelImport = {
+                    importJob?.cancel()
+                    importJob = null
+                    importProgress = null
+                    toast = "已取消导入"
+                },                onOpen = { b ->
                     toast = ""
                     progress.touchBook(b.id)
                     // 点书 = 进目录，不再直接跳正文
@@ -428,9 +458,7 @@ fun HearBookScreen(
                         textProgress = progress.textProgress(b.id),
                         percentOf = { ch -> progress.chapterPercent(b.id, ch) },
                         playingChapter = play.chapter,
-                        footer = {
-                            // 迷你播放条已移除
-                        },
+                        progress = progress,
                         onBack = {
                             if (selectMode) {
                                 // 多选时返回 = 退出多选
@@ -496,11 +524,7 @@ fun HearBookScreen(
                         progress = progress,
                         onBack = { HearBookSession.closeReader() },
                         onSettings = { },
-                        onHearMode = {
-                            hearMode = it
-                            HearBookSession.hearModeSession = it
-                            HearBookSession.setHearMode(it)
-                        },
+                        onHearMode = { HearBookSession.setHearMode(it) },
                     )
                 }
             }
@@ -515,13 +539,8 @@ fun HearBookScreen(
             hearMode = hearMode,
             bgPlay = bgPlay,
             onDismiss = { showSettings = false },
-            onHearMode = {
-                hearMode = it
-                HearBookSession.hearModeSession = it
-                HearBookSession.setHearMode(it)
-            },
+            onHearMode = { HearBookSession.setHearMode(it) },
             onBgPlay = { on ->
-                bgPlay = on
                 HearBookSession.setBgPlay(on)
                 if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     runCatching { notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
@@ -673,72 +692,6 @@ private fun HearTopBar(
     }
 }
 
-/** 全局迷你播放条 */
-@Composable
-private fun MiniPlayerBar(
-    play: HearBookSession.PlayState,
-    modifier: Modifier = Modifier,
-    onOpen: () -> Unit,
-    onToggle: () -> Unit,
-    onStop: () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(18.dp),
-        tonalElevation = 6.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpen)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                Modifier.size(34.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Rounded.Headphones, null,
-                    Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (play.playing) "正在播放" else "已暂停",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1
-                )
-                Text(
-                    "${if (play.totalGroups > 0) play.generated * 100 / play.totalGroups else 0}% · 已暂停可继续",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-            IconButton(onClick = onToggle) {
-                Icon(
-                    if (play.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = "播放暂停"
-                )
-            }
-            IconButton(onClick = onStop) {
-                Icon(
-                    Icons.Rounded.Stop, contentDescription = "停止",
-                    Modifier.size(20.dp)
-                )
-            }
-        }
-    }
-}
-
 // =====================================================================
 // 书架
 // =====================================================================
@@ -747,6 +700,9 @@ private fun MiniPlayerBar(
 private fun ShelfPane(
     books: List<BookMeta>,
     hint: String,
+    /** 导入中：(已导入章数, 总章数)；null = 没在导入 */
+    importing: Pair<Int, Int>? = null,
+    onCancelImport: () -> Unit = {},
     footer: @Composable () -> Unit = {},
     lastReadOf: (String) -> Pair<Int, Int>? = { null },
     coverPathOf: (String) -> String? = { null },
@@ -770,7 +726,30 @@ private fun ShelfPane(
             }
         )
 
-        if (hint.isNotEmpty()) {
+        val imp = importing
+        if (imp != null) {
+            // 导入进度 + 取消：大书导入要好几秒，不能干等也没法中断
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "正在导入 ${imp.first}/${imp.second} 章…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "取消",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onCancelImport() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        } else if (hint.isNotEmpty()) {
             Text(
                 hint,
                 style = MaterialTheme.typography.bodySmall,
@@ -1008,6 +987,7 @@ private fun ChapterPane(
     textProgress: Pair<Int, Int>?,
     percentOf: (Int) -> Int,
     playingChapter: Int,
+    progress: HearBookProgress,
     footer: @Composable () -> Unit = {},
     onBack: () -> Unit,
     onSettings: () -> Unit,
@@ -1022,6 +1002,11 @@ private fun ChapterPane(
     onGenerateRest: () -> Unit,
     onStop: () -> Unit,
 ) {
+    // 划线列表：和目录同级的一个 tab。回到目录页会重新读盘，保证刚画的线也在
+    var annotations by remember(book.id) { mutableStateOf(progress.annotationsOf(book.id)) }
+    // false = 目录，true = 划线
+    var showAnnotations by remember { mutableStateOf(false) }
+
     Column(Modifier.fillMaxSize()) {
         HearTopBar(
             title = book.name,
@@ -1031,10 +1016,15 @@ private fun ChapterPane(
             }
         )
 
+        // 目录 / 划线 切换
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            PaneTab("目录", !showAnnotations) { showAnnotations = false }
+            PaneTab("划线 ${annotations.size}", showAnnotations) { showAnnotations = true }
+            Spacer(Modifier.weight(1f))
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer
@@ -1079,8 +1069,68 @@ private fun ChapterPane(
             )
         }
 
-        // 章内阅读百分比只算一次（原来放在每行的 lambda 里，滚动时每帧读一次 SP）
-        val chapterPercents: List<Int> = remember(book.id, textProgress, tasks) {
+        if (showAnnotations) {
+            // ===== 划线列表：和目录同级，点击跳转到划线所在位置 =====
+            if (annotations.isEmpty()) {
+                Text(
+                    "还没有划线。\n在正文里长按选中文字，然后点「划线」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+                )
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                ) {
+                    itemsIndexed(annotations, key = { _, a -> "${a.chapter}_${a.startSentence}_${a.startChar}" }) { _, an ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        // 先把阅读位置落到划线起点，再开章，进章后会定位到它
+                                        HearBookSession.saveReadingPosition(an.chapter, an.startSentence)
+                                        HearBookSession.openChapter(an.chapter)
+                                    }
+                            ) {
+                                Text(
+                                    "第 ${an.chapter + 1} 章 · 第${an.startSentence + 1}句",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    an.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                "删除",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        progress.removeAnnotation(book.id, an)
+                                        annotations = progress.annotationsOf(book.id)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                }
+            }
+        } else {
+        // 章内阅读百分比只算一次（原来放在每行的 lambda 里，滚动时每帧读一次 SP）。
+        // key 里不能带 tasks：生成期间 tasks 每秒变好几次，会拖着全章目重排
+        val chapterPercents: List<Int> = remember(book.id, textProgress) {
             book.chapters.map { c ->
                 when {
                     textProgress == null -> 0
@@ -1148,9 +1198,10 @@ private fun ChapterPane(
                 )
             }
         }
+        } // end: 目录分支（showAnnotations == false）
 
         // 底部批量条：多选时一定要出现，否则没法退出
-        if (hearMode || selectMode) {
+        if (!showAnnotations && (hearMode || selectMode)) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 tonalElevation = 3.dp,
@@ -1179,7 +1230,25 @@ private fun ChapterPane(
         }
 
         footer()
+        }
     }
+
+/** 目录/划线 顶部小切换按钮 */@Composable
+private fun PaneTab(text: String, active: Boolean, onClick: () -> Unit) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = if (active) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(
+                if (active) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceContainerHighest
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1353,6 +1422,10 @@ private fun ReaderPane(
     val listState = rememberLazyListState()
     var lastUserScrollAt by remember { mutableStateOf(0L) }
     var autoScrolling by remember { mutableStateOf(false) }
+    // 列表首个可见段落：只能从 snapshotFlow 拿。
+    // 原来在组合期直接读 listState.firstVisibleItemIndex，
+    // 等于让整个阅读页订阅了滚动状态 → 每滚动一帧重组一次整页
+    var firstVisiblePara by remember { mutableStateOf(0) }
 
     // 阅读外观（即时生效 + 持久化）
     var fontSize by remember { mutableStateOf(progress.fontSize()) }
@@ -1360,7 +1433,8 @@ private fun ReaderPane(
     var paraGap by remember { mutableStateOf(progress.paraGap()) }
     var themeIdx by remember { mutableStateOf(progress.readTheme()) }
     var fontIdx by remember { mutableStateOf(progress.readFont()) }
-    var speed by remember { mutableStateOf(progress.speed()) }
+    // 倍速从会话读：抽屉里改了这里要跟着变，不再镜像一份
+    val speed by HearBookSession.speed.collectAsState()
     var readMode by remember { mutableStateOf(progress.readMode()) }
     var showSearch by remember { mutableStateOf(false) }
     var autoPage by remember { mutableStateOf(progress.autoPage()) }
@@ -1368,8 +1442,28 @@ private fun ReaderPane(
     var autoScrollSpeed by remember { mutableStateOf(progress.autoScrollSpeed()) }
     var skipBrackets by remember { mutableStateOf(progress.skipBrackets()) }
     var dialogVoice by remember { mutableStateOf(progress.dialogVoice()) }
-    var bookmarks by remember { mutableStateOf(progress.bookmarks(bookId)) }
+    /** 本书全部标注（书签/划线/笔记），抽屉列表 + 正文着色都读它 */
+    var annotations by remember { mutableStateOf(progress.annotationsOf(bookId)) }
     val paneScope = rememberCoroutineScope()
+
+    // ===== 选区：长按选一句，拖两端手柄精确到字 =====
+    var selStart by remember { mutableStateOf<TextPos?>(null) }
+    var selEnd by remember { mutableStateOf<TextPos?>(null) }
+    val selectionActive = selStart != null && selEnd != null
+    // 可见文本块注册表：段落下标 -> (root 坐标, 布局, 块首绝对偏移)。
+    // 手柄定位和拖动命中都靠它
+    val blockLayouts = remember { mutableStateMapOf<Int, BlockLayout>() }
+
+    fun clearSelection() {
+        selStart = null
+        selEnd = null
+    }
+
+    // 切章/切书后选区失效
+    LaunchedEffect(reader.chapter, bookId) {
+        clearSelection()
+        annotations = progress.annotationsOf(bookId)
+    }
 
     // ===== 阅读进度：第几章 / 全书百分比 / 约剩多久 =====
     val bookMeta = HearBookSession.book.collectAsState().value
@@ -1380,7 +1474,7 @@ private fun ReaderPane(
         else -> {
             val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
             else listOf(0 until reader.sentences.size)
-            ps.getOrNull(listState.firstVisibleItemIndex)?.first ?: 0
+            ps.getOrNull(firstVisiblePara)?.first ?: 0
         }
     }.coerceIn(0, sentenceCount - 1)
     // 分页模式用真实页码，滚动模式用全书估算页码
@@ -1422,19 +1516,15 @@ private fun ReaderPane(
 
     // 上拉抽屉
     var sheetOpen by remember { mutableStateOf(false) }
-    var pendingSentence by remember { mutableStateOf(-1) }
-    // 长按选中的那一行（右侧弹出「从此处播放」）
+    // 长按选中的那一句（浅色底）
     var selectedSentence by remember { mutableStateOf(-1) }
-
-    // 长按气泡
-    var bubbleSentence by remember { mutableStateOf(-1) }
-    var bubbleX by remember { mutableStateOf(0f) }
-    var bubbleY by remember { mutableStateOf(0f) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val chapterTitles = remember(bookMeta) {
         bookMeta?.chapters?.map { it.title } ?: emptyList()
     }
     val sleepNow = HearBookSession.sleepMinutes.collectAsState()
+    // 组内播放位置：单独一条流，只有抽屉进度滑块订阅，不触发正文重组
+    val positionMs by HearBookSession.positionMs.collectAsState()
 
     val palette = READ_THEMES[themeIdx.coerceIn(0, READ_THEMES.size - 1)]
     var fontPath by remember { mutableStateOf(progress.fontPath()) }
@@ -1506,9 +1596,23 @@ private fun ReaderPane(
     // 阅读 / 收听时长统计（已抽到 HearBookReadingStats.kt）
     ReadingStatsTracker(bookId)
 
+    // 滚动状态只走 snapshotFlow：进度换算成"当前段落号"这一个状态，
+    // 整页不再订阅滚动本身（否则每帧重组）
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { firstVisiblePara = it }
+    }
+
+    // 听书跟读（分页模式自动翻页）：开播 4 秒后才允许自动翻页，
+    // 用户一手动翻页/滚动就关掉，避免用户往回翻页查看时被朗读进度拽回去
+    var followOk by remember { mutableStateOf(false) }
+
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (scrolling && !autoScrolling) lastUserScrollAt = SystemClock.elapsedRealtime()
+            if (scrolling && !autoScrolling) {
+                lastUserScrollAt = SystemClock.elapsedRealtime()
+                followOk = false
+            }
         }
     }
 
@@ -1533,6 +1637,15 @@ private fun ReaderPane(
     val playingHere = play.chapter == reader.chapter && play.playing
     val curSentence = if (play.chapter == reader.chapter) play.curSentence else -1
     val curGroupRange = if (play.chapter == reader.chapter) reader.groups.getOrNull(play.curGroup) else null
+
+    // 跟读开关跟着播放状态走：开始播 4 秒后才允许自动翻页（刚开播别抢用户的滚动）
+    LaunchedEffect(playingHere) {
+        followOk = false
+        if (playingHere) {
+            delay(4000)
+            followOk = true
+        }
+    }
 
     LaunchedEffect(play.curGroup, play.curSentence, playingHere) {
         if (!playingHere) return@LaunchedEffect
@@ -1583,6 +1696,41 @@ private fun ReaderPane(
         else if (reader.sentences.isNotEmpty()) listOf(0 until reader.sentences.size)
         else emptyList()
     }
+
+    // 本章划线 -> 段落下标 -> 段内绝对字符区间（跨段的划线在中间段整段命中）
+    val annotRangesByPara = remember(annotations, reader.chapter, paras, reader.sentences) {
+        val m = HashMap<Int, MutableList<IntRange>>()
+        annotations.forEach { a ->
+            if (a.chapter != reader.chapter) return@forEach
+            val ps = paragraphOf(paras, a.start)
+            val pe = paragraphOf(paras, a.end)
+            if (ps < 0 || pe < 0) return@forEach
+            val absStart = textPosToAbs(paras[ps], reader.sentences, a.start)
+            val absEnd = textPosToAbs(paras[pe], reader.sentences, a.end)
+            if (ps == pe) {
+                m.getOrPut(ps) { mutableListOf() }
+                    .add(minOf(absStart, absEnd)..maxOf(absStart, absEnd))
+            } else {
+                m.getOrPut(ps) { mutableListOf() }.add(absStart..Int.MAX_VALUE)
+                for (pi in (ps + 1) until pe) m.getOrPut(pi) { mutableListOf() }
+                    .add(0..Int.MAX_VALUE)
+                m.getOrPut(pe) { mutableListOf() }.add(0..absEnd)
+            }
+        }
+        m
+    }
+    // 选区 -> 段落下标 -> 段内绝对字符区间
+    val selPartsByPara = remember(selStart, selEnd, paras, reader.sentences) {
+        val s = selStart
+        val e = selEnd
+        if (s == null || e == null) emptyMap()
+        else selectionParts(s, e, paras, reader.sentences).groupBy({ it.first }, { it.second })
+    }
+    // 划线：红色波浪下划线（固定红，日夜都清楚）
+    val annotLineColor = androidx.compose.ui.graphics.Color(0xFFE53935)
+    val selSpanStyle = androidx.compose.ui.text.SpanStyle(
+        background = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    )
 
     fun paraOfSentence(s: Int): Int =
         TxtParser.paragraphIndexOf(paras, s).let { if (it < 0) 0 else it }
@@ -1650,15 +1798,22 @@ private fun ReaderPane(
                         autoPageSec = if (autoPage) autoPageSec else 0,
                         pageMode = readMode,
                         paraGap = paraGap,
-                        startAtEnd = HearBookSession.startAtChapterEnd,
+                        // 是否停在章尾随 ReaderState 传来，不再读可写全局变量
+                        startAtEnd = reader.atEnd,
                         onCenterTap = { sheetOpen = true },
-                        onLongPress = { s, x, y ->
-                            // 长按自动选中：和滚动模式一样有浅色底
-                            pendingSentence = s
+                        onLongPress = { s, _, _ ->
+                            // 长按 = 选中整句，两端手柄出现（和滚动模式一致）
                             selectedSentence = s
-                            bubbleSentence = s
-                            bubbleX = x
-                            bubbleY = y
+                            selStart = TextPos(s, 0)
+                            selEnd = TextPos(s, reader.sentences.getOrNull(s)?.length ?: 0)
+                        },
+                        // 听书跟读：朗读翻出当前页时自动翻页；用户手动翻页后暂停跟读
+                        followPlaying = playingHere && followOk,
+                        onUserPageTurn = { followOk = false },
+                        // 双指缩放字号：和滚动模式一致的手势
+                        onFontZoom = { z ->
+                            fontSize = (fontSize * z).toInt().coerceIn(14, 30)
+                            progress.setFontSize(fontSize)
                         },
                         // 翻到本章头/尾时切章：直接按「当前正在看的章节」走，
                         // 不依赖播放状态（纯阅读时 curCh 是 -1，调 prevChapter/nextChapter 没反应）
@@ -1690,6 +1845,14 @@ private fun ReaderPane(
                         onPageInfo = { c, t, sent ->
                             pagerPage = c to t
                             pagerSentence = sent
+                        },
+                        // 划线/选区：字符级区间 + 布局注册（手柄定位用）
+                        annotRangesByPara = annotRangesByPara,
+                        selPartsByPara = selPartsByPara,
+                        selStyle = selSpanStyle,
+                        annotLineColor = annotLineColor,
+                        onBlockLayout = { pi, block ->
+                            blockLayouts[pi] = block
                         },
                     )
                     }
@@ -1732,22 +1895,50 @@ private fun ReaderPane(
                     // 在里面读 MaterialTheme 会报 "Composable invocations can only happen..."
                     val hlActive = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     val hlChosen = MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
-                    val paraText = remember(pi, curSentence, selectedSentence, playingHere, hlActive, hlChosen) {
+                    // 高亮 key 只跟"本段内的当前句"走：
+                    // 原来 key 用全局 curSentence，每换一句所有可见段落都重建富文本
+                    val hlInPara = when {
+                        !playingHere -> -1
+                        curSentence in range -> curSentence
+                        // 句还没定位到时按组高亮（整组一个 key 就够）
+                        curSentence < 0 && curGroupRange != null &&
+                                range.first <= curGroupRange.last && range.last >= curGroupRange.first ->
+                            Int.MIN_VALUE
+                        else -> -1
+                    }
+                    // 本段的选区/划线绝对区间（用于 remember key）
+                    val selRanges = selPartsByPara[pi] ?: emptyList()
+                    val annotRanges = annotRangesByPara[pi] ?: emptyList()
+                    // 滚动模式一个 item 就是整段，段内绝对偏移从 0 起
+                    val paraAbsBase = 0
+                    val paraText = remember(
+                        pi, hlInPara, selectedSentence, hlActive, hlChosen,
+                        selRanges
+                    ) {
                         buildAnnotatedString {
+                            var abs = paraAbsBase
                             for (si in range) {
                                 val s = reader.sentences.getOrNull(si) ?: continue
                                 val active = playingHere && (si == curSentence ||
                                         (curSentence < 0 && curGroupRange != null && si in curGroupRange))
-                                val chosen = selectedSentence == si
-                                withStyle(
-                                    SpanStyle(
-                                        background = when {
-                                            active -> hlActive
-                                            chosen -> hlChosen
-                                            else -> Color.Transparent
-                                        }
+                                if (active || si == selectedSentence) {
+                                    withStyle(
+                                        SpanStyle(
+                                            background = if (active) hlActive else hlChosen
+                                        )
+                                    ) { append(s) }
+                                } else {
+                                    // 选区高亮按绝对字符区间精确到字；划线走波浪线，不着色
+                                    appendMarked(
+                                        piece = s,
+                                        absStart = abs,
+                                        selection = selRanges,
+                                        annotations = emptyList(),
+                                        selectionStyle = selSpanStyle,
+                                        annotationStyle = SpanStyle(),
                                     )
-                                ) { append(s) }
+                                }
+                                abs += s.length
                             }
                         }
                     }
@@ -1761,11 +1952,25 @@ private fun ReaderPane(
                             .padding(vertical = (paraGap / 2).dp)
                             .onGloballyPositioned { coords ->
                                 rootPos = coords.positionInRoot()
+                                // 注册进布局表：手柄定位/拖动命中要用
+                                layout?.let { blockLayouts[pi] = BlockLayout(rootPos, it, paraAbsBase) }
+                            }
+                            // 划线：红色波浪下划线（按绝对字符区间，逐行求交）
+                            .drawBehind {
+                                val lr = layout
+                                if (lr != null && annotRanges.isNotEmpty()) {
+                                    drawWavyUnderlines(
+                                        layout = lr,
+                                        ranges = annotRanges,
+                                        color = annotLineColor,
+                                    )
+                                }
                             }
                             .pointerInput(range.first, range.last, hearMode, readMode) {
                                 detectTapGestures(
                                     onTap = { pos ->
-                                        // 中间区域单击调抽屉（阅读 / 听书都一样）
+                                        // 中间区域单击调抽屉（阅读 / 听书都一样）。
+                                        // 有选区时最上层的选区浮层会吞掉点击，到不了这里
                                         val frac =
                                             if (size.width > 0) pos.x / size.width else 0.5f
                                         // 左 30% / 中 40% / 右 30%，和分页模式保持一致
@@ -1787,17 +1992,19 @@ private fun ReaderPane(
                                             }
                                             acc += len
                                         }
-                                        pendingSentence = found
+                                        // 长按 = 选中整句，两端手柄出现，可拖动手柄精确到字
                                         selectedSentence = found
-                                        bubbleSentence = found
-                                        bubbleX = rootPos.x + pos.x
-                                        bubbleY = rootPos.y + pos.y
+                                        selStart = TextPos(found, 0)
+                                        selEnd = TextPos(found, reader.sentences.getOrNull(found)?.length ?: 0)
                                     }
                                 )
                             },
                         style = readerTextStyle(fontSize, lineHeight, fontFamily),
                         color = palette.text,
-                        onTextLayout = { layout = it },
+                        onTextLayout = { lr ->
+                            layout = lr
+                            blockLayouts[pi] = BlockLayout(rootPos, lr, paraAbsBase)
+                        },
                     )
                 }
             }
@@ -1820,39 +2027,82 @@ private fun ReaderPane(
             ReaderFooter(
                 pageText = if (showPager) "${pagerPage.first}/${pagerPage.second}"
                 else "$curPage/$totalPage",
-                color = palette.text
+                color = palette.text,
             )
         }
 
-        // 长按气泡
-        if (bubbleSentence >= 0) {
-            val bs = reader.sentences.getOrNull(bubbleSentence) ?: ""
-            ReaderBubble(
-                x = bubbleX,
-                y = bubbleY,
-                hearMode = hearMode,
-                onDismiss = { bubbleSentence = -1 },
-                onCopy = {
-                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(bs))
-                    bubbleSentence = -1
+        // ===== 选区浮层 + 操作条 =====
+        // 浮层在最上层且消费所有点击/拖动：选中状态下不会误触发翻页或呼出抽屉
+        val s0 = selStart
+        val e0 = selEnd
+        if (s0 != null && e0 != null) {
+            val selText = remember(s0, e0, reader.sentences) {
+                val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
+                val sb = StringBuilder()
+                for (si in lo.sentence..hi.sentence) {
+                    val text = reader.sentences.getOrNull(si) ?: continue
+                    val from = if (si == lo.sentence) lo.char.coerceIn(0, text.length) else 0
+                    val to = if (si == hi.sentence) hi.char.coerceIn(0, text.length) else text.length
+                    if (to > from) sb.append(text, from, to)
+                }
+                sb.toString()
+            }
+            SelectionLayer(
+                layouts = blockLayouts,
+                paras = paras,
+                sentences = reader.sentences,
+                selStart = s0,
+                selEnd = e0,
+                handleColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopStart),
+                onDragHandle = { isStart, pos ->
+                    val curS = selStart
+                    val curE = selEnd
+                    if (curS != null && curE != null) {
+                        if (isStart) {
+                            // 左手柄不许越过右手柄：越界就交换（拖着走）
+                            if (pos <= curE) selStart = pos else { selStart = curE; selEnd = pos }
+                        } else {
+                            if (pos >= curS) selEnd = pos else { selEnd = curS; selStart = pos }
+                        }
+                    }
                 },
-                onBookmark = {
-                    progress.addBookmark(
+                onTapText = { pos ->
+                    val curS = selStart
+                    val curE = selEnd
+                    if (curS != null && curE != null) {
+                        // 点哪边近就把哪端挪过去
+                        if (posDistance(pos, curS) <= posDistance(pos, curE)) selStart = pos
+                        else selEnd = pos
+                    }
+                },
+                onDismiss = { clearSelection() },
+            )
+            SelectionActionBar(
+                charCount = selText.length,
+                hearMode = hearMode,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                onUnderline = {
+                    val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
+                    progress.addAnnotation(
                         bookId,
-                        HearBookmark(
+                        HearAnnotation(
                             chapter = reader.chapter,
-                            sentence = bubbleSentence,
-                            text = bs,
+                            startSentence = lo.sentence, startChar = lo.char,
+                            endSentence = hi.sentence, endChar = hi.char,
+                            text = reader.sentences.getOrNull(lo.sentence) ?: "",
                             time = System.currentTimeMillis(),
                         )
                     )
-                    bookmarks = progress.bookmarks(bookId)
-                    bubbleSentence = -1
+                    annotations = progress.annotationsOf(bookId)
+                    clearSelection()
                 },
-                onJump = {
-                    HearBookSession.playFromSentence(bubbleSentence)
-                    bubbleSentence = -1
+                onCopy = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(selText))
+                    clearSelection()
                 },
+                onPlayFrom = { HearBookSession.playFromSentence(s0.sentence); clearSelection() },
+                onCancel = { clearSelection() },
             )
         }
     }
@@ -1871,13 +2121,14 @@ private fun ReaderPane(
             autoPage = autoPage,
             autoPageSec = autoPageSec,
             autoScrollSpeed = autoScrollSpeed,
-            bookmarks = bookmarks,
             skipBrackets = skipBrackets,
             dialogVoice = dialogVoice,
             chapter = reader.chapter,
             chapterTitles = chapterTitles,
             playing = play.playing,
             sleepMinutes = sleepNow.value,
+            play = play,
+            positionMs = positionMs,
             onDismiss = { sheetOpen = false },
             onFontSize = { v -> fontSize = v; progress.setFontSize(v) },
             onLineHeight = { v -> lineHeight = v; progress.setLineHeight(v) },
@@ -1888,22 +2139,10 @@ private fun ReaderPane(
             onFontPath = { p -> fontPath = p; progress.setFontPath(p) },
             onReadMode = { v -> readMode = v; progress.setReadMode(v) },
             onHearMode = onHearMode,
-            onSpeed = { v -> speed = v; HearBookSession.setSpeed(v) },
+            onSpeed = { HearBookSession.setSpeed(it) },
             onAutoPage = { v -> autoPage = v; progress.setAutoPage(v) },
             onAutoPageSec = { v -> autoPageSec = v; progress.setAutoPageSec(v) },
             onAutoScrollSpeed = { v -> autoScrollSpeed = v; progress.setAutoScrollSpeed(v) },
-            onBookmarkJump = { bm ->
-                HearBookSession.saveReadingPosition(bm.chapter, bm.sentence)
-                if (bm.chapter == reader.chapter) {
-                    paneScope.launch { runCatching { listState.scrollToItem(bm.sentence) } }
-                } else {
-                    HearBookSession.openChapter(bm.chapter)
-                }
-            },
-            onBookmarkDelete = { bm ->
-                progress.removeBookmark(bookId, bm)
-                bookmarks = progress.bookmarks(bookId)
-            },
             onOpenChapters = {
                 sheetOpen = false
                 HearBookSession.closeReader()
@@ -1928,6 +2167,7 @@ private fun ReaderPane(
                 themeIdx = if (themeIdx == 2) 0 else 2
                 progress.setReadTheme(themeIdx)
             },
+            onSeekTo = { group, offset -> HearBookSession.seekTo(group, offset) },
         )
     }
 
@@ -1956,498 +2196,57 @@ private fun ReaderPane(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** 选区操作条：划线 / 复制 / 从此播 / 取消 */
 @Composable
-private fun ReaderSheet(
-    reader: HearBookSession.ReaderState,
-    play: HearBookSession.PlayState,
-    pendingSentence: Int,
-    fontSize: Int,
-    lineHeight: Int,
-    themeIdx: Int,
-    fontIdx: Int,
-    fontPath: String,
-    onFontPath: (String) -> Unit,
-    speed: Float,
-    readMode: Int,
+private fun SelectionActionBar(
+    charCount: Int,
     hearMode: Boolean,
-    onDismiss: () -> Unit,
-    onFontSize: (Int) -> Unit,
-    onLineHeight: (Int) -> Unit,
-    onTheme: (Int) -> Unit,
-    onFont: (Int) -> Unit,
-    onSpeed: (Float) -> Unit,
-    onReadMode: (Int) -> Unit,
-    onHearMode: (Boolean) -> Unit,
-    autoPage: Boolean,
-    autoPageSec: Int,
-    autoScrollSpeed: Float,
-    bookmarks: List<HearBookmark>,
-    onAutoPage: (Boolean) -> Unit,
-    onAutoPageSec: (Int) -> Unit,
-    onAutoScrollSpeed: (Float) -> Unit,
-    onJumpBookmark: (HearBookmark) -> Unit,
-    onDeleteBookmark: (HearBookmark) -> Unit,
+    modifier: Modifier = Modifier,
+    onUnderline: () -> Unit,
+    onCopy: () -> Unit,
+    onPlayFrom: () -> Unit,
+    onCancel: () -> Unit,
 ) {
-    var speedMenu by remember { mutableStateOf(false) }
-    var sleepDialog by remember { mutableStateOf(false) }
-    var showFontDialog by remember { mutableStateOf(false) }
-    val sleepMin by HearBookSession.sleepMinutes.collectAsState()
-    val hasAudio = play.chapter == reader.chapter && play.totalGroups > 0
-    val total = play.totalGroups
-
-    // 无遮罩：沉浸式阅读时，顶栏和抽屉要能同时看到正文
-    ModalBottomSheet(onDismissRequest = onDismiss, scrimColor = Color.Transparent) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp)
-        ) {
-            // ===== 播放（纯阅读模式下整块隐藏，只看阅读设置）=====
-            if (hearMode) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "播放",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    if (pendingSentence >= 0) "第 ${pendingSentence + 1} 句起播" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-
-            if (hasAudio) {
-                Slider(
-                    value = play.curGroup.coerceIn(0, total - 1).toFloat(),
-                    onValueChange = { HearBookSession.seekTo(it.toInt(), 0) },
-                    valueRange = 0f..(total - 1).coerceAtLeast(1).toFloat(),
-                    steps = (total - 2).coerceAtLeast(0),
-                    modifier = Modifier.fillMaxWidth().height(24.dp)
-                )
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(fmt(play.elapsedMs), style = MaterialTheme.typography.labelSmall)
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "已生成 ${if (total > 0) play.generated * 100 / total else 0}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(fmt(play.knownMs), style = MaterialTheme.typography.labelSmall)
-                }
-            } else {
-                Text(
-                    "本章音频还没生成，点播放会边生成边播",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Spacer(Modifier.height(10.dp))
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                "已选 $charCount 字（拖两端手柄可调整）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
             Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(onClick = { HearBookSession.prevChapter() }) {
-                    Icon(Icons.Rounded.SkipPrevious, "上一章")
-                }
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .clickable {
-                            if (play.playing) {
-                                HearBookSession.pause()
-                            } else if (pendingSentence >= 0) {
-                                HearBookSession.playFromSentence(pendingSentence)
-                            } else {
-                                HearBookSession.resume()
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (play.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "播放",
-                        Modifier.size(30.dp),
-                        tint = MaterialTheme.colorScheme.onPrimary
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                IconButton(onClick = { HearBookSession.nextChapter() }) {
-                    Icon(Icons.Rounded.SkipNext, "下一章")
-                }
-                Spacer(Modifier.weight(1f))
-                Box {
-                    Row(
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { speedMenu = true }
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Speed, "倍速", Modifier.size(17.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            speedText(speed),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
-                        SPEEDS.forEach { sp ->
-                            DropdownMenuItem(
-                                text = { Text(speedText(sp)) },
-                                trailingIcon = {
-                                    if (speed == sp) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp))
-                                },
-                                onClick = {
-                                    speedMenu = false
-                                    onSpeed(sp)
-                                }
-                            )
-                        }
-                    }
-                }
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { sleepDialog = true }
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (sleepMin > 0) "${sleepMin}分" else "定时",
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-                IconButton(onClick = { HearBookSession.stopAll() }) {
-                    Icon(Icons.Rounded.Stop, "停止", Modifier.size(20.dp))
-                }
+                SelAction("划线", onUnderline)
+                SelAction("复制", onCopy)
+                if (hearMode) SelAction("从此播", onPlayFrom)
+                SelAction("取消", onCancel)
             }
-            }
-
-            Spacer(Modifier.height(6.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(10.dp))
-
-            // ===== 阅读设置 =====
-            Text(
-                "阅读设置",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(6.dp))
-
-            // 听书 / 纯阅读 切换：只在这里，不放设置页
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("听书模式", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        if (hearMode) "可以听声音，自动生成音频" else "只阅读，不出声也不生成",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(checked = hearMode, onCheckedChange = onHearMode)
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            // 阅读模式：只有纯阅读能用翻页，听书必须连续滚动
-            if (!hearMode) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("阅读模式", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("滚动", "翻页").forEachIndexed { i, label ->
-                        val on = readMode == i
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (on) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (on) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceContainerHighest
-                                )
-                                .clickable { onReadMode(i) }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-            }
-            }
-
-            Spacer(Modifier.height(6.dp))
-            StepperRow("字号", "${fontSize}sp", onMinus = {
-                onFontSize((fontSize - 1).coerceAtLeast(14))
-            }, onPlus = {
-                onFontSize((fontSize + 1).coerceAtMost(30))
-            })
-            StepperRow("行距", "${lineHeight}sp", onMinus = {
-                onLineHeight((lineHeight - 2).coerceAtLeast(20))
-            }, onPlus = {
-                onLineHeight((lineHeight + 2).coerceAtMost(56))
-            })
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "主题",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                READ_THEMES.forEachIndexed { i, p ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(p.bg)
-                                .border(
-                                    width = if (themeIdx == i) 2.dp else 1.dp,
-                                    color = if (themeIdx == i) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = CircleShape
-                                )
-                                .clickable { onTheme(i) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("文", color = p.text, fontSize = 15.sp)
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            p.name,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (themeIdx == i) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "字体",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                READ_FONTS.forEachIndexed { i, (name, family) ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (fontIdx == i && fontPath.isEmpty()) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceContainerHighest
-                    ) {
-                        Text(
-                            name,
-                            fontFamily = family,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (fontIdx == i && fontPath.isEmpty()) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .clickable {
-                                    onFont(i)
-                                    onFontPath("")
-                                }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (fontPath.isNotEmpty()) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHighest
-                ) {
-                    Text(
-                        if (fontPath.isNotEmpty()) java.io.File(fontPath).nameWithoutExtension
-                        else "系统字体…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (fontPath.isNotEmpty()) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clickable { showFontDialog = true }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
-                }
-            }
-
-            if (!hearMode) {
-                Spacer(Modifier.height(10.dp))
-                // 自动翻页
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (readMode == 0) "自动滚动" else "自动翻页",
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                        Text(
-                            if (readMode == 0) "按倍速匀速往下滚"
-                            else "每 $autoPageSec 秒自动翻一页",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(checked = autoPage, onCheckedChange = onAutoPage)
-                }
-                if (autoPage) {
-                    Spacer(Modifier.height(6.dp))
-                    if (readMode == 0) {
-                        // 滚动模式：倍速
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { sp ->
-                                val on = autoScrollSpeed == sp
-                                Text(
-                                    speedText(sp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (on) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (on) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surfaceContainerHighest
-                                        )
-                                        .clickable { onAutoScrollSpeed(sp) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        // 翻页模式：秒数
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(5, 10, 15, 30, 60).forEach { sec ->
-                                val on = autoPageSec == sec
-                                Text(
-                                    "${sec}s",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (on) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (on) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surfaceContainerHighest
-                                        )
-                                        .clickable { onAutoPageSec(sec) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ===== 书签 =====
-            if (bookmarks.isNotEmpty()) {
-                Spacer(Modifier.height(14.dp))
-                HorizontalDivider()
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "书签（${bookmarks.size}）",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(Modifier.height(6.dp))
-                bookmarks.take(30).forEach { bm ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            Modifier.weight(1f).clickable { onJumpBookmark(bm) }
-                        ) {
-                            Text(
-                                "第 ${bm.chapter + 1} 章 · 第 ${bm.sentence + 1} 句",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                bm.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Text(
-                            "删除",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.clickable { onDeleteBookmark(bm) }
-                        )
-                    }
-                }
-            }
-        }
-
-        if (showFontDialog) {
-            val fonts = remember { HearBookFonts.systemFonts() }
-            AlertDialog(
-                onDismissRequest = { showFontDialog = false },
-                title = { Text("系统字体") },
-                text = {
-                    if (fonts.isEmpty()) {
-                        Text(
-                            "这台机器读不到 /system/fonts，只能用上面的内置字体。",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    } else {
-                        LazyColumn(Modifier.height(360.dp)) {
-                            itemsIndexed(fonts) { _, f ->
-                                Text(
-                                    f.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            showFontDialog = false
-                                            onFontPath(f.path)
-                                        }
-                                        .padding(vertical = 10.dp)
-                                )
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showFontDialog = false }) { Text("关闭") }
-                },
-                dismissButton = {
-                    if (fontPath.isNotEmpty()) {
-                        TextButton(onClick = {
-                            showFontDialog = false
-                            onFontPath("")
-                        }) { Text("恢复内置") }
-                    }
-                }
-            )
-        }
-
-        if (sleepDialog) {
-            SleepTimerDialog(
-                current = sleepMin,
-                onDismiss = { sleepDialog = false },
-                onStart = { m ->
-                    sleepDialog = false
-                    HearBookSession.setSleepTimer(m)
-                },
-            )
         }
     }
+}
+
+@Composable
+private fun SelAction(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
 }
 
 @Composable

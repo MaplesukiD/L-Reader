@@ -67,6 +67,8 @@ class HearBookPlayer(context: Context) {
     /** 换章：清空列表但保留播放器 */
     fun reset() {
         main.launch {
+            pollJob?.cancel()
+            pollJob = null
             val p = player
             if (p != null) {
                 runCatching {
@@ -171,6 +173,11 @@ class HearBookPlayer(context: Context) {
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _playing.value = isPlaying
+                // 位置轮询跟着播放状态走：播才轮询，暂停/停止后零唤醒
+                if (isPlaying) startPolling(p) else {
+                    pollJob?.cancel()
+                    pollJob = null
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -201,10 +208,16 @@ class HearBookPlayer(context: Context) {
     /** 给 MediaSessionService 用：确保底层 ExoPlayer 已创建 */
     fun ensureExo(): ExoPlayer = ensurePlayer()
 
+    /**
+     * 位置轮询：只有正在播放时才跑。
+     * 原来一旦创建播放器就永久每 250ms 醒一次（暂停、退出阅读页也不停），
+     * 每次都推动会话层重发播放状态 → 整个阅读页 4 次/秒全量重组。
+     */
     private fun startPolling(p: ExoPlayer) {
         pollJob?.cancel()
+        if (!p.isPlaying) return
         pollJob = main.launch {
-            while (true) {
+            while (p.isPlaying) {
                 runCatching {
                     _curGroup.value = p.currentMediaItemIndex.coerceAtLeast(0)
                     _positionMs.value = p.currentPosition.coerceAtLeast(0L).toInt()

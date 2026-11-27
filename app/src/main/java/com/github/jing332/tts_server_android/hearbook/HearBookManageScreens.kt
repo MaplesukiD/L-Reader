@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -163,6 +164,14 @@ fun HearBookAudioScreen() {
     }
 
     LaunchedEffect(Unit) { reload() }
+
+    // 操作提示 4 秒后自动消失，不长期挂在页面顶部
+    LaunchedEffect(tip) {
+        if (tip.isNotEmpty()) {
+            delay(4000)
+            tip = ""
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         PageTitle("章节音频")
