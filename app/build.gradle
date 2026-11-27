@@ -14,11 +14,19 @@ static def buildTime() {
 }
 
 static def releaseTime() {
-    return new Date().format("yy.MMddHH", TimeZone.getTimeZone("GMT+8"))
+    // 精确到分钟，避免同一小时内两次编译版本号相同
+    return new Date().format("yy.MMdd.HHmm", TimeZone.getTimeZone("GMT+8"))
 }
 
-def version = "1." + releaseTime()
-def gitCommits = Integer.parseInt('git rev-list HEAD --count'.execute().text.trim())
+static def buildStamp() {
+    return new Date().format("HHmmss", TimeZone.getTimeZone("GMT+8"))
+}
+
+def version = "1.0.0"
+// 版本号每分钟递增，保证每次编译都能覆盖安装（之前用 git 提交数，同一提交重复编译就装不上）
+def appVersionCode = (int) (buildTime() / 60)
+// 打出的 apk 名带上编译时刻，同一分钟内多次编译也不会重名
+def appBuildStamp = buildStamp()
 
 android {
     compileSdk libs.versions.compileSdk.get().toInteger()
@@ -28,7 +36,7 @@ android {
         applicationId 'com.github.jing332.tts_server_android'
         minSdk libs.versions.minSdk.get().toInteger()
         targetSdk libs.versions.targetSdk.get().toInteger()
-        versionCode gitCommits
+        versionCode appVersionCode
         versionName version
 
         ksp {
@@ -68,14 +76,19 @@ android {
 
     signingConfigs {
         release {
-            // read sign from local.properties
-            Properties pro = new Properties()
-            InputStream input = project.rootProject.file("local.properties").newDataInputStream()
-            pro.load(input)
-            storeFile file(pro.getProperty("KEY_PATH"))
-            storePassword pro.getProperty("KEY_PASSWORD")
-            keyAlias pro.getProperty("ALIAS_NAME")
-            keyPassword pro.getProperty("ALIAS_PASSWORD")
+            // 自用：如果没有 local.properties 就跳过，debug 不受影响
+            def propsFile = project.rootProject.file("local.properties")
+            if (propsFile.exists()) {
+                Properties pro = new Properties()
+                propsFile.newDataInputStream().withStream { pro.load(it) }
+                def keyPath = pro.getProperty("KEY_PATH")
+                if (keyPath) {
+                    storeFile file(keyPath)
+                    storePassword pro.getProperty("KEY_PASSWORD")
+                    keyAlias pro.getProperty("ALIAS_NAME")
+                    keyPassword pro.getProperty("ALIAS_PASSWORD")
+                }
+            }
         }
     }
 
@@ -87,7 +100,7 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {
-            signingConfig signingConfigs.release
+            // 自用：用默认 debug 签名，避免缺 local.properties 编不过
             applicationIdSuffix ".debug"
             versionNameSuffix "_debug"
         }
@@ -116,9 +129,9 @@ android {
             //noinspection GrDeprecatedAPIUsage
             def abiName = output.getFilter(com.android.build.OutputFile.ABI)
             if (abiName == null)
-                output.outputFileName = "TTS-Server-v${variant.versionName}.apk"
+                output.outputFileName = "L-Reader-v${variant.versionName}-${appBuildStamp}.apk"
             else
-                output.outputFileName = "TTS-Server-v${variant.versionName}_${abiName}.apk"
+                output.outputFileName = "L-Reader-v${variant.versionName}-${appBuildStamp}_${abiName}.apk"
         }
     }
 
@@ -186,6 +199,7 @@ dependencies {
 
 
     implementation(libs.bundles.media3)
+implementation(libs.media3.session)
 
     implementation 'me.rosuh:AndroidFilePicker:1.0.1'
 

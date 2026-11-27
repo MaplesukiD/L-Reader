@@ -231,6 +231,17 @@
             android:foregroundServiceType="mediaPlayback"
             tools:ignore="ExportedService,Instantiatable" />
 
+        <!-- 听书：后台/锁屏播放 + 通知栏控制 -->
+        <service
+            android:name=".hearbook.HearBookPlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback"
+            tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
