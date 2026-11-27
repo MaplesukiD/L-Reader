@@ -115,6 +115,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1023,7 +1024,7 @@ private fun ChapterPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PaneTab("目录", !showAnnotations) { showAnnotations = false }
-            PaneTab("划线 ${annotations.size}", showAnnotations) { showAnnotations = true }
+            PaneTab("标注 ${annotations.size}", showAnnotations) { showAnnotations = true }
             Spacer(Modifier.weight(1f))
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -1070,10 +1071,10 @@ private fun ChapterPane(
         }
 
         if (showAnnotations) {
-            // ===== 划线列表：和目录同级，点击跳转到划线所在位置 =====
+            // ===== 标注列表：和目录同级，点击跳转到划线所在位置 =====
             if (annotations.isEmpty()) {
                 Text(
-                    "还没有划线。\n在正文里长按选中文字，然后点「划线」。",
+                    "还没有标注。\n在正文里长按选中文字，操作栏点「划线」。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
@@ -1184,7 +1185,8 @@ private fun ChapterPane(
 
                 ChapterRow(
                     index = pos + 1,
-                    title = c.title,
+                    // 编号与章节名之间空一格，和阅读页页头一致
+                    title = splitChapterTitle(c.title),
                     state = state,
                     done = done,
                     total = total,
@@ -1508,12 +1510,6 @@ private fun ReaderPane(
     val curPage = (readChars / charsPerPage) + 1
     val totalPage = ((totalChars + charsPerPage - 1) / charsPerPage).coerceAtLeast(curPage)
 
-    val progressText = buildString {
-        append("第 ").append(reader.chapter + 1)
-        if (totalChapters > 0) append("/").append(totalChapters)
-        append(" 章 · 全书 ").append(bookPct).append("%")
-    }
-
     // 上拉抽屉
     var sheetOpen by remember { mutableStateOf(false) }
     // 长按选中的那一句（浅色底）
@@ -1638,6 +1634,74 @@ private fun ReaderPane(
     val curSentence = if (play.chapter == reader.chapter) play.curSentence else -1
     val curGroupRange = if (play.chapter == reader.chapter) reader.groups.getOrNull(play.curGroup) else null
 
+    // ===== 流式页数：分页测量器 / 视口 / 章页数表 =====
+    val measurer = rememberTextMeasurer()
+    var viewportW by remember { mutableStateOf(0f) }
+    var viewportH by remember { mutableStateOf(0f) }
+    val pageCountTick by HearBookSession.pageCountTick.collectAsState()
+    // 本章页数入表 + 通知页脚刷新
+    val onChapterPageCount: (Int) -> Unit = { count ->
+        if (count > 0) {
+            ChapterPages.put(bookId, reader.chapter, count)
+            HearBookSession.bumpPageCount()
+        }
+    }
+    // 打开书籍后后台静默分页最前几章填表：不显示任何"计算中"，用户无感
+    val densityNow = LocalDensity.current
+    LaunchedEffect(bookId, viewportH, fontIdx, fontPath, fontSize, lineHeight, paraGap) {
+        if (viewportH <= 0f) return@LaunchedEffect
+        val b = bookMeta ?: return@LaunchedEffect
+        val pr = progress
+        val w = viewportW
+        val h = viewportH
+        val gapPx = with(densityNow) { pr.paraGap().dp.toPx() }
+        withContext(Dispatchers.Default) {
+            val head = readerTextStyle(pr.fontSize(), pr.lineHeight(), fontFamily)
+            val body = head.copy(textIndent = TextIndent.None)
+            for (i in 0 until minOf(4, b.chapters.size)) {
+                if (ChapterPages.has(bookId, i)) continue
+                val ch = HearBookSession.readChapterForPrefetch(bookId, i) ?: continue
+                val (sents, paras) = TxtParser.splitByParagraph(ch.content)
+                val pages = paginate(
+                    sentences = sents, paras = paras, measurer = measurer,
+                    styleHead = head, styleBody = body,
+                    widthPx = w, heightPx = h, blockGapPx = gapPx,
+                )
+                ChapterPages.put(bookId, i, pages.size)
+                HearBookSession.bumpPageCount()
+            }
+        }
+    }
+    // 排版参数变化 → 页数表作废（下次翻章/进章自然重算，同样是流式）
+    LaunchedEffect(fontSize, lineHeight, paraGap, fontIdx, fontPath, readMode) {
+        ChapterPages.clear(bookId)
+        HearBookSession.bumpPageCount()
+    }
+    // 页头标题：把「第X章」编号和章节名拆开，中间空一格
+    val headerTitle = remember(reader.title) { splitChapterTitle(reader.title) }
+    // 页脚：已读页数 / 全书总页数（未读部分按平均每页字数估算，越读越准）
+    val footerPages = remember(bookMeta, reader.chapter, pagerPage, pagerSentence, firstVisiblePara, pageCountTick) {
+        val b = bookMeta
+        if (b == null || b.chapters.isEmpty()) 0 to 0
+        else {
+            val curPages = ChapterPages.pagesOf(bookId)[reader.chapter]
+                ?: ChapterPages.pagesBetween(bookId, b.chapters, reader.chapter, reader.chapter)
+            val before = ChapterPages.pagesBetween(bookId, b.chapters, 0, reader.chapter - 1)
+            val inChapter = if (isPaged) {
+                pagerPage.first.coerceIn(1, curPages.coerceAtLeast(1))
+            } else {
+                // 滚动模式按当前段落比例折算
+                val total = reader.sentences.size.coerceAtLeast(1)
+                val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+                else listOf(0 until reader.sentences.size)
+                val sent = ps.getOrNull(firstVisiblePara)?.first ?: 0
+                ((sent.toFloat() / total) * curPages).toInt().coerceIn(0, curPages)
+            }
+            val total = ChapterPages.pagesBetween(bookId, b.chapters, 0, b.chapters.size - 1)
+            (before + inChapter) to total
+        }
+    }
+
     // 跟读开关跟着播放状态走：开始播 4 秒后才允许自动翻页（刚开播别抢用户的滚动）
     LaunchedEffect(playingHere) {
         followOk = false
@@ -1754,17 +1818,11 @@ private fun ReaderPane(
                     )
                 }
                 Column(Modifier.weight(1f)) {
+                    // 页头只留章节名（编号与名字之间空一格），进度信息看页脚
                     Text(
-                        reader.title,
+                        headerTitle,
                         style = MaterialTheme.typography.titleSmall,
                         color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        progressText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.sub,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1846,6 +1904,8 @@ private fun ReaderPane(
                             pagerPage = c to t
                             pagerSentence = sent
                         },
+                        // 章首页顶部显示章节标题
+                        chapterTitle = headerTitle,
                         // 划线/选区：字符级区间 + 布局注册（手柄定位用）
                         annotRangesByPara = annotRangesByPara,
                         selPartsByPara = selPartsByPara,
@@ -1854,10 +1914,26 @@ private fun ReaderPane(
                         onBlockLayout = { pi, block ->
                             blockLayouts[pi] = block
                         },
+                        // 本章页数入表（流式页数统计）
+                        onPageCount = onChapterPageCount,
+                        // 测量器与视口：上层创建，后台预分页其他章要用
+                        measurer = measurer,
+                        onViewport = { w, h ->
+                            viewportW = w
+                            viewportH = h
+                        },
                     )
                     }
                 }
             } else {
+                // 滚动（听书）模式：章节标题常驻在正文上方，切章后更新
+                Text(
+                    headerTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                )
             Box(
                 Modifier
                     .weight(1f)
@@ -1980,22 +2056,25 @@ private fun ReaderPane(
                                         selectedSentence = -1
                                     },
                                     onLongPress = { pos ->
-                                        val lr = layout ?: return@detectTapGestures
-                                        val off = lr.getOffsetForPosition(pos)
-                                        var acc = 0
-                                        var found = range.first
-                                        for (si in range) {
-                                            val len = reader.sentences.getOrNull(si)?.length ?: 0
-                                            if (off <= acc + len) {
-                                                found = si
-                                                break
+                                        // 几何计算全部防御：拿不到位置就算了，绝不能崩
+                                        runCatching {
+                                            val lr = layout ?: return@runCatching
+                                            val off = lr.getOffsetForPosition(pos)
+                                            var acc = 0
+                                            var found = range.first
+                                            for (si in range) {
+                                                val len = reader.sentences.getOrNull(si)?.length ?: 0
+                                                if (off <= acc + len) {
+                                                    found = si
+                                                    break
+                                                }
+                                                acc += len
                                             }
-                                            acc += len
+                                            // 长按 = 选中整句，两端手柄出现，可拖动手柄精确到字
+                                            selectedSentence = found
+                                            selStart = TextPos(found, 0)
+                                            selEnd = TextPos(found, reader.sentences.getOrNull(found)?.length ?: 0)
                                         }
-                                        // 长按 = 选中整句，两端手柄出现，可拖动手柄精确到字
-                                        selectedSentence = found
-                                        selStart = TextPos(found, 0)
-                                        selEnd = TextPos(found, reader.sentences.getOrNull(found)?.length ?: 0)
                                     }
                                 )
                             },
@@ -2023,10 +2102,9 @@ private fun ReaderPane(
             }
             }
 
-            // 页脚：左下 页码/总页数，右下 时间 + 电量
+            // 页脚：左下 已读页数/全书总页数，右下 时间 + 电量
             ReaderFooter(
-                pageText = if (showPager) "${pagerPage.first}/${pagerPage.second}"
-                else "$curPage/$totalPage",
+                pageText = "${footerPages.first}/${footerPages.second}",
                 color = palette.text,
             )
         }
@@ -2248,6 +2326,18 @@ private fun SelAction(text: String, onClick: () -> Unit) {
             .padding(horizontal = 10.dp, vertical = 6.dp),
     )
 }
+
+/** 「第909章第九场」→「第909章 第九场」：编号和章节名之间空一格 */
+private fun splitChapterTitle(title: String): String {
+    val t = title.trim()
+    if (t.isEmpty()) return t
+    val m = CHAPTER_NO_PREFIX.find(t) ?: return t
+    val name = m.groupValues[2].trim()
+    return if (name.isEmpty()) m.groupValues[1] else "${m.groupValues[1]} $name"
+}
+
+private val CHAPTER_NO_PREFIX =
+    Regex("""^(第\s*[0-9一二三四五六七八九十百千万零〇两]+\s*[章回节卷集部篇])\s*(.+)$""")
 
 @Composable
 private fun SleepTimerDialog(

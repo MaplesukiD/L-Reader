@@ -49,6 +49,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.withStyle
@@ -105,6 +106,8 @@ fun PagedReader(
     onUserPageTurn: () -> Unit = {},
     /** 双指缩放：返回本次手势的缩放比 */
     onFontZoom: (Float) -> Unit = {},
+    /** 章节标题：显示在章首页顶部（空 = 不显示） */
+    chapterTitle: String = "",
     /** 本章划线：段落下标 -> 段内绝对字符区间 */
     annotRangesByPara: Map<Int, List<IntRange>> = emptyMap(),
     /** 当前选区：段落下标 -> 段内绝对字符区间 */
@@ -115,6 +118,12 @@ fun PagedReader(
     annotLineColor: Color = Color(0xFFE53935),
     /** 文本块布局注册：手柄定位/拖动命中用 */
     onBlockLayout: (paraIdx: Int, block: BlockLayout) -> Unit = { _, _ -> },
+    /** 本章总页数（分页完成后回调一次，流式页数统计用） */
+    onPageCount: (Int) -> Unit = {},
+    /** 文本测量器：由上层创建并传入，后台预分页也要用同一个 */
+    measurer: androidx.compose.ui.text.TextMeasurer,
+    /** 分页视口尺寸（px）：上层拿去后台预分页其他章 */
+    onViewport: (width: Float, height: Float) -> Unit = { _, _ -> },
 ) {
     val paras = remember(paragraphs, sentences) {
         if (paragraphs.isNotEmpty()) paragraphs
@@ -123,7 +132,6 @@ fun PagedReader(
     }
 
     val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
 
     BoxWithConstraints(Modifier.fillMaxSize().background(paletteBg)) {
         val horizontalPad = 20.dp
@@ -139,12 +147,29 @@ fun PagedReader(
         //     否则测出来的高度比实际矮，每页底部会漏 1~2 行。
         // 每个文本块上下各半个段距 = 整整一个段距（Compose 的 padding 不折叠）
         val blockGapPx = with(density) { paraGap.dp.toPx() }
+        // 章节标题样式：正文字号 +2sp、加粗、无首行缩进
+        val titleStyle = readerTextStyle(fontSize, lineHeight, fontFamily).copy(
+            fontSize = (fontSize + 2).sp,
+            fontWeight = FontWeight.SemiBold,
+            textIndent = TextIndent.None,
+        )
+        // 标题占掉的高度（文本高 + 一份整段距），只从第一页预算里扣
+        val titleHeightPx = if (chapterTitle.isBlank()) 0f else {
+            with(density) {
+                measurer.measure(
+                    text = AnnotatedString(chapterTitle),
+                    style = titleStyle,
+                    constraints = Constraints(maxWidth = widthPx.toInt().coerceAtLeast(1)),
+                ).size.height + blockGapPx
+            }
+        }
         val paginateKey = remember(
-            chapter, sentences, paras, fontSize, lineHeight, paraGap, fontFamily, widthPx, heightPx
+            chapter, sentences, paras, fontSize, lineHeight, paraGap, fontFamily, widthPx, heightPx,
+            chapterTitle,
         ) {
             PagerCache.key(
                 chapter, sentences, paras, fontSize, lineHeight, paraGap,
-                fontFamily, widthPx.toInt(), heightPx.toInt()
+                fontFamily, widthPx.toInt(), heightPx.toInt(), chapterTitle,
             )
         }
         val pages by produceState<List<List<PageSpan>>>(
@@ -165,9 +190,20 @@ fun PagedReader(
                         widthPx = widthPx,
                         heightPx = heightPx,
                         blockGapPx = blockGapPx,
+                        titleHeightPx = titleHeightPx,
                     )
                 }
             }
+        }
+
+        // 本章总页数回调一次（流式页数统计）
+        LaunchedEffect(pages) {
+            if (pages.isNotEmpty()) onPageCount(pages.size)
+        }
+
+        // 把视口尺寸告诉上层：后台预分页其他章要用同一套几何
+        LaunchedEffect(widthPx, heightPx) {
+            onViewport(widthPx, heightPx)
         }
 
         // 分页在后台算（命中缓存时首帧即好）：算完前 pages 为空，只显示占位
@@ -176,7 +212,7 @@ fun PagedReader(
             if (pages.isEmpty()) 0
             // 从上一章翻过来：停在最后一页
             else if (startAtEnd) pages.lastIndex
-            else pages.indexOfFirst { p -> p.any { it.sentence == initialSentence } }
+            else pages.indexOfFirst { p -> p.any { initialSentence in it.sentenceRange } }
                 .let { if (it < 0) 0 else it }
         }
 
@@ -208,14 +244,14 @@ fun PagedReader(
 
         // 当前页 / 总页数 / 本页首句 → 页脚 + 阅读进度落盘
         LaunchedEffect(pagerState.currentPage, pages.size) {
-            val firstSentence = pages.getOrNull(pagerState.currentPage)?.firstOrNull()?.sentence ?: 0
+            val firstSentence = pages.getOrNull(pagerState.currentPage)?.firstOrNull()?.startSentence ?: 0
             onPageInfo(pagerState.currentPage + 1, pages.size, firstSentence)
         }
 
         // 听书跟读：朗读进度翻出当前页时自动翻页，否则分页模式下高亮会"读出去了"
         LaunchedEffect(curSentence, followPlaying, pages.size) {
             if (!followPlaying || curSentence < 0 || pages.isEmpty()) return@LaunchedEffect
-            val target = pages.indexOfFirst { p -> p.any { it.sentence == curSentence } }
+            val target = pages.indexOfFirst { p -> p.any { curSentence in it.sentenceRange } }
             if (target >= 0 && target != pagerState.currentPage) {
                 runCatching { pagerState.animateScrollToPage(target) }
             }
@@ -457,6 +493,17 @@ fun PagedReader(
                         .background(paletteBg)
                         .padding(horizontal = horizontalPad, vertical = verticalPad)
                 ) {
+                    // 章首页顶部显示章节标题（占过的预算已在分页时扣除）
+                    if (pageIndex == 0 && chapterTitle.isNotBlank()) {
+                        androidx.compose.material3.Text(
+                            text = chapterTitle,
+                            style = titleStyle,
+                            color = textColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = (paraGap / 2).dp),
+                        )
+                    }
                     renderPageParagraphs(
                     pageSpans = indices,
                     allSentences = sentences,
@@ -507,11 +554,58 @@ fun PagedReader(
 }
 
 /**
- * 一页中的一个片段：某一句的一部分（整句就是 0..句长）。
- * 分页粒度是「行」不是「句」——放不下整句时按行切断，
- * 否则一个长句能让页面底部空出好几行（用户反馈的一大块空白就是这个）。
+ * 一页中的一个片段：从（起句, 起字符）到（止句, 止字符）。
+ * 片段可以跨句——放不下一整段时按行切断，断点落在句子中间，
+ * 这样每页都是满的（用户反馈的"页下一大块空白"就是逐句测量的错）。
  */
-private data class PageSpan(val sentence: Int, val from: Int, val to: Int)
+internal data class PageSpan(
+    val startSentence: Int,
+    val startChar: Int,
+    val endSentence: Int,
+    val endChar: Int,
+) {
+    /** 覆盖的句子区间 */
+    val sentenceRange: IntRange get() = startSentence..endSentence
+}
+
+/** 片段文本 */
+internal fun spanText(sp: PageSpan, sentences: List<String>): String {
+    if (sp.startSentence == sp.endSentence) {
+        return sentences.getOrNull(sp.startSentence)
+            ?.substring(
+                sp.startChar.coerceIn(0, Int.MAX_VALUE),
+                sp.endChar.coerceIn(0, Int.MAX_VALUE),
+            )
+            .orEmpty()
+    }
+    val sb = StringBuilder()
+    sentences.getOrNull(sp.startSentence)?.let { sb.append(it.substring(sp.startChar.coerceIn(0, it.length))) }
+    for (si in (sp.startSentence + 1) until sp.endSentence) sb.append(sentences.getOrNull(si).orEmpty())
+    sentences.getOrNull(sp.endSentence)?.let { sb.append(it.substring(0, sp.endChar.coerceIn(0, it.length))) }
+    return sb.toString()
+}
+
+/** 段内绝对字符区间 → 跨句片段列表 */
+private fun spansOfAbs(
+    paragraph: IntRange,
+    sentences: List<String>,
+    fromAbs: Int,
+    toAbs: Int,
+): List<PageSpan> {
+    val out = mutableListOf<PageSpan>()
+    var acc = 0
+    for (si in paragraph) {
+        val len = sentences.getOrNull(si)?.length ?: 0
+        val sEnd = acc + len
+        if (sEnd > fromAbs && acc < toAbs) {
+            val from = (fromAbs - acc).coerceIn(0, len)
+            val to = (toAbs - acc).coerceIn(0, len)
+            if (to > from) out.add(PageSpan(si, from, si, to))
+        }
+        acc = sEnd
+    }
+    return out
+}
 
 /** 分页结果缓存：同一章 + 同一套排版参数只算一次。 */
 private object PagerCache {
@@ -536,6 +630,7 @@ private object PagerCache {
         fontFamily: FontFamily,
         widthPx: Int,
         heightPx: Int,
+        chapterTitle: String = "",
     ): String {
         val fingerprint = listOf(
             sentences.size,
@@ -544,20 +639,23 @@ private object PagerCache {
             paras.size,
         ).hashCode()
         // fontFamily 用 identity hashCode：缓存只在进程内，remember 住的族对象是稳定的
-        return "$chapter|$fingerprint|$fontSize|$lineHeight|$paraGap|${fontFamily.hashCode()}|$widthPx|$heightPx"
+        return "$chapter|$fingerprint|$fontSize|$lineHeight|$paraGap|${fontFamily.hashCode()}|$widthPx|$heightPx|$chapterTitle"
     }
 }
 
 /**
  * 行级分页：把全章切成若干页，每页是若干 [PageSpan]。
  *
- * 规则：
- *  - 段落首句带 2 字缩进测量/渲染，跨页续段不带（和渲染端一致）；
- *  - 每个文本块（段落块 / 换页后的续块）算一整个段距，Compose 的 padding 不折叠；
- *  - 放不下整句时按行切断，断点往最近标点回退，读起来不生硬；
- *  - 一句比一整页还高时按页强切（极端情况，避免死循环）。
+ * 关键：**按段测量**，不是逐句测量。逐句测量时每句都按"从行首开始"算高度，
+ * 句尾空白被浪费，量出来的总高比真实渲染高一截 → 每页提前放满 → 底部一大块空白。
+ * 按段一次测出整段的真实行布局，放不下再在段内按行切，断点回退到最近标点。
+ *
+ * 其他规则：
+ *  - 段落首句带 2 字缩进，跨页续段不带（和渲染端一致）；
+ *  - 每个文本块（段落 / 换页后的续块）算一整个段距，Compose 的 padding 不折叠；
+ *  - [titleHeightPx] 是第一页顶部章节标题占掉的高度，只从第一页预算里扣。
  */
-private fun paginate(
+internal fun paginate(
     sentences: List<String>,
     paras: List<IntRange>,
     measurer: androidx.compose.ui.text.TextMeasurer,
@@ -566,76 +664,74 @@ private fun paginate(
     widthPx: Float,
     heightPx: Float,
     blockGapPx: Float,
+    titleHeightPx: Float = 0f,
 ): List<List<PageSpan>> {
     val maxWidth = widthPx.toInt().coerceAtLeast(1)
-    val heightCache = HashMap<String, Float>()
-    fun measure(text: String, head: Boolean): androidx.compose.ui.text.TextLayoutResult =
-        measurer.measure(
-            text = AnnotatedString(text),
-            style = if (head) styleHead else styleBody,
-            constraints = Constraints(maxWidth = maxWidth),
-        )
+    fun measure(text: String, head: Boolean) = measurer.measure(
+        text = AnnotatedString(text),
+        style = if (head) styleHead else styleBody,
+        constraints = Constraints(maxWidth = maxWidth),
+    )
 
     val out = mutableListOf<List<PageSpan>>()
     var cur = mutableListOf<PageSpan>()
     var used = 0f
+    // 第一页预算减去标题高度，之后恢复
+    var budget = heightPx - titleHeightPx
 
     fun flush() {
         if (cur.isNotEmpty()) out.add(cur)
         cur = mutableListOf()
         used = 0f
+        budget = heightPx
     }
 
     for (range in paras) {
-        for (si in range) {
-            val s = sentences.getOrNull(si) ?: continue
-            val isHead = si == range.first
-            var from = 0
-            while (from < s.length) {
-                val continuation = from > 0
-                val text = s.substring(from)
-                val head = isHead && !continuation
-                val lr = measure(text, head)
-                val h = lr.size.height.toFloat()
-                // 段落首块、以及换页后的续块块首，各算一份整段距
-                val blockStart = head || cur.isEmpty()
-                val extra = if (blockStart) blockGapPx else 0f
-                val avail = heightPx - used - extra
+        val paraText = StringBuilder().let { sb ->
+            for (si in range) sb.append(sentences.getOrNull(si).orEmpty())
+            sb.toString()
+        }
+        if (paraText.isEmpty()) continue
+        val paraLen = paraText.length
+        var fromAbs = 0
+        while (fromAbs < paraLen) {
+            val rest = paraText.substring(fromAbs)
+            val lr = measure(rest, fromAbs == 0)
+            val h = lr.size.height.toFloat()
+            val extra = blockGapPx
+            val avail = budget - used - extra
 
-                if (cur.isEmpty() || h <= avail) {
-                    // 整句（或剩余部分）放得下；本页还空着时强放，避免死循环
-                    cur.add(PageSpan(si, from, s.length))
-                    used += extra + h
-                    from = s.length
-                } else {
-                    // 装不下：按行切
-                    var k = 0
-                    while (k < lr.lineCount && lr.getLineBottom(k) <= avail) k++
-                    if (k <= 0 && cur.isEmpty()) {
-                        // 新页一行都放不下（这句比整页还高）：强切本页能放的行
-                        k = 0
-                        while (k < lr.lineCount && lr.getLineBottom(k) <= heightPx - blockGapPx) k++
-                        if (k <= 0) k = 1
-                    }
-                    if (k <= 0) {
-                        // 当前页放不下任何一行 → 整段挪到下一页再处理
+            if (h <= avail) {
+                // 剩余部分整块上页
+                cur.addAll(spansOfAbs(range, sentences, fromAbs, paraLen))
+                used += extra + h
+                fromAbs = paraLen
+            } else {
+                // 装不下：按行切
+                var k = 0
+                while (k < lr.lineCount && lr.getLineBottom(k) <= avail) k++
+                if (k <= 0) {
+                    if (cur.isNotEmpty()) {
                         flush()
-                        continue
+                        continue   // 换页后用完整预算重试这段
                     }
-                    var cut = lr.getLineEnd(k - 1)
-                    // 断点往最近标点回退（不越过该行行首，避免回退太多）
-                    val lineStart = lr.getLineStart(k - 1)
-                    val punct = maxOf(
-                        text.lastIndexOf('，', cut - 1), text.lastIndexOf('。', cut - 1),
-                        text.lastIndexOf('！', cut - 1), text.lastIndexOf('？', cut - 1),
-                        text.lastIndexOf('；', cut - 1), text.lastIndexOf('…', cut - 1),
-                        text.lastIndexOf('、', cut - 1),
-                    )
-                    if (punct >= lineStart) cut = punct + 1
-                    cur.add(PageSpan(si, from, from + cut))
-                    flush()
-                    from += cut
+                    // 空页都装不下一行（这段比整页高）：强切本能放的行
+                    while (k < lr.lineCount && lr.getLineBottom(k) <= budget - extra) k++
+                    if (k <= 0) k = 1
                 }
+                var cut = lr.getLineEnd(k - 1)
+                // 断点往最近标点回退（不越过该行行首，避免回退太多）
+                val lineStart = lr.getLineStart(k - 1)
+                val punct = maxOf(
+                    rest.lastIndexOf('，', cut - 1), rest.lastIndexOf('。', cut - 1),
+                    rest.lastIndexOf('！', cut - 1), rest.lastIndexOf('？', cut - 1),
+                    rest.lastIndexOf('；', cut - 1), rest.lastIndexOf('…', cut - 1),
+                    rest.lastIndexOf('、', cut - 1),
+                )
+                if (punct >= lineStart) cut = punct + 1
+                cur.addAll(spansOfAbs(range, sentences, fromAbs, fromAbs + cut))
+                flush()
+                fromAbs += cut
             }
         }
     }
@@ -710,12 +806,12 @@ private fun renderPageParagraphs(
         fun flush() {
             if (curBlock.isNotEmpty()) {
                 val first = curBlock.first()
-                val isHead = paras.getOrNull(curPara)?.first == first.sentence && first.from == 0
+                val isHead = paras.getOrNull(curPara)?.first == first.startSentence && first.startChar == 0
                 out.add(Triple(curBlock, curPara, isHead))
             }
         }
         for (sp in pageSpans) {
-            val pi = paraOf[sp.sentence] ?: -1
+            val pi = paraOf[sp.startSentence] ?: -1
             if (pi != curPara) {
                 flush()
                 curBlock = mutableListOf()
@@ -729,9 +825,10 @@ private fun renderPageParagraphs(
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Top) {
         blocks.forEach { (block, paraIdx, isParaHead) ->
-            val head = block.first().sentence
+            val first = block.first()
+            val head = first.startSentence
             // 块内第一个字符在所属段落内的绝对偏移
-            val blockAbs = absBase[head]?.plus(block.first().from) ?: 0
+            val blockAbs = (absBase[first.startSentence] ?: 0) + first.startChar
             val selRanges = selPartsByPara[paraIdx] ?: emptyList()
             val annotRanges = annotRangesByPara[paraIdx] ?: emptyList()
             val annotated: AnnotatedString = androidx.compose.runtime.remember(
@@ -741,11 +838,11 @@ private fun renderPageParagraphs(
                 var abs = blockAbs
                 buildAnnotatedString {
                     for (sp in block) {
-                        val s = allSentences.getOrNull(sp.sentence) ?: continue
-                        val piece = s.substring(sp.from, sp.to)
-                        val si = sp.sentence
-                        val active = playingHere && si == curSentence
-                        if (active || si == selectedSentence) {
+                        val piece = spanText(sp, allSentences)
+                        // 片段可能跨句：句内任一部分命中高亮就算命中
+                        val active = playingHere && curSentence in sp.sentenceRange
+                        val chosen = selectedSentence in sp.sentenceRange
+                        if (active || chosen) {
                             withStyle(
                                 SpanStyle(
                                     background = if (active) highlightColor
@@ -770,7 +867,7 @@ private fun renderPageParagraphs(
             val itemPos = 0f
             var offsetX = 0f
             var offsetY = 0f
-            var layoutResult by androidx.compose.runtime.remember(block.first()) {
+            var layoutResult by androidx.compose.runtime.remember(first) {
                 androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null)
             }
             // 段落首块才有 2 字首行缩进；跨页续块按无缩进渲染（与分页测量一致）
@@ -824,21 +921,21 @@ private fun renderPageParagraphs(
     }
 }
 
-/** 块内坐标 → 句子下标：命中失败时退回调首句 */
+/** 块内坐标 → 句子下标：命中失败时退回调首句（全程防御，绝不让长按崩掉） */
 private fun sentenceAt(
     block: List<PageSpan>,
     layout: androidx.compose.ui.text.TextLayoutResult?,
     pos: androidx.compose.ui.geometry.Offset,
     allSentences: List<String>,
-): Int {
-    val head = block.first().sentence
+): Int = runCatching {
+    val head = block.first().startSentence
     val lr = layout ?: return head
     val off = lr.getOffsetForPosition(pos)
     var acc = 0
     for (sp in block) {
-        val len = sp.to - sp.from
-        if (off <= acc + len) return sp.sentence
+        val len = spanText(sp, allSentences).length
+        if (off <= acc + len) return sp.startSentence
         acc += len
     }
-    return block.last().sentence
-}
+    block.last().endSentence
+}.getOrElse { block.first().startSentence }
