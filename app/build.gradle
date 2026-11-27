@@ -13,15 +13,25 @@ static def buildTime() {
     return (long) t
 }
 
-static def releaseTime() {
-    // 精确到分钟，避免同一小时内两次编译版本号相同
-    return new Date().format("yy.MMdd.HHmm", TimeZone.getTimeZone("GMT+8"))
+// 版本号自动取自发布 tag，不用为发版手动维护：
+//   - CI 里用 GITHUB_REF_NAME（就是触发构建的那个 tag，如 v1.1.2 → 1.1.2）
+//   - 本地用 `git describe` 找最近的 vX.Y.Z tag
+//   - 都拿不到（zip 源码没有 .git、还没打过正式 tag）退回 1.1.1
+// 发版流程：git tag v1.1.2 && git push origin v1.1.2 → CI 自动按 1.1.2 构建并发布
+def resolveVersionName() {
+    def ciTag = System.getenv("GITHUB_REF_NAME")
+    if (ciTag != null && ciTag.startsWith("v")) return ciTag.substring(1)
+
+    def described = providers.exec {
+        commandLine("git", "describe", "--tags", "--abbrev=0", "--match", "v*")
+        ignoreExitValue = true
+    }.standardOutput.asText.get().trim()
+    // 只认 vX.Y.Z 形式的 tag（v0.1-reader 这类命名直接跳过）
+    if (described ==~ /v\d+\.\d+\.\d+/) return described.substring(1)
+    return "1.1.1"
 }
 
-// 版本号手动递增：1.1.1 → 1.1.2 → 1.1.3 …
-// 装在系统里/设置页「版本」显示的就是它；APK 文件名固定为 L-Reader.apk，不带版本号
-// 发 Release 时打同名 tag（v1.1.1），CI 会校验两者一致
-def version = "1.1.1"
+def version = resolveVersionName()
 // 版本号每分钟递增，保证每次编译都能覆盖安装（之前用 git 提交数，同一提交重复编译就装不上）
 def appVersionCode = (int) (buildTime() / 60)
 
