@@ -52,7 +52,6 @@ data class Plugin(
         return "name: $name, pluginId: $pluginId, author: $author, version: $version, isEnabled: $isEnabled"
     }
 
-    override fun equals(other: Any?): Boolean {
-        return super.equals(other) && other is Plugin && other.userVars == userVars
-    }
+    // 不要覆盖 equals：super.equals() 是引用相等，
+    // 会让 data class 的结构相等失效 → Room Flow 每次发射都被判定"变了" → 列表反复重组。
 }

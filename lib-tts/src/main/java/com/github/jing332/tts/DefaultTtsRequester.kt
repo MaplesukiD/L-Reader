@@ -25,6 +25,7 @@ class DefaultTtsRequester(
         }
 
         return if (engine.isSyncPlay(tts.source)) {
+            com.github.jing332.tts.TtsTrace.log("Requester=SYNCPLAY head=${params.text.take(30)}")
             Ok(
                 ITtsRequester.Response(
                     callback = ITtsRequester.ISyncPlayCallback {

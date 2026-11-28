@@ -257,13 +257,7 @@ abstract class AbstractMixSynthesizer() : Synthesizer {
     override suspend fun synthesize(
         params: SystemParams, forceConfigId: Long?, callback: SynthesisCallback,
     ): Result<Unit, SynthesisError> = mutex.withLock {
-        logger.atTrace {
-            message = "synthesize"
-            payload = mapOf(
-                "forceConfigId" to forceConfigId,
-                "params" to params,
-            )
-        }
+        logger.trace { "synthesize forceConfigId=$forceConfigId params=$params" }
 
         initError?.let {
             return@withLock Err(it)
