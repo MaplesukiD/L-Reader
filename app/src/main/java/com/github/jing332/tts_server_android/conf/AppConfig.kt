@@ -69,10 +69,11 @@ object AppConfig {
         initialValue = false
     )
 
+    // 自用改版：不再连 GitHub 检查更新（仓库已经不是同一个，检查必然失败）
     val isAutoCheckUpdateEnabled = mutableDataSaverStateOf(
         dataSaverInterface = dataSaverPref,
         key = "isAutoCheckUpdateEnabled",
-        initialValue = true
+        initialValue = false
     )
 
     val isExcludeFromRecent = mutableDataSaverStateOf(

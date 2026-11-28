@@ -47,6 +47,7 @@ import com.github.jing332.database.entities.systts.SystemTtsGroup
 import com.github.jing332.database.entities.systts.SystemTtsV2
 import com.github.jing332.database.entities.systts.TtsConfigurationDTO
 import com.github.jing332.database.entities.systts.source.LocalTtsSource
+import com.github.jing332.database.entities.systts.source.EdgeTtsSource
 import com.github.jing332.database.entities.systts.source.PluginTtsSource
 import com.github.jing332.tts_server_android.AppLocale
 import com.github.jing332.tts_server_android.R
@@ -419,6 +420,15 @@ internal fun ListManagerScreen(
                 },
                 addPlugin = {
                     addPluginDialog = true
+                },
+                addEdge = {
+                    navigateToEdit(
+                        SystemTtsV2(
+                            config = TtsConfigurationDTO(
+                                source = EdgeTtsSource()
+                            )
+                        )
+                    )
                 },
                 addGroup = {
                     addGroupDialog = true

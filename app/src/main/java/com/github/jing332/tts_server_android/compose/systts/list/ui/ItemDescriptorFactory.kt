@@ -19,7 +19,7 @@ object ItemDescriptorFactory {
             is LocalTtsSource -> LocalTtsDescriptor(context, systemTts)
             is PluginTtsSource -> PluginDescriptor(context, systemTts)
 
-            else -> throw IllegalArgumentException("Unknown source: ${(systemTts.config as TtsConfigurationDTO).source}")
+            else -> EmptyDescriptor()
         }
     }
 }

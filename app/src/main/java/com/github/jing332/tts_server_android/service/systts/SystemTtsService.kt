@@ -184,6 +184,9 @@ class SystemTtsService : TextToSpeechService(), IEventDispatcher {
                     }
                 )
                 textProcessor = mTextProcessor
+                // onSynthesizeText 的语义是"给我音频数据"，绝不能走 speak() 直接播放：
+                // 否则调用方拿到空音频，文本却被外放且无法停止（本 App 作默认引擎时会自己念自己）
+                ttsRequester = com.github.jing332.tts.StreamOnlyTtsRequester(context)
             }
 
             mTtsManager!!.init()
@@ -316,6 +319,10 @@ class SystemTtsService : TextToSpeechService(), IEventDispatcher {
         callback: android.speech.tts.SynthesisCallback,
     ) {
         val text = request.charSequenceText.toString().trim()
+        com.github.jing332.tts.TtsTrace.log(
+            "SystemTtsService.onSynthesizeText len=${text.length} head=${text.take(30)}",
+            Throwable("systts-caller")
+        )
         if (text.isBlank()) {
             logger.debug { "Skip empty text request" }
             callback.start(16000, AudioFormat.ENCODING_PCM_16BIT, 1)

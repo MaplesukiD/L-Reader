@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCard
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Javascript
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -47,6 +48,7 @@ fun FloatingAddConfigButtonGroup(
     visible: Boolean = true,
     addBgm: () -> Unit,
     addLocal: () -> Unit,
+    addEdge: () -> Unit,
     addPlugin: () -> Unit,
     addGroup: () -> Unit,
 ) {
@@ -98,6 +100,15 @@ fun FloatingAddConfigButtonGroup(
             },
             text = { Text(stringResource(R.string.add_local_tts)) },
             icon = { Icon(Icons.Default.PhoneAndroid, null) }
+        )
+        Spacer(Modifier.height(2.dp))
+        FloatingActionButtonMenuItem(
+            onClick = {
+                addEdge()
+                expended = false
+            },
+            text = { Text("Edge 在线朗读") },
+            icon = { Icon(Icons.Default.Cloud, null) }
         )
         Spacer(Modifier.height(2.dp))
         FloatingActionButtonMenuItem(

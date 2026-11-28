@@ -36,7 +36,11 @@ internal fun SortDialog(onDismissRequest: () -> Unit, list: List<SystemTtsV2>) {
                 val sortedList = when (SortFields.values()[index]) {
                     SortFields.NAME -> list.sortedBy { it.displayName }
                     SortFields.TAG_NAME -> list.sortedBy { (it.config as TtsConfigurationDTO).speechRule.tagName }
-                    SortFields.TYPE -> list.sortedBy { /*it.tts.getType()*/ TODO() }
+                    // 按引擎类型分组排序：本地 / Edge / 插件
+                    // 原来这里是 TODO()，一点就 NotImplementedError 闪退
+                    SortFields.TYPE -> list.sortedBy {
+                        ((it.config as? TtsConfigurationDTO)?.source?.javaClass?.simpleName ?: "")
+                    }
                     SortFields.ENABLE -> list.sortedBy { it.isEnabled }
                     SortFields.ID -> list.sortedBy { it.id }
                 }.run {
