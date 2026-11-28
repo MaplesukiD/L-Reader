@@ -55,11 +55,17 @@ jobs:
       - name: 注入签名
         run: |
           touch local.properties
-          echo "KEY_PATH='./key.jks'" >> local.properties
-          echo "KEY_PASSWORD='${{ secrets.KEY_PASSWORD }}'" >> local.properties
-          echo "ALIAS_NAME='${{ secrets.ALIAS_NAME }}'" >> local.properties
-          echo "ALIAS_PASSWORD='${{ secrets.ALIAS_PASSWORD }}'" >> local.properties
-          echo "${{ secrets.KEY_STORE }}" | base64 --decode > "$GITHUB_WORKSPACE/app/key.jks"
+          # 坑：值绝对不能带引号——Java Properties 会把引号原样读进值里，
+          # KEY_PATH='./key.jks' 会变成去找一个文件名带引号的怪文件，keystore 必然找不到。
+          # KEY_PATH 相对 app/ 目录解析，和本地 local.properties 的写法保持一致。
+          # secret 一律用单引号包住，防止值里的 $ 被 bash 展开。
+          printf 'KEY_PATH=%s\n' 'key.jks' >> local.properties
+          printf 'KEY_PASSWORD=%s\n' '${{ secrets.KEY_PASSWORD }}' >> local.properties
+          printf 'ALIAS_NAME=%s\n' '${{ secrets.ALIAS_NAME }}' >> local.properties
+          printf 'ALIAS_PASSWORD=%s\n' '${{ secrets.ALIAS_PASSWORD }}' >> local.properties
+          printf '%s' '${{ secrets.KEY_STORE }}' | base64 --decode > "$GITHUB_WORKSPACE/app/key.jks"
+          ls -l "$GITHUB_WORKSPACE/app/key.jks"
+          cat local.properties
 
       - name: 构建 Release APK
         run: |
