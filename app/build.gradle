@@ -18,15 +18,12 @@ static def releaseTime() {
     return new Date().format("yy.MMdd.HHmm", TimeZone.getTimeZone("GMT+8"))
 }
 
-static def buildStamp() {
-    return new Date().format("HHmmss", TimeZone.getTimeZone("GMT+8"))
-}
-
-def version = "1.0.0"
+// 版本号手动递增：1.1.1 → 1.1.2 → 1.1.3 …
+// 装在系统里/设置页「版本」显示的就是它；APK 文件名固定为 L-Reader.apk，不带版本号
+// 发 Release 时打同名 tag（v1.1.1），CI 会校验两者一致
+def version = "1.1.1"
 // 版本号每分钟递增，保证每次编译都能覆盖安装（之前用 git 提交数，同一提交重复编译就装不上）
 def appVersionCode = (int) (buildTime() / 60)
-// 打出的 apk 名带上编译时刻，同一分钟内多次编译也不会重名
-def appBuildStamp = buildStamp()
 
 android {
     compileSdk libs.versions.compileSdk.get().toInteger()
@@ -128,10 +125,12 @@ android {
         variant.outputs.configureEach { output ->
             //noinspection GrDeprecatedAPIUsage
             def abiName = output.getFilter(com.android.build.OutputFile.ABI)
+            // 产物名固定为 L-Reader.apk：版本号由 versionName 维护，
+            // 装在系统里、设置页「版本」那一项显示的就是它，不需要塞进文件名
             if (abiName == null)
-                output.outputFileName = "L-Reader-v${variant.versionName}-${appBuildStamp}.apk"
+                output.outputFileName = "L-Reader.apk"
             else
-                output.outputFileName = "L-Reader-v${variant.versionName}-${appBuildStamp}_${abiName}.apk"
+                output.outputFileName = "L-Reader_${abiName}.apk"
         }
     }
 

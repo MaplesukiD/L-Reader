@@ -1,0 +1,83 @@
+name: 发布 APK 到 Release
+
+# 用法：
+#   1. 改 app/build.gradle 里的 version（1.1.1 → 1.1.2 …）
+#   2. git commit & push
+#   3. git tag v1.1.2 && git push origin v1.1.2
+#   → 自动打出签名 Release 包并创建 GitHub Release，APK 名 L-Reader-v1.1.2.apk
+#
+# 需要的 Secrets（仓库 Settings → Secrets and variables → Actions）：
+#   KEY_STORE      keystore 文件的 Base64（无换行）：base64 -w0 app/key.jks
+#   KEY_PASSWORD   keystore 存储密码
+#   ALIAS_NAME     key 别名（lreader）
+#   ALIAS_PASSWORD key 密码
+# Release 的 GITHUB_TOKEN 是自动注入的，不用手动配。
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      outputs_dir: "${{ github.workspace }}/app/build/outputs"
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # tag 必须和 build.gradle 里的 version 一致，否则 APK 名和 Release 版本会对不上
+      - name: 校验 tag 与版本号一致
+        run: |
+          ver=$(grep -m 1 '^def version' app/build.gradle | cut -d'"' -f2)
+          tag="${GITHUB_REF_NAME#v}"
+          echo "build.gradle version=$ver  tag=$tag"
+          if [ "$ver" != "$tag" ]; then
+            echo "::error::tag($tag) 与 build.gradle 的 version($ver) 不一致，请先改版本号再打 tag"
+            exit 1
+          fi
+
+      - name: 注入签名
+        run: |
+          touch local.properties
+          echo "KEY_PATH='./key.jks'" >> local.properties
+          echo "KEY_PASSWORD='${{ secrets.KEY_PASSWORD }}'" >> local.properties
+          echo "ALIAS_NAME='${{ secrets.ALIAS_NAME }}'" >> local.properties
+          echo "ALIAS_PASSWORD='${{ secrets.ALIAS_PASSWORD }}'" >> local.properties
+          echo "${{ secrets.KEY_STORE }}" | base64 --decode > "$GITHUB_WORKSPACE/app/key.jks"
+
+      - name: 构建 Release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleAppRelease --build-cache --parallel --daemon --warning-mode all
+
+      - name: APK 列表
+        run: ls -l "${{ env.outputs_dir }}/apk/app/release/"
+
+      - name: 发布到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "L-Reader ${{ github.ref_name }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            ${{ env.outputs_dir }}/apk/app/release/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
