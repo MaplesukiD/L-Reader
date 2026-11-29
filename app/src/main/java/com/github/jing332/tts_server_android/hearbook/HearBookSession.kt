@@ -46,6 +46,8 @@ object HearBookSession {
         val groups: List<IntRange>,
         /** 每段包含哪些句子，用于段落排版 */
         val paragraphs: List<IntRange> = emptyList(),
+        /** 本次开章是否停在最后一页（从上一章翻过来时用） */
+        val atEnd: Boolean = false,
     )
 
     data class PlayState(
@@ -62,9 +64,13 @@ object HearBookSession {
         /** 播放列表起始组号 */
         val playBase: Int = 0,
         val totalGroups: Int = 0,
-        val elapsedMs: Int = 0,
+        /**
+         * 当前组之前所有组的时长和，仅切组时重算。
+         * 已播总时长 = groupBaseMs + positionMs（位置单独一条流，不触发正文重组）
+         */
+        val groupBaseMs: Int = 0,
+        /** 本章已生成音频的总时长 */
         val knownMs: Int = 0,
-        val groupOffsetMs: Int = 0,
     )
 
     private const val PREFETCH_AHEAD = 5
@@ -83,12 +89,21 @@ object HearBookSession {
     private val _book = MutableStateFlow<BookMeta?>(null)
     val book: StateFlow<BookMeta?> = _book
 
-    /**
-     * 阅读 / 听书模式。
-     * 只活在进程内：App 冷启动第一次进正文默认「阅读」，
-     * 之后不管是切书还是退出重进，都保持这次运行里最后一次的选择。
-     */
-    var hearModeSession: Boolean = false
+    // ---------------- 全局开关：单一来源 ----------------
+    // UI 一律 collectAsState() 从这里读，不再各自镜像 remember 状态。
+    // （以前每个 HearBookScreen 实例各存一份，设置页改了书架页不跟着变）
+
+    /** 听书模式：关 = 纯阅读（不合成不播）。落盘 + 进程内一致 */
+    private val _hearMode = MutableStateFlow(false)
+    val hearMode: StateFlow<Boolean> = _hearMode
+
+    /** 后台播放（前台服务 + 通知栏控制） */
+    private val _bgPlay = MutableStateFlow(true)
+    val bgPlay: StateFlow<Boolean> = _bgPlay
+
+    /** 朗读倍速 */
+    private val _speed = MutableStateFlow(1f)
+    val speed: StateFlow<Float> = _speed
 
     private val _reader = MutableStateFlow<ReaderState?>(null)
     val reader: StateFlow<ReaderState?> = _reader
@@ -99,6 +114,14 @@ object HearBookSession {
 
     private val _play = MutableStateFlow(PlayState())
     val play: StateFlow<PlayState> = _play
+
+    /**
+     * 播放位置（组内毫秒）：4 次/秒连续变化。
+     * 单独一条流，只有进度条/时间文字订阅它；
+     * [_play] 只在组/句/播放态等结构变化时才发射，正文区不再被位置Tick拖累重组。
+     */
+    private val _positionMs = MutableStateFlow(0)
+    val positionMs: StateFlow<Int> = _positionMs
 
     private val _tasks = MutableStateFlow<Map<Int, ChapterTask>>(emptyMap())
     val tasks: StateFlow<Map<Int, ChapterTask>> = _tasks
@@ -114,8 +137,6 @@ object HearBookSession {
     @Volatile private var sig: String = ""
     @Volatile private var groupSize: Int = 120
     @Volatile private var hearOn: Boolean = true
-    /** 后台播放开关（前台服务 + 通知栏控制） */
-    @Volatile private var bgPlay: Boolean = true
 
     // 当前打开的章
     @Volatile private var curCh: Int = -1
@@ -163,8 +184,16 @@ object HearBookSession {
         player = p
         progress = pr
 
+        // 一次性迁移：老版本默认听书模式开，现在默认纯阅读。
+        // 只在首次启动时强制压一次，之后完全听用户的（手动改过就尊重手动值）
+        if (!pr.defaultsMigrated()) {
+            pr.setHearMode(false)
+            pr.setDefaultsMigrated()
+        }
         hearOn = pr.hearMode()
-        bgPlay = pr.bgPlay()
+        _bgPlay.value = pr.bgPlay()
+        _hearMode.value = hearOn
+        _speed.value = pr.speed()
         groupSize = pr.groupSize()
         p.setSpeed(pr.speed())
         p.onEnded = { onChapterEnded() }
@@ -373,7 +402,6 @@ object HearBookSession {
      * @param autoPlayGroup 非空表示从这一组开始（前面的组不生成），好了自动开播
      */
     fun openChapter(chapter: Int, autoPlayGroup: Int? = null, autoPlayOffsetMs: Int = 0) {
-        startAtChapterEnd = false
         val r = repo ?: return
         val b = _book.value ?: return
         if (chapter < 0 || chapter >= b.chapters.size) return
@@ -496,20 +524,17 @@ object HearBookSession {
     }
 
     /**
-     * 阅读模式切章时是否要落到「最后一页」。
-     * 切上一章应该看该章结尾，切下一章才从开头看——主流阅读器都是这个行为。
-     */
-    var startAtChapterEnd: Boolean = false
-
-    /**
      * 只换正文，完全不碰播放器和播放状态。
      * 阅读模式翻章走这条；[openChapter] 是给听书用的（会 reset 播放列表）。
+     *
+     * @param atEnd true = 停到该章最后一页。切上一章应该看结尾，切下一章才从开头看
+     * （主流阅读器都是这个行为）。该标记随 [ReaderState.atEnd] 传给分页器，
+     * 不再用可写全局变量——组合期读普通 var 会读到过期值。
      */
     fun openChapterForReading(chapter: Int, atEnd: Boolean = false) {
         val r = repo ?: return
         val b = _book.value ?: return
         if (chapter < 0 || chapter >= b.chapters.size) return
-        startAtChapterEnd = atEnd
         _openingChapter.value = true
         scope.launch {
             val ch = r.readChapter(bookId, chapter)
@@ -526,7 +551,7 @@ object HearBookSession {
                 }
             r.touchChapter(bookId, chapter)
             withContext(Dispatchers.Main) {
-                _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
+                _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras, atEnd = atEnd)
                 _openingChapter.value = false
             }
         }
@@ -704,6 +729,7 @@ object HearBookSession {
     }
 
     fun setSpeed(speed: Float) {
+        _speed.value = speed
         player?.setSpeed(speed)
         progress?.setSpeed(speed)
     }
@@ -818,6 +844,7 @@ object HearBookSession {
 
     fun setHearMode(on: Boolean) {
         hearOn = on
+        _hearMode.value = on
         progress?.setHearMode(on)
         if (!on) {
             stopAll()
@@ -832,7 +859,7 @@ object HearBookSession {
     /** 后台播放开关：关掉就撤前台服务，通知栏不再保活 */
     fun setBgPlay(on: Boolean) {
         progress?.setBgPlay(on)
-        bgPlay = on
+        _bgPlay.value = on
         if (!on) {
             appContext?.let { HearBookPlaybackService.stopService(it) }
         } else if (_play.value.playing) {
@@ -842,7 +869,7 @@ object HearBookSession {
 
     /** 正在出声才拉前台服务；没拿到 Context 就安静跳过 */
     private fun ensureService() {
-        if (!bgPlay) return
+        if (!_bgPlay.value) return
         appContext?.let { runCatching { HearBookPlaybackService.start(it) } }
     }
 
@@ -1171,6 +1198,9 @@ object HearBookSession {
         val total = _tasks.value[ch]?.total ?: 0
         publishTask(ch, total, total, TaskState.READY)
         HearBookLog.info("完成", "第 ${ch + 1} 章已生成（$total 组）")
+        // 预取/批量生成的章也打一次访问戳：否则 LRU 淘汰会先把刚预取好的章删掉，
+        // 用户顺着听下去反而要重新合成
+        runCatching { repo?.touchChapter(bookId, ch) }
         if (ch == curCh) {
             _play.update { it.copy(preparing = false) }
             prefetchFrom(ch)
@@ -1214,14 +1244,17 @@ object HearBookSession {
         ensureService()
     }
 
+    /**
+     * 播放态分发：位置Tick只走 [_positionMs]；
+     * 组/句/播放态等结构变化才写 [_play]，且内容没变不发射（StateFlow 按 equals 去重）。
+     */
     private fun publishPlay(mediaIndex: Int, pos: Int, playing: Boolean) {
         val st = _play.value
         if (st.chapter != curCh || curCh < 0) return
-        val group = playBase + mediaIndex
-        var elapsed = pos
-        val durations = curDurations
-        for (i in 0 until minOf(group, durations.size)) elapsed += durations[i]
+        _positionMs.value = pos
 
+        val group = playBase + mediaIndex
+        val durations = curDurations
         // 句级高亮：已播时长占该组时长的比例，换算成组内字数位置
         val dur = durations.getOrNull(group) ?: 0
         val offs = curCharOffsets.getOrNull(group)
@@ -1233,14 +1266,20 @@ object HearBookSession {
             val r = ranges.getOrNull(group)
             if (r != null) sentence = r.first + k
         }
+        // 组之前的时长和只在换组时重算（组内Tick不重算）
+        var base = st.groupBaseMs
+        if (group != st.curGroup) {
+            base = 0
+            for (i in 0 until minOf(group, durations.size)) base += durations[i]
+        }
 
-        _play.value = st.copy(
+        val next = st.copy(
             playing = playing,
             curGroup = group,
-            groupOffsetMs = pos,
-            elapsedMs = elapsed,
             curSentence = sentence,
+            groupBaseMs = base,
         )
+        if (next != st) _play.value = next
     }
 
     private fun publishTask(ch: Int, done: Int, total: Int, state: TaskState) {

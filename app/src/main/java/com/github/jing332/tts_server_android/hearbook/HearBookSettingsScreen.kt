@@ -1,8 +1,5 @@
 package com.github.jing332.tts_server_android.hearbook
 
-import android.app.Activity
-import android.content.Intent
-import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,13 +39,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.github.jing332.tts_server_android.AppLocale
 import com.github.jing332.tts_server_android.BuildConfig
 import com.github.jing332.tts_server_android.compose.SettingsSubPage
 import com.github.jing332.tts_server_android.compose.settings.ThemeSelectionDialog
 import com.github.jing332.tts_server_android.compose.theme.getAppTheme
 import com.github.jing332.tts_server_android.compose.theme.setAppTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -75,29 +73,34 @@ fun HearBookSettingsPane(
 
     var hearExpanded by remember { mutableStateOf(false) }
     var themeDialog by remember { mutableStateOf(false) }
-    var langDialog by remember { mutableStateOf(false) }
     var audioBytes by remember { mutableStateOf(0L) }
     var tip by remember { mutableStateOf("") }
 
     fun refreshSize() {
-        scope.launch { audioBytes = withContext(Dispatchers.IO) { repo.totalAudioBytes() } }
+        scope.launch { audioBytes = withContext(Dispatchers.IO) { repo.totalAudioBytesCached() } }
     }
 
     LaunchedEffect(Unit) { refreshSize() }
 
+    // 操作提示 4 秒后自动消失，不长期挂在页面底部
+    LaunchedEffect(tip) {
+        if (tip.isNotEmpty()) {
+            delay(4000)
+            tip = ""
+        }
+    }
+
     var autoNext by remember { mutableStateOf(progress.autoNext()) }
-    var speed by remember { mutableStateOf(progress.speed()) }
+    // 倍速读会话单一来源：抽屉里改了这里要跟着变
+    val speed by HearBookSession.speed.collectAsState()
     var prefetch by remember { mutableStateOf(progress.prefetchAhead()) }
     var pool by remember { mutableStateOf(progress.poolChapters()) }
 
-    var themeName by remember { mutableStateOf(runCatching { getAppTheme().name }.getOrDefault("")) }
-    var langName by remember {
-        mutableStateOf(
-            runCatching {
-                if (AppLocale.getLocaleCodeFromFile(context).isEmpty()) "跟随系统"
-                else AppLocale.getLocaleFromFile(context).displayName
-            }.getOrDefault("跟随系统")
-        )
+    // 主题名/语言名都涉及文件读取，不能放在 remember 的初始值里（会阻塞首帧），
+    // 由 LaunchedEffect 异步取。语言入口已删除（未做 i18n）。
+    var themeName by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        themeName = runCatching { getAppTheme().name }.getOrDefault("")
     }
 
     Column(
@@ -142,8 +145,6 @@ fun HearBookSettingsPane(
                     selected = DEFAULT_SPEEDS.indexOfFirst { it == speed },
                     onSelect = { i ->
                         val v = DEFAULT_SPEEDS[i]
-                        speed = v
-                        progress.setSpeed(v)
                         HearBookSession.setSpeed(v)
                     },
                 )
@@ -202,20 +203,8 @@ fun HearBookSettingsPane(
         NavRow("生成队列", "排队中 / 生成中的章节") { onOpenSub(SettingsSubPage.QUEUE) }
         NavRow("日志", "合成、引擎、播放的错误") { onOpenSub(SettingsSubPage.LOGS) }
         NavRow("主题", themeName) { themeDialog = true }
-        NavRow("语言", langName) { langDialog = true }
 
         // ================= 无二级页面（纯操作，放最底）=================
-        NavRow("电池优化白名单", "避免后台播放被系统杀掉", chevron = false) {
-            runCatching {
-                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            }
-        }
-        NavRow("引擎自检", "用当前引擎合成一句话，验证能不能出声", chevron = false) {
-            scope.launch {
-                tip = "正在自检…"
-                tip = HearBookSession.checkEngine()
-            }
-        }
         var confirmClearCache by remember { mutableStateOf(false) }
         NavRow(
             "清理缓存",
@@ -264,103 +253,6 @@ fun HearBookSettingsPane(
                 themeName = it.name
             }
         )
-    }
-
-    if (langDialog) {
-        val keys = remember { mutableListOf("").apply { addAll(AppLocale.localeMap.keys.toList()) } }
-        val names = remember {
-            mutableListOf("跟随系统").apply {
-                addAll(AppLocale.localeMap.map { "${it.value.displayName}" })
-            }
-        }
-        AlertDialog(
-            onDismissRequest = { langDialog = false },
-            title = { Text("语言") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    names.forEachIndexed { i, name ->
-                        Text(
-                            name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    langDialog = false
-                                    runCatching {
-                                        AppLocale.saveLocaleCodeToFile(context, keys[i])
-                                        AppLocale.setLocale(context)
-                                        langName = if (i == 0) "跟随系统" else name
-                                        (context as? Activity)?.recreate()
-                                    }
-                                }
-                                .padding(vertical = 12.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { langDialog = false }) { Text("关闭") }
-            }
-        )
-    }
-}
-
-// =====================================================================
-// 二级页：其他
-// =====================================================================
-
-@Composable
-fun HearBookOtherScreen() {
-    val context = LocalContext.current
-    val repo = remember { HearBookRepository(context) }
-    val scope = rememberCoroutineScope()
-    var audioBytes by remember { mutableStateOf(0L) }
-    var tip by remember { mutableStateOf("") }
-
-    fun refreshSize() {
-        scope.launch { audioBytes = withContext(Dispatchers.IO) { repo.totalAudioBytes() } }
-    }
-
-    LaunchedEffect(Unit) { refreshSize() }
-
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text(
-            "其他",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
-        )
-
-        NavRow("引擎自检", "用当前引擎合成一句话，验证能不能出声", chevron = false) {
-            scope.launch {
-                tip = "正在自检…"
-                tip = HearBookSession.checkEngine()
-            }
-        }
-
-        NavRow(
-            "清理全部音频",
-            if (audioBytes > 0) "当前占用 ${fmtBytes(audioBytes)}，点击清空（书和进度保留）"
-            else "暂无音频缓存"
-        ) {
-            scope.launch {
-                withContext(Dispatchers.IO) { repo.clearAllAudio() }
-                HearBookSession.refreshChapters()
-                refreshSize()
-                tip = "已清空音频缓存"
-            }
-        }
-
-        NavRow("版本", "L-Reader v${BuildConfig.VERSION_NAME}", chevron = false) {}
-
-        if (tip.isNotEmpty()) {
-            Text(
-                tip,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-            )
-        }
     }
 }
 

@@ -1,6 +1,8 @@
 package com.github.jing332.tts_server_android.hearbook
 
 import android.content.Context
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -67,6 +69,10 @@ class HearBookRepository(context: Context) {
             audioGeneration++
         }
 
+        /** 音频总字节数缓存：gen 没变就直接复用，避免每次进设置页全盘遍历 */
+        @Volatile private var audioBytesCacheGen = -1
+        @Volatile private var audioBytesCache = 0L
+
         fun md5(s: String): String = MessageDigest.getInstance("MD5")
             .digest(s.toByteArray())
             .joinToString("") { "%02x".format(it) }
@@ -106,6 +112,20 @@ class HearBookRepository(context: Context) {
             }
         }
         return sum
+    }
+
+    /**
+     * 带缓存的总字节数：按 [audioGeneration] 失效。
+     * 设置页每次进入都全盘遍历一遍所有音频目录，书一多就卡，
+     * 缓存后只有音频真正变动（生成完成/删除/清空）才重新统计。
+     */
+    fun totalAudioBytesCached(): Long {
+        val gen = audioGeneration
+        if (gen == audioBytesCacheGen) return audioBytesCache
+        val v = totalAudioBytes()
+        audioBytesCacheGen = gen
+        audioBytesCache = v
+        return v
     }
 
     /** 清掉所有书的所有音频（不动书和阅读进度） */
@@ -181,11 +201,6 @@ class HearBookRepository(context: Context) {
         writeMeta(meta.copy(name = newName))
     }
 
-    fun setTtsId(bookId: String, ttsId: Long) {
-        val meta = readMeta(bookId) ?: return
-        writeMeta(meta.copy(ttsId = ttsId))
-    }
-
     fun deleteBook(bookId: String) {
         bumpAudioGeneration()
         bookDir(bookId).deleteRecursively()
@@ -193,13 +208,17 @@ class HearBookRepository(context: Context) {
 
     // ---------------- 导入 ----------------
 
-    /** 导入 txt：分章 + 统计每章组数，正文按章落盘（打开某章只读那一章，不整本进内存） */
-    fun importTxt(
+    /**
+     * 导入 txt：分章 + 统计每章组数，正文按章落盘（打开某章只读那一章，不整本进内存）。
+     * suspend + 进度回调：大书导入要好几秒，界面能显示进度，用户也能取消。
+     */
+    suspend fun importTxt(
         src: File,
         name: String,
         ttsId: Long,
         groupSize: Int,
         firstGroupSize: Int = 120,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
         val text = readTextWithEncoding(src)
         val chapters = TxtParser.splitChapters(text)
@@ -209,7 +228,11 @@ class HearBookRepository(context: Context) {
         val dir = bookDir(id)
         dir.mkdirs()
 
-        val metas = chapters.mapIndexed { i, c ->
+        val metas = ArrayList<ChapterMeta>(chapters.size)
+        for (i in chapters.indices) {
+            // 可取消：用户点「取消导入」时在下一章边界退出，不留半成品
+            coroutineContext.ensureActive()
+            val c = chapters[i]
             chapterPath(id, i).writeText(c.title + "\n" + c.content)
             // 组数要和运行时分组规则一致（多角色会按旁白/对白再切细）
             val sents = TxtParser.splitSentences(c.content)
@@ -217,7 +240,10 @@ class HearBookRepository(context: Context) {
             val groupCount = if (HearBookTts.dialogVoice.isNotBlank())
                 TxtParser.splitRangesBySpeaker(rawGroups, sents).size
             else rawGroups.size
-            ChapterMeta(index = i, title = c.title, chars = c.content.length, groupCount = groupCount)
+            metas += ChapterMeta(
+                index = i, title = c.title, chars = c.content.length, groupCount = groupCount
+            )
+            onProgress(i + 1, chapters.size)
         }
 
         val meta = BookMeta(
@@ -239,8 +265,6 @@ class HearBookRepository(context: Context) {
         val content = if (nl >= 0) whole.substring(nl + 1) else ""
         return HearChapter(index, title, content)
     }
-
-    fun chapterCount(bookId: String): Int = readMeta(bookId)?.chapters?.size ?: 0
 
     private fun readTextWithEncoding(src: File): String {
         val bytes = src.readBytes()
@@ -305,11 +329,6 @@ class HearBookRepository(context: Context) {
         }
     }
 
-    /** 手动作废某章音频 */
-    fun invalidateChapter(bookId: String, chapter: Int) {
-        runCatching { audioDir(bookId, chapter).deleteRecursively() }
-    }
-
     // ---------------- 组元信息 ----------------
 
     fun readGroups(bookId: String, chapter: Int): List<GroupMeta>? {
@@ -358,13 +377,6 @@ class HearBookRepository(context: Context) {
         return ChapterAudioInfo(metas, generated)
     }
 
-    /** 从 from 开始连续就绪的组数 */
-    fun contiguousReady(bookId: String, chapter: Int, from: Int, total: Int): Int {
-        var n = 0
-        while (from + n < total && isAudioFileOk(groupFile(bookId, chapter, from + n))) n++
-        return n
-    }
-
     /** 打一次访问时间戳，LRU 淘汰用 */
     fun touchChapter(bookId: String, chapter: Int) {
         val dir = audioDir(bookId, chapter)
@@ -411,26 +423,9 @@ class HearBookRepository(context: Context) {
         }
     }
 
-    /** 从第0组开始连续存在的组数（播放/续播用） */
-    fun readyGroupCount(bookId: String, chapter: Int): Int {
-        val groups = readGroups(bookId, chapter) ?: return 0
-        var n = 0
-        for (g in groups.indices) {
-            if (!isAudioFileOk(groupFile(bookId, chapter, g))) break
-            n++
-        }
-        return n
-    }
-
     fun clearChapterAudio(bookId: String, chapter: Int) {
         bumpAudioGeneration()
         runCatching { audioDir(bookId, chapter).deleteRecursively() }
-    }
-
-    /** 书架展示用：已完整生成过的章数（不看签名，只看有没有完成标记） */
-    fun readyChapterCount(bookId: String): Int {
-        val dirs = bookDir(bookId).listFiles() ?: return 0
-        return dirs.count { it.isDirectory && it.name.startsWith("a") && File(it, "_done").exists() }
     }
 
     fun clearAudio(bookId: String) {

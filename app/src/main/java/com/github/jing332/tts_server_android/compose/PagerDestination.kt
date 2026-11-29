@@ -38,5 +38,4 @@ object SettingsSubPage {
     const val APP = 3
     const val QUEUE = 4
     const val AUDIO = 5
-    const val OTHER = 6
 }

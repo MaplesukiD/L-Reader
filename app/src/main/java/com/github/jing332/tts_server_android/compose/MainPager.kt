@@ -56,7 +56,6 @@ import com.github.jing332.tts_server_android.compose.settings.SettingsScreen
 import com.github.jing332.tts_server_android.compose.systts.list.ListManagerScreen
 import com.github.jing332.tts_server_android.hearbook.HearBookAudioScreen
 import com.github.jing332.tts_server_android.hearbook.HearBookLogScreen
-import com.github.jing332.tts_server_android.hearbook.HearBookOtherScreen
 import com.github.jing332.tts_server_android.hearbook.HearBookQueueScreen
 import com.github.jing332.tts_server_android.hearbook.HearBookScreen
 import com.github.jing332.tts_server_android.conf.AppConfig
@@ -146,7 +145,8 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
                         visible = subPage == SettingsSubPage.NONE && inBook == null,
                         onSelect = { idx ->
                             subPage = SettingsSubPage.NONE
-                            scope.launch { pagerState.animateScrollToPage(idx) }
+                            // 瞬时切换：两个页面都不轻，动画切换会拖着逐帧重组，发虚发卡
+                            scope.launch { pagerState.scrollToPage(idx) }
                         },
                     )
                 }
@@ -181,7 +181,6 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
                         SettingsSubPage.LOGS -> HearBookLogScreen()
                         SettingsSubPage.QUEUE -> HearBookQueueScreen()
                         SettingsSubPage.AUDIO -> HearBookAudioScreen()
-                        SettingsSubPage.OTHER -> HearBookOtherScreen()
                         else -> SettingsScreen()
                     }
                 }
@@ -193,6 +192,7 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
 
 /**
  * 固定底部栏：不参与任何滚动联动，高度写死 58dp，图标 + 文字都放得下。
+ * 显隐不用动画：AnimatedVisibility 的滑入滑出在切 tab / 进出书籍时就是"抽搐"的来源。
  */
 @Composable
 private fun FixedBottomBar(
@@ -200,41 +200,40 @@ private fun FixedBottomBar(
     visible: Boolean,
     onSelect: (Int) -> Unit,
 ) {
-    androidx.compose.animation.AnimatedVisibility(visible = visible) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            tonalElevation = 3.dp,
+    if (!visible) return
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 3.dp,
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(58.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .height(58.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PagerDestination.routes.forEach { dest ->
-                    val selected = current == dest.index
-                    val tint = if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable { onSelect(dest.index) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        CompositionLocalProvider(LocalContentColor provides tint) {
-                            dest.icon()
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            dest.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tint,
-                            maxLines = 1,
-                        )
+            PagerDestination.routes.forEach { dest ->
+                val selected = current == dest.index
+                val tint = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable { onSelect(dest.index) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    CompositionLocalProvider(LocalContentColor provides tint) {
+                        dest.icon()
                     }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        dest.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tint,
+                        maxLines = 1,
+                    )
                 }
             }
         }
