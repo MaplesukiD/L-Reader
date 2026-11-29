@@ -2,8 +2,10 @@
 .idea
 .gradle
 .DS_Store
-/build
-/captures
+
+# 构建产物（任意层级）
+build/
+captures/
 .externalNativeBuild
 .cxx
 local.properties
@@ -13,8 +15,6 @@ local.properties
 .kotlin
 lib-rhino-android
 
-# 构建产物
 *.apk
 *.aab
-/app/release
-/release
+release/
