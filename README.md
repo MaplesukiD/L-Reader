@@ -1,101 +1,114 @@
-![MIT](https://img.shields.io/badge/license-MIT-green)
-[![Crowdin](https://img.shields.io/badge/Localization-Crowdin-blueviolet?logo=Crowdin)](https://crowdin.com/project/tts-server)
+# L-Reader
 
-[![CI](https://github.com/jing332/tts-server-android/actions/workflows/release.yml/badge.svg)](https://github.com/jing332/tts-server-android/actions/workflows/release.yml)
-[![CI](https://github.com/jing332/tts-server-android/actions/workflows/test.yml/badge.svg)](https://github.com/jing332/tts-server-android/actions/workflows/test.yml)
+一个本地 TXT 听书 / 阅读器，Android 原生应用（Jetpack Compose）。
 
-![GitHub release](https://img.shields.io/github/downloads/jing332/tts-server-android/total)
-![GitHub release (latest by date)](https://img.shields.io/github/downloads/jing332/tts-server-android/latest/total)
+导入 TXT → 自动分章 → 直接读，或者让它念给你听。
 
-# TTS Server [![](https://img.shields.io/badge/Q%E7%BE%A4-124841768-blue)](https://jq.qq.com/?_wv=1027&k=y7WCDjEA)
+> **本项目是二开项目**，基于 [jing332/tts-server-android](https://github.com/jing332/tts-server-android) 的 `compose` 分支。
+> 原项目是一个功能完整的 TTS 服务器 / 插件运行时，本项目在它的基础上重做了阅读与听书的交互层。
+> 上游代码、架构与大量基础设施来自原作者，详见下方[致谢](#致谢)。
 
-<details>
-  <summary>查看截图</summary>
+- 仓库：<https://github.com/MaplesukiD/tts-server-android>（`compose` 分支）
+- 上游：<https://github.com/jing332/tts-server-android>
+- 许可证：MIT（继承上游）
 
-  <img src="./images/1.jpg" height="150px">
-  <img src="./images/2.jpg" height="150px">
-  <img src="./images/3.jpg" height="150px">
-  <img src="./images/4.jpg" height="150px">
+---
 
-</details>
+## 功能
 
-# Download
+### 阅读
 
-* [Stable - 稳定版(Releases)](https://github.com/jing332/tts-server-android/releases)
+- **四种翻页方式**：滚动 / 覆盖 / 平移 / 无动画
+- 字号、行距、**段间距**独立可调（阅读与听书共用同一套排版参数）
+- 三套配色主题，支持自定义字体文件
+- 目录显示每章已读百分比，进入时瞬间定位到当前章
+- **书内搜索**：可切换「本章 / 全书」，本章搜索零 IO 即时出结果
+- 长按选中句子：复制、加书签、听书模式下可直接从这里开始播
+- 书签管理，可从书签跳回原位置
+- 音量键翻页，末页/首页继续翻会切章（上一章落在**最后一页**，符合阅读习惯）
+- 阅读/收听时长统计
 
-* [Dev - 开发版(Actions 需登陆Github账户)](https://github.com/jing332/tts-server-android/actions)
+### 听书
 
-## Actions mirror
+- **Edge TTS 引擎**：接入微软 Edge 在线语音，8 个中文预置音色
+- **多角色朗读**：引号内的对白自动切换成另一个声音（旁白 / 对白分离）
+- 跳过括号内的注释内容（`（笑）`、`（注）` 之类不念）
+- 倍速播放、睡眠定时（到点渐弱停止）
+- **后台播放**：MediaSession 前台服务，通知栏 / 锁屏 / 线控均可控制，提供「上一章 / 下一章」自定义按钮
+- 按章缓存音频：合成一组的就播一组，边合成边播
+- 断点续播：退出再进来，从上次听到的地方继续
+- 音频签名机制：换引擎 / 换音色后旧音频自动失效，不会放出错误的声音
 
-app: https://jing332.lanzn.com/b09jpjd2d
+### 书架
 
-dev: https://jing332.lanzn.com/b09ig9qla
+- 封面可自定义，按最近阅读排序
+- 导入 TXT 自动识别编码（UTF-8 / GBK 等）、自动分章、自动切段
 
-密码Password: 1234
+---
 
+## 技术栈
 
-# Grateful
+| 项 | 版本 / 说明 |
+|---|---|
+| Kotlin | 2.1.10 |
+| Compose BOM | 2025.02.00 |
+| Media3 | ExoPlayer + MediaSession（后台播放） |
+| Room | 上游的配置存储 |
+| AGP | 8.8.1 |
+| 最低版本 | minSdk 21 |
 
-<details>
-  <summary>开源项目</summary>
+音频链路：文本 → 分词/分句/分段 → 按「自适应分组」切块 → TTS 引擎合成 wav → 按章落盘缓存 → ExoPlayer 组级播放列表 → MediaSession。
 
-| Application                                                                     | Microsoft TTS                                                         |
-|---------------------------------------------------------------------------------|-----------------------------------------------------------------------|
-| [gedoor/legado](https://github.com/gedoor/legado)                               | [wxxxcxx/ms-ra-forwarder](https://github.com/wxxxcxx/ms-ra-forwarder) |
-| [ag2s20150909/TTS](https://github.com/ag2s20150909/TTS)                         | [litcc/tts-server](https://github.com/litcc/tts-server)               |
-| [benjaminwan/ChineseTtsTflite](https://github.com/benjaminwan/ChineseTtsTflite) | [asters1/tts](https://github.com/asters1/tts)                         |
-| [yellowgreatsun/MXTtsEngine](https://github.com/yellowgreatsun/MXTtsEngine)     |
-| [2dust/v2rayNG](https://github.com/2dust/v2rayNG)                               |
+---
 
-| Library                                                                                                         | Description                                                                                                                                                   |
-|-----------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| [dromara/hutool](https://github.com/dromara/hutool/)                                                            | 🍬A set of tools that keep Java sweet.                                                                                                                        |
-| [LouisCAD/Splitties](https://github.com/LouisCAD/Splitties)                                                     | A collection of hand-crafted extensions for your Kotlin projects.                                                                                             |
-| [getactivity/logcat](https://github.com/getactivity/logcat)                                                     | Android 日志打印框架，在手机上可以直接看到 Logcat 日志啦                                                                                                                          |
-| [rosuH/AndroidFilePicker](https://github.com/rosuH/AndroidFilePicker)                                           | FilePicker is a small and fast file selector library that is constantly evolving with the goal of rapid integration, high customization, and configurability~ |
-| [androidbroadcast/ViewBindingPropertyDelegate](https://github.com/androidbroadcast/ViewBindingPropertyDelegate) | Make work with Android View Binding simpler                                                                                                                   |
-| [zhanghai/AndroidFastScroll](https://github.com/zhanghai/AndroidFastScroll)                                     | Fast scroll for Android RecyclerView and more                                                                                                                 |
-| [Rosemoe/sora-editor](https://github.com/Rosemoe/sora-editor)                                                   | sora-editor is a cool and optimized code editor on Android platform                                                                                           |
-| [gedoor/rhino-android](https://github.com/gedoor/rhino-android)                                                 | Give access to RhinoScriptEngine from the JSR223 interfaces on Android JRE.                                                                                   |
-| [liangjingkanji/BRV](https://github.com/liangjingkanji/BRV)                                                     | Android上最好的RecyclerView框架, 比 BRVAH 更简单强大                                                                                                                      |
-| [liangjingkanji/Net](https://github.com/liangjingkanji/Net)                                                     | Android最好的网络请求工具, 比 Retrofit/OkGo 更简单易用                                                                                                                       |
-| [chibatching/kotpref](https://github.com/chibatching/kotpref)                                                   | Android SharedPreferences delegation library for Kotlin                                                                                                       |
-| [google/ExoPlayer](https://github.com/google/ExoPlayer)                                                         | An extensible media player for Android                                                                                                                        |
-| [material-components-android](https://github.com/material-components/material-components-android)               | Modular and customizable Material Design UI components for Android                                                                                            |
-| [kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization/)                                       | Kotlin multiplatform / multi-format serialization                                                                                                             |
-| [kotlinx.coroutine](https://github.com/Kotlin/kotlinx.coroutines)                                               | Library support for Kotlin coroutines                                                                                                                         |
+## 构建
 
-</details>
-
-其他资源：
-
-* <a href="https://www.flaticon.com/free-icons/female" title="female icons">Female icons created by popcornarts - Flaticon</a>
-
-* [阿里巴巴IconFont](https://www.iconfont.cn/)
-
-* [酷安@沉默_9520](http://www.coolapk.com/u/25956307) 本APP图标作者
-
-# Build
-
-### Android Studio:
-在项目根目录下新建文件 `local.properties` 并写入如下内容：
-```
-KEY_PATH=E\:\\Android\\key\\sign.jks (签名文件)
-KEY_PASSWORD= 密码
-ALIAS_NAME= 别名
-ALIAS_PASSWORD= 别名密码
+```bash
+# 需要 JDK 17 与 Android SDK 35
+./gradlew :app:assembleAppDebug
 ```
 
+产物：`app/build/outputs/apk/app/debug/L-Reader-v*-*.apk`
 
+---
 
-### Github Actions:
-> 详见 https://www.cnblogs.com/jing332/p/17452492.html
+## 与上游的差异
 
-使用 Git Bash 对签名文件进行无换行Base64编码: `openssl base64 < key.jks | tr -d '\r\n' | tee key.jks.base64.txt`
+本项目只改交互层与听书链路，上游的 TTS 服务器、插件运行时、规则编辑器等能力全部保留。
 
-分别添加如下四个安全变量 (Repository secrets):
-> 前往以下链接：https://github.com/你的用户名/tts-server-android/settings/secrets/actions
-* `ALIAS_NAME` 别名
-* `ALIAS_PASSWORD` 别名密码
-* `KEY_PASSWORD` 密码
-* `KEY_STORE` 前面生成的 sign.jks.base64.txt 内容
+| 方向 | 改动 |
+|---|---|
+| 应用名 / 图标 | 改为 L-Reader |
+| 主页 | 改为两个 Tab：书架 / 设置，阅读流程收进书架内部 |
+| 阅读 | 新增分页器（覆盖 / 平移 / 无动画）、段距调节、音量键、书内搜索、书签 |
+| 听书 | 新增 Edge TTS 引擎、多角色朗读、按章缓存、MediaSession 后台播放、睡眠定时 |
+| 数据 | 听书数据走文件存储（`filesDir/hearbook/`），不占数据库 |
+| 移除 | 部分与阅读无关的入口（迷你播放条、阅读页齿轮等） |
+
+上游的 `master`（旧 UI）与本项目的 `compose` 分支是两套界面，本项目的代码全部在 `compose` 分支上。
+
+---
+
+## 致谢
+
+**没有下面这些工作，这个项目不会存在。**
+
+- **[jing332/tts-server-android](https://github.com/jing332/tts-server-android)** —— 原作者。本项目的 App 骨架、TTS 合成管线、插件/规则体系、配置管理、多语言资源等绝大部分基础设施都来自这里。原项目以 MIT 协议开源。
+- 上游的所有[贡献者](https://github.com/jing332/tts-server-android/graphs/contributors)，包括代码、翻译（Crowdin 协作）与问题反馈。
+- [AndroidX Media3](https://github.com/androidx/media) —— ExoPlayer 与 MediaSession，后台播放与系统媒体控制。
+- [Jetpack Compose](https://developer.android.com/jetpack/compose) —— 全部界面。
+- [OkHttp](https://square.github.io/okhttp/) —— Edge TTS 的 WebSocket 通信。
+- 微软 Edge 在线语音合成服务 —— 听书音色的来源。本项目仅调用其公开接口，不包含任何语音模型。
+
+---
+
+## License
+
+MIT，继承自上游项目。
+
+```
+Copyright (c) 2022-2025 jing332 and contributors
+Copyright (c) 2025 MaplesukiD (L-Reader modifications)
+```
+
+使用时请保留上述版权声明。上游仓库内未附带独立的 `LICENSE` 文件，许可证信息以其 README 标注的 MIT 为准。
