@@ -53,7 +53,6 @@ import androidx.compose.ui.unit.dp
 import com.github.jing332.compose.widgets.ControlBottomBarVisibility
 import com.github.jing332.compose.widgets.rememberA11TouchEnabled
 import com.github.jing332.tts_server_android.compose.settings.SettingsScreen
-import com.github.jing332.tts_server_android.compose.systts.list.ListManagerScreen
 import com.github.jing332.tts_server_android.hearbook.HearBookAudioScreen
 import com.github.jing332.tts_server_android.hearbook.HearBookLogScreen
 import com.github.jing332.tts_server_android.hearbook.HearBookQueueScreen
@@ -177,7 +176,6 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
             if (subPage != SettingsSubPage.NONE) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     when (subPage) {
-                        SettingsSubPage.TTS -> ListManagerScreen(sharedVM)
                         SettingsSubPage.LOGS -> HearBookLogScreen()
                         SettingsSubPage.QUEUE -> HearBookQueueScreen()
                         SettingsSubPage.AUDIO -> HearBookAudioScreen()

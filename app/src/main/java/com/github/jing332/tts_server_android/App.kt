@@ -17,7 +17,7 @@ import coil3.request.ImageResult
 import coil3.request.SuccessResult
 import coil3.request.crossfade
 import com.github.jing332.compose.widgets.AsyncCircleImageSettings
-import com.github.jing332.database.entities.systts.SystemTtsV2
+import com.github.jing332.database.hearbook.HearBookDatabase
 import com.github.jing332.tts_server_android.App.Companion.context
 import com.github.jing332.tts_server_android.constant.AppConst
 import com.github.jing332.tts_server_android.model.hanlp.HanlpManager
@@ -52,7 +52,8 @@ class App : Application() {
         instance = this
         CrashHandler(this)
 
-        SystemTtsV2.Converters.json = AppConst.jsonBuilder
+        // 一期不兼容旧数据：一次性清掉旧的 systts.db 与文件时代的 hearbook 目录
+        HearBookDatabase.cleanupLegacy(this)
 
         AsyncCircleImageSettings.interceptor = AsyncImageInterceptor
 

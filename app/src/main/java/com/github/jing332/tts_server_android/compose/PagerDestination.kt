@@ -33,7 +33,6 @@ sealed class PagerDestination(
 /** 设置页里的二级入口 */
 object SettingsSubPage {
     const val NONE = 0
-    const val TTS = 1
     const val LOGS = 2
     const val APP = 3
     const val QUEUE = 4

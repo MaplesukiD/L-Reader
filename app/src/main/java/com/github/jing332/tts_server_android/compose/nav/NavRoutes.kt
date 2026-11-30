@@ -23,9 +23,4 @@ sealed class NavRoutes(
             contentDescription = null
         )
     })
-
-    // =============
-    data object TtsEdit : NavRoutes("tts_edit", 0) {
-        const val DATA = "data"
-    }
 }

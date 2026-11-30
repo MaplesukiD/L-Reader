@@ -38,9 +38,7 @@ import androidx.compose.ui.res.stringResource
 import com.github.jing332.tts_server_android.AppLocale
 import com.github.jing332.tts_server_android.R
 import com.github.jing332.tts_server_android.app
-import com.github.jing332.tts_server_android.compose.backup.BackupRestoreActivity
 import com.github.jing332.tts_server_android.compose.nav.NavTopAppBar
-import com.github.jing332.tts_server_android.compose.systts.directlink.LinkUploadRuleActivity
 import com.github.jing332.tts_server_android.compose.theme.getAppTheme
 import com.github.jing332.tts_server_android.compose.theme.setAppTheme
 import com.github.jing332.tts_server_android.conf.AppConfig
@@ -90,33 +88,6 @@ fun SettingsScreen() {
                     subTitle = { Text(stringResource(R.string.battery_optimization_whitelist_desc)) },
                     icon = { Icon(Icons.Default.BatteryFull, null) }
                 )
-
-            BasePreferenceWidget(
-                icon = {
-                    Icon(Icons.Default.SettingsBackupRestore, null)
-                },
-                onClick = {
-                    context.startActivity(
-                        Intent(
-                            context,
-                            BackupRestoreActivity::class.java
-                        ).apply { action = Intent.ACTION_VIEW })
-                },
-                title = { Text(stringResource(id = R.string.backup_restore)) },
-            )
-
-            BasePreferenceWidget(
-                icon = {
-                    Icon(Icons.Default.Link, null)
-                },
-                onClick = {
-                    context.startActivity(
-                        Intent(
-                            context, LinkUploadRuleActivity::class.java
-                        ).apply { action = Intent.ACTION_VIEW })
-                },
-                title = { Text(stringResource(id = R.string.direct_link_settings)) },
-            )
 
             BasePreferenceWidget(
                 icon = { Icon(Icons.Default.ColorLens, null) },
@@ -243,7 +214,6 @@ fun SettingsScreen() {
                 icon = { Icon(Icons.AutoMirrored.Filled.MenuOpen, null) }
             )
 
-            SysttsSettingsScreen()
             OtherSettingsScreen()
 
 

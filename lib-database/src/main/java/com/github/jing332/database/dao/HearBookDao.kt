@@ -1,0 +1,207 @@
+package com.github.jing332.database.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import com.github.jing332.database.entities.hearbook.AnnotationEntity
+import com.github.jing332.database.entities.hearbook.AudioChapterEntity
+import com.github.jing332.database.entities.hearbook.AudioGroupEntity
+import com.github.jing332.database.entities.hearbook.BookEntity
+import com.github.jing332.database.entities.hearbook.ChapterEntity
+import com.github.jing332.database.entities.hearbook.ChapterIndexRow
+import com.github.jing332.database.entities.hearbook.ChapterReadEntity
+import com.github.jing332.database.entities.hearbook.DailyStatsEntity
+import com.github.jing332.database.entities.hearbook.ProgressEntity
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * 阅读域 DAO（一期）。
+ *
+ * - 不建外键，删除一律走 [deleteBookCascade] 的固定顺序手删。
+ * - 用抽象类而不是接口：`@Transaction` 只有在非抽象实现上才会生效。
+ */
+@Dao
+abstract class HearBookDao {
+
+    // ---------------- book ----------------
+
+    @Query("SELECT * FROM book ORDER BY lastReadAt DESC")
+    abstract fun books(): Flow<List<BookEntity>>
+
+    @Query("SELECT * FROM book WHERE id = :id")
+    abstract suspend fun book(id: String): BookEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertBook(book: BookEntity)
+
+    @Query("UPDATE book SET lastReadAt = :at WHERE id = :id")
+    abstract suspend fun touchBook(id: String, at: Long)
+
+    @Query("UPDATE book SET title = :title WHERE id = :id")
+    abstract suspend fun renameBook(id: String, title: String)
+
+    // ---------------- chapter ----------------
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertChapters(chapters: List<ChapterEntity>)
+
+    /** 只查索引，不读正文 */
+    @Query("SELECT idx, title, chars, plannedGroups FROM chapter WHERE bookId = :bookId ORDER BY idx")
+    abstract suspend fun chapterIndex(bookId: String): List<ChapterIndexRow>
+
+    @Query("SELECT content FROM chapter WHERE bookId = :bookId AND idx = :idx")
+    abstract suspend fun chapterContent(bookId: String, idx: Int): String?
+
+    @Query("SELECT COUNT(*) FROM chapter WHERE bookId = :bookId")
+    abstract suspend fun chapterCount(bookId: String): Int
+
+    // ---------------- progress ----------------
+
+    @Query("SELECT * FROM progress WHERE bookId = :bookId")
+    abstract suspend fun progress(bookId: String): ProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertProgress(progress: ProgressEntity)
+
+    // ---------------- chapter_read ----------------
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertChapterReads(reads: List<ChapterReadEntity>)
+
+    @Query("SELECT * FROM chapter_read WHERE bookId = :bookId")
+    abstract suspend fun chapterReads(bookId: String): List<ChapterReadEntity>
+
+    @Query("SELECT percent FROM chapter_read WHERE bookId = :bookId AND idx = :idx")
+    abstract suspend fun chapterReadPercent(bookId: String, idx: Int): Int?
+
+    // ---------------- daily_stats ----------------
+
+    /**
+     * 按日期累加。拆成「读 + 写」两步而不是用 SQLite 的 UPSERT 语法：
+     * `ON CONFLICT ... DO UPDATE` 需要 SQLite 3.24（Android 11+），
+     * 本 App minSdk 21，老系统上会直接抛语法错误。
+     */
+    @Query("SELECT * FROM daily_stats WHERE date = :date")
+    abstract suspend fun dailyStats(date: String): DailyStatsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertDailyStats(stats: DailyStatsEntity)
+
+    /** 累加一条统计；不存在则插入。整体在事务里执行。 */
+    @Transaction
+    open suspend fun addDailyStats(date: String, read: Int, listen: Int) {
+        val old = dailyStats(date)
+        upsertDailyStats(
+            DailyStatsEntity(
+                date = date,
+                readSeconds = (old?.readSeconds ?: 0) + read,
+                listenSeconds = (old?.listenSeconds ?: 0) + listen,
+            )
+        )
+    }
+
+    @Query("SELECT * FROM daily_stats WHERE date >= :from AND date <= :to ORDER BY date")
+    abstract suspend fun dailyStatsRange(from: String, to: String): List<DailyStatsEntity>
+
+    // ---------------- annotation ----------------
+
+    @Insert
+    abstract suspend fun insertAnnotation(annotation: AnnotationEntity): Long
+
+    @Query("SELECT * FROM annotation WHERE bookId = :bookId ORDER BY chapterIndex, startSentence, startChar")
+    abstract suspend fun annotations(bookId: String): List<AnnotationEntity>
+
+    @Query("SELECT * FROM annotation WHERE chapterIndex = :chapter AND bookId = :bookId ORDER BY startSentence, startChar")
+    abstract suspend fun annotationsOfChapter(bookId: String, chapter: Int): List<AnnotationEntity>
+
+    @Query("DELETE FROM annotation WHERE id = :id")
+    abstract suspend fun deleteAnnotation(id: Long)
+
+    // ---------------- audio_chapter ----------------
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertAudioChapter(chapter: AudioChapterEntity)
+
+    @Query("SELECT * FROM audio_chapter WHERE bookId = :bookId AND idx = :idx")
+    abstract suspend fun audioChapter(bookId: String, idx: Int): AudioChapterEntity?
+
+    @Query("SELECT signature FROM audio_chapter WHERE bookId = :bookId AND idx = :idx")
+    abstract suspend fun audioChapterSignature(bookId: String, idx: Int): String?
+
+    @Query("DELETE FROM audio_chapter WHERE bookId = :bookId AND idx = :idx")
+    abstract suspend fun deleteAudioChapter(bookId: String, idx: Int)
+
+    // ---------------- audio_group ----------------
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertAudioGroups(groups: List<AudioGroupEntity>)
+
+    @Query("SELECT * FROM audio_group WHERE bookId = :bookId AND idx = :idx ORDER BY g")
+    abstract suspend fun audioGroups(bookId: String, idx: Int): List<AudioGroupEntity>
+
+    @Query("DELETE FROM audio_group WHERE bookId = :bookId AND idx = :idx")
+    abstract suspend fun deleteAudioGroupsOfChapter(bookId: String, idx: Int)
+
+    @Query("SELECT COALESCE(SUM(bytes), 0) FROM audio_group WHERE bookId = :bookId")
+    abstract suspend fun audioBytes(bookId: String): Long
+
+    @Query("SELECT COALESCE(SUM(bytes), 0) FROM audio_group")
+    abstract suspend fun allAudioBytes(): Long
+
+    @Query("SELECT COALESCE(SUM(bytes), 0) FROM audio_group WHERE bookId = :bookId AND idx = :idx")
+    abstract suspend fun chapterAudioBytes(bookId: String, idx: Int): Long
+
+    // ---------------- 删除协议 ----------------
+
+    /**
+     * 固定顺序：audio_group → audio_chapter → annotation → chapter_read → progress → chapter → book。
+     *
+     * 任何子表都不允许单独直删；wav / 封面目录由 Repository 在同一个调用链里删除。
+     */
+    @Transaction
+    open suspend fun deleteBookCascade(bookId: String) {
+        deleteAudioGroupsOfBook(bookId)
+        deleteAudioChaptersOfBook(bookId)
+        deleteAnnotationsOfBook(bookId)
+        deleteChapterReadsOfBook(bookId)
+        deleteProgress(bookId)
+        deleteChapters(bookId)
+        deleteBookRow(bookId)
+    }
+
+    @Query("DELETE FROM audio_group WHERE bookId = :bookId")
+    abstract suspend fun deleteAudioGroupsOfBook(bookId: String)
+
+    @Query("DELETE FROM audio_chapter WHERE bookId = :bookId")
+    abstract suspend fun deleteAudioChaptersOfBook(bookId: String)
+
+    @Query("DELETE FROM annotation WHERE bookId = :bookId")
+    abstract suspend fun deleteAnnotationsOfBook(bookId: String)
+
+    @Query("DELETE FROM chapter_read WHERE bookId = :bookId")
+    abstract suspend fun deleteChapterReadsOfBook(bookId: String)
+
+    @Query("DELETE FROM progress WHERE bookId = :bookId")
+    abstract suspend fun deleteProgress(bookId: String)
+
+    @Query("DELETE FROM chapter WHERE bookId = :bookId")
+    abstract suspend fun deleteChapters(bookId: String)
+
+    @Query("DELETE FROM book WHERE id = :bookId")
+    abstract suspend fun deleteBookRow(bookId: String)
+
+    // ---------------- 听书存储层接线追加（纯追加，未改动上面任何方法） ----------------
+
+    /** 导入：book 行 + 全部 chapter 行必须在同一个事务里落库，禁止半本书。 */
+    @Transaction
+    open suspend fun insertBookWithChapters(book: BookEntity, chapters: List<ChapterEntity>) {
+        upsertBook(book)
+        upsertChapters(chapters)
+    }
+
+    /** 只取单章标题：readChapter 不能为了标题把整本目录读进内存。 */
+    @Query("SELECT title FROM chapter WHERE bookId = :bookId AND idx = :idx")
+    abstract suspend fun chapterTitle(bookId: String, idx: Int): String?
+}

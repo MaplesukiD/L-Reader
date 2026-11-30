@@ -37,15 +37,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.github.jing332.common.utils.toast
-import com.github.jing332.database.dbm
-import com.github.jing332.database.entities.systts.SystemTtsV2
 import com.github.jing332.tts_server_android.R
-import com.github.jing332.tts_server_android.ShortCuts
 import com.github.jing332.tts_server_android.compose.nav.NavRoutes
-import com.github.jing332.tts_server_android.compose.systts.list.ui.widgets.TtsEditContainerScreen
 import com.github.jing332.tts_server_android.compose.theme.AppTheme
 import com.github.jing332.tts_server_android.conf.AppConfig
-import com.github.jing332.tts_server_android.service.systts.SystemTtsService
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
@@ -76,7 +71,6 @@ class MainActivity : ComposeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        ShortCuts.buildShortCuts(this)
         setContent {
             AppTheme {
                 var showAutoCheckUpdaterDialog by remember { mutableStateOf(false) }
@@ -152,35 +146,6 @@ private fun MainScreen(finish: () -> Unit) {
             startDestination = NavRoutes.MainPager.id
         ) {
             composable(NavRoutes.MainPager.id) { MainPager(sharedVM) }
-
-
-            composable(NavRoutes.TtsEdit.id) {
-                var stateSystemTts by rememberSaveable {
-                    mutableStateOf(
-                        checkNotNull(sharedVM.getOnce<SystemTtsV2>(NavRoutes.TtsEdit.DATA)) {
-                            "Not found systemTts from sharedVM"
-                        }
-                    )
-                }
-
-                TtsEditContainerScreen(
-                    modifier = Modifier
-                        .fillMaxSize(),
-                    systts = stateSystemTts,
-                    onSysttsChange = {
-                        stateSystemTts = it
-                        println("UpdateSystemTTS: $it")
-                    },
-                    onSave = {
-                        navController.popBackStack()
-                        dbm.systemTtsV2.insert(stateSystemTts)
-                        if (stateSystemTts.isEnabled) SystemTtsService.notifyUpdateConfig()
-                    },
-                    onCancel = {
-                        navController.popBackStack()
-                    }
-                )
-            }
         }
     }
 }

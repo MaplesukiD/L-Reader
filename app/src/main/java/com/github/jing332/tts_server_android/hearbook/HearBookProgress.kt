@@ -1,67 +1,251 @@
 package com.github.jing332.tts_server_android.hearbook
 
 import android.content.Context
+import com.github.jing332.database.entities.hearbook.AnnotationEntity
+import com.github.jing332.database.entities.hearbook.ChapterReadEntity
+import com.github.jing332.database.entities.hearbook.ProgressEntity
+import com.github.jing332.database.hearbook.hdb
+import kotlinx.coroutines.flow.first
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 
 /**
- * 断点记忆：
- *   text_/tlast  -> 阅读进度（第几章第几段，跟着文字滚动走）
- *   audio_       -> 播放进度（第几章第几组，跟着音频走）
- * 两者分开存，互不干扰。
+ * 断点记忆 + 阅读/收听统计，全部落 Room：
+ *   progress      阅读位置（chapterIndex + charOffset，sentenceIndex 只是渲染缓存）+ 播放组号
+ *   chapter_read  每章读到百分之多少
+ *   daily_stats   每天阅读 / 收听秒数
+ *   annotation    划线（字符级区间）
+ *
+ * **charOffset 是唯一定位依据**；sentenceIndex 只做渲染缓存，读的时候允许返回，但不能用它定位。
+ *
+ * 开关与外观配置（hear_mode、defaults_migrated_v1、字号、翻页方式……）继续留 SharedPreferences：
+ * 它们是设备级偏好，不是阅读数据，迁库没有收益。
+ *
+ * 旧键 text_ / audio_ / tlast / pct_ / bm_ / rd_ / ls_ 一律不再读写。
  */
 class HearBookProgress(context: Context) {
 
     private val sp = context.applicationContext
         .getSharedPreferences("hearbook_progress", Context.MODE_PRIVATE)
 
+    private val dao get() = hdb.dao()
+
     // ---------------- 阅读进度 ----------------
 
-    fun saveText(bookId: String, chapter: Int, item: Int) {
-        sp.edit()
-            .putString("tlast", "$bookId|$chapter|$item")
-            .putString("text_$bookId", "$chapter|$item")
-            .apply()
+    /**
+     * 保存阅读位置。参数 [item] 是分句下标（渲染单位），落库前换算成章内字符偏移，
+     * 保证 charOffset 始终是权威定位。
+     */
+    suspend fun saveText(bookId: String, chapter: Int, item: Int) {
+        saveTextPos(bookId, chapter, charOffsetOf(bookId, chapter, item), item)
+    }
+
+    /** 权威写入口：charOffset 定位，sentenceIndex 仅缓存 */
+    suspend fun saveTextPos(bookId: String, chapter: Int, charOffset: Int, sentenceIndex: Int) {
+        val old = dao.progress(bookId)
+        dao.upsertProgress(
+            ProgressEntity(
+                bookId = bookId,
+                chapterIndex = chapter,
+                charOffset = charOffset.coerceAtLeast(0),
+                sentenceIndex = sentenceIndex.coerceAtLeast(0),
+                percent = old?.percent ?: 0f,
+                lastAudioGroup = old?.lastAudioGroup ?: 0,
+                audioChapter = old?.audioChapter ?: 0,
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    /**
+     * 分句下标 -> 章内字符偏移：逐句在原文里向后找位置，找不到就停在上一句末尾。
+     * 只在保存位置时算一次（每次保存一次分句，成本可接受）。
+     */
+    private suspend fun charOffsetOf(bookId: String, chapter: Int, sentence: Int): Int {
+        if (sentence <= 0) return 0
+        val content = dao.chapterContent(bookId, chapter) ?: return 0
+        val sents = TxtParser.splitSentences(content)
+        var pos = 0
+        for (i in 0 until minOf(sentence, sents.size)) {
+            val at = content.indexOf(sents[i], pos)
+            if (at < 0) break
+            pos = at + sents[i].length
+        }
+        return pos.coerceIn(0, content.length)
+    }
+
+    /** 阅读位置（章 + 字符偏移）：定位用这个 */
+    suspend fun textOffset(bookId: String): Pair<Int, Int>? =
+        dao.progress(bookId)?.let { it.chapterIndex to it.charOffset }
+
+    /** 阅读位置（章 + 分句下标）：分句下标是缓存，允许过期，不用于定位 */
+    suspend fun textProgress(bookId: String): Pair<Int, Int>? =
+        dao.progress(bookId)?.let { it.chapterIndex to it.sentenceIndex }
+
+    /** 最近在读的书 + 位置（book.lastReadAt 排序，进度取 progress 行） */
+    suspend fun lastText(): Triple<String, Int, Int>? {
+        val book = dao.books().first().firstOrNull() ?: return null
+        val p = dao.progress(book.id) ?: return Triple(book.id, 0, 0)
+        return Triple(book.id, p.chapterIndex, p.sentenceIndex)
     }
 
     /** 每章读到百分之多少（目录里显示「已读 x%」） */
-    fun saveChapterPercent(bookId: String, chapter: Int, pct: Int) {
-        sp.edit().putInt("pct_${bookId}_$chapter", pct.coerceIn(0, 100)).apply()
+    suspend fun saveChapterPercent(bookId: String, chapter: Int, pct: Int) {
+        val v = pct.coerceIn(0, 100)
+        dao.upsertChapterReads(
+            listOf(
+                ChapterReadEntity(
+                    bookId = bookId,
+                    idx = chapter,
+                    percent = v,
+                    lastAt = System.currentTimeMillis(),
+                )
+            )
+        )
+        // 当前章的百分比顺手镜像到 progress.percent，避免两处对不上
+        val p = dao.progress(bookId)
+        if (p != null && p.chapterIndex == chapter) dao.upsertProgress(p.copy(percent = v.toFloat()))
     }
 
-    fun chapterPercent(bookId: String, chapter: Int): Int =
-        sp.getInt("pct_${bookId}_$chapter", 0)
-
-    fun textProgress(bookId: String): Pair<Int, Int>? =
-        sp.getString("text_$bookId", null)?.let { parsePair(it) }
-
-    fun lastText(): Triple<String, Int, Int>? =
-        sp.getString("tlast", null)?.let { raw ->
-            val p = raw.split("|")
-            if (p.size != 3) null
-            else Triple(p[0], p[1].toIntOrNull() ?: 0, p[2].toIntOrNull() ?: 0)
-        }
+    suspend fun chapterPercent(bookId: String, chapter: Int): Int =
+        dao.chapterReadPercent(bookId, chapter) ?: 0
 
     // ---------------- 播放进度 ----------------
 
-    fun saveAudio(bookId: String, chapter: Int, group: Int) {
-        sp.edit()
-            .putString("audio_$bookId", "$chapter|$group")
-            .apply()
+    suspend fun saveAudio(bookId: String, chapter: Int, group: Int) {
+        val old = dao.progress(bookId)
+        dao.upsertProgress(
+            ProgressEntity(
+                bookId = bookId,
+                // 文字位置归 chapterIndex，音频位置归 audioChapter，两者互不覆盖
+                chapterIndex = old?.chapterIndex ?: chapter,
+                charOffset = old?.charOffset ?: 0,
+                sentenceIndex = old?.sentenceIndex ?: 0,
+                percent = old?.percent ?: 0f,
+                lastAudioGroup = group.coerceAtLeast(0),
+                audioChapter = chapter,
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
     }
 
-    fun audioProgress(bookId: String): Pair<Int, Int>? =
-        sp.getString("audio_$bookId", null)?.let { parsePair(it) }
+    /** 音频位置（章 + 组）；audioChapter 与 lastAudioGroup 都是 0 = 还没播过 */
+    suspend fun audioProgress(bookId: String): Pair<Int, Int>? {
+        val p = dao.progress(bookId) ?: return null
+        if (p.audioChapter == 0 && p.lastAudioGroup == 0) return null
+        return p.audioChapter to p.lastAudioGroup
+    }
 
-    fun clearBook(bookId: String) {
-        sp.edit()
-            .remove("text_$bookId")
-            .remove("audio_$bookId")
-            .apply()
-        if (sp.getString("tlast", null)?.startsWith("$bookId|") == true) {
-            sp.edit().remove("tlast").apply()
+    /** 清空一本书的进度（不是删书，删书走 HearBookRepository.deleteBook 的级联） */
+    suspend fun clearBook(bookId: String) {
+        dao.deleteProgress(bookId)
+        dao.deleteChapterReadsOfBook(bookId)
+    }
+
+    /** 最近一次打开这本书的时间，用于书架「最近阅读」排序 */
+    suspend fun touchBook(bookId: String) {
+        dao.touchBook(bookId, System.currentTimeMillis())
+    }
+
+    suspend fun lastOpenAt(bookId: String): Long = dao.book(bookId)?.lastReadAt ?: 0L
+
+    // ---------------- 划线（字符级）----------------
+
+    suspend fun annotations(bookId: String): List<HearAnnotation> =
+        dao.annotations(bookId).map { it.toModel() }
+
+    /** 某本书的所有划线（DAO 已按章节 + 起点排序，目录页列表用） */
+    suspend fun annotationsOf(bookId: String): List<HearAnnotation> = annotations(bookId)
+
+    /** 按章查：阅读页只关心当前章 */
+    suspend fun annotationsOfChapter(bookId: String, chapter: Int): List<HearAnnotation> =
+        dao.annotationsOfChapter(bookId, chapter).map { it.toModel() }
+
+    /**
+     * 新增一条划线。重叠规则：
+     *  - 新划线**完全包含**旧划线 → 旧的删掉（只保留新的）
+     *  - 只是交叉 → 两条都留（渲染时交叉处按层数换色）
+     */
+    suspend fun addAnnotation(bookId: String, an: HearAnnotation) {
+        for (e in dao.annotations(bookId)) {
+            if (an.contains(e.toModel())) dao.deleteAnnotation(e.id)
+        }
+        dao.insertAnnotation(an.toEntity(bookId))
+    }
+
+    suspend fun removeAnnotation(bookId: String, an: HearAnnotation) {
+        for (e in dao.annotations(bookId)) {
+            if (!e.sameSpan(an)) continue
+            dao.deleteAnnotation(e.id)
         }
     }
 
-    // ---------------- 设置 ----------------
+    private fun AnnotationEntity.sameSpan(an: HearAnnotation): Boolean =
+        chapterIndex == an.chapter && startSentence == an.startParagraph &&
+            startChar == an.startChar && endSentence == an.endParagraph && endChar == an.endChar
+
+    /**
+     * 一期 annotation 表存定位 + 摘录 + 样式 + 时间，全部字段都能完整往返。
+     */
+    private fun AnnotationEntity.toModel(): HearAnnotation = HearAnnotation(
+        chapter = chapterIndex,
+        startParagraph = startSentence,
+        startChar = startChar,
+        endParagraph = endSentence,
+        endChar = endChar,
+        text = text,
+        time = createdAt,
+    )
+
+    private fun HearAnnotation.toEntity(bookId: String): AnnotationEntity = AnnotationEntity(
+        bookId = bookId,
+        chapterIndex = chapter,
+        startSentence = startParagraph,
+        startChar = startChar,
+        endSentence = endParagraph,
+        endChar = endChar,
+        text = text,
+        style = 0,
+        createdAt = if (time > 0L) time else System.currentTimeMillis(),
+    )
+
+    // ---------------- 阅读 / 收听统计（按天）----------------
+
+    /** 统计日期键：daily_stats 主键格式 yyyy-MM-dd */
+    private fun dayKey(offset: Int = 0): String {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -offset)
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
+
+    /** 记阅读秒数：daily_stats 只有按天维度，bookId 参数只为调用方兼容保留 */
+    suspend fun addReadSeconds(bookId: String, sec: Int) {
+        if (sec <= 0 || bookId.isBlank()) return
+        dao.addDailyStats(dayKey(), read = sec, listen = 0)
+    }
+
+    /** 记收听秒数 */
+    suspend fun addListenSeconds(bookId: String, sec: Int) {
+        if (sec <= 0 || bookId.isBlank()) return
+        dao.addDailyStats(dayKey(), read = 0, listen = sec)
+    }
+
+    /** 某天全部书的阅读秒数 */
+    suspend fun readSeconds(offset: Int = 0): Int =
+        dao.dailyStats(dayKey(offset))?.readSeconds ?: 0
+
+    /** 某天全部书的收听秒数 */
+    suspend fun listenSeconds(offset: Int = 0): Int =
+        dao.dailyStats(dayKey(offset))?.listenSeconds ?: 0
+
+    suspend fun weekReadSeconds(): Int =
+        dao.dailyStatsRange(dayKey(6), dayKey(0)).sumOf { it.readSeconds }
+
+    suspend fun weekListenSeconds(): Int =
+        dao.dailyStatsRange(dayKey(6), dayKey(0)).sumOf { it.listenSeconds }
+
+    // ---------------- 设置（仍留 SharedPreferences）----------------
 
     /**
      * 听书总开关：关 = 纯阅读（不合成不播）。
@@ -223,108 +407,7 @@ class HearBookProgress(context: Context) {
     /** 朗读时跳过括号里的注释内容 */
     fun skipBrackets(): Boolean = sp.getBoolean("skip_brackets", true)
 
-    /** 多角色朗读：对白音色（空 = 关闭） */
-    fun dialogVoice(): String = sp.getString("dialog_voice", "") ?: ""
-
-    fun setDialogVoice(v: String) {
-        sp.edit().putString("dialog_voice", v).apply()
-    }
-
-    // ---------------- 阅读 / 收听统计（按天 × 按书）----------------
-
-    private fun dayKey(offset: Int = 0): String {
-        val cal = java.util.Calendar.getInstance()
-        cal.add(java.util.Calendar.DAY_OF_YEAR, -offset)
-        return java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(cal.time)
-    }
-
-    private fun statBooks(prefix: String): MutableSet<String> =
-        (sp.getStringSet(prefix + "_books", emptySet()) ?: emptySet()).toMutableSet()
-
-    private fun bumpForBook(prefix: String, bookId: String, sec: Int) {
-        if (sec <= 0 || bookId.isBlank()) return
-        val key = "${prefix}_${bookId}_${dayKey()}"
-        val set = statBooks(prefix).apply { add(bookId) }
-        sp.edit()
-            .putInt(key, sp.getInt(key, 0) + sec)
-            .putStringSet(prefix + "_books", set)
-            .apply()
-    }
-
-    private fun sumFor(prefix: String, offset: Int): Int {
-        val day = dayKey(offset)
-        return statBooks(prefix).sumOf { sp.getInt("${prefix}_${it}_$day", 0) }
-    }
-
-    fun addReadSeconds(bookId: String, sec: Int) = bumpForBook("rd", bookId, sec)
-
-    fun addListenSeconds(bookId: String, sec: Int) = bumpForBook("ls", bookId, sec)
-
-    /** 某天全部书的阅读秒数 */
-    fun readSeconds(offset: Int = 0): Int = sumFor("rd", offset)
-
-    /** 某天全部书的收听秒数 */
-    fun listenSeconds(offset: Int = 0): Int = sumFor("ls", offset)
-
-    fun weekReadSeconds(): Int = (0..6).sumOf { readSeconds(it) }
-
-    fun weekListenSeconds(): Int = (0..6).sumOf { listenSeconds(it) }
-
     fun setSkipBrackets(on: Boolean) {
         sp.edit().putBoolean("skip_brackets", on).apply()
-    }
-
-    /** 最近一次打开这本书的时间，用于书架「最近阅读」排序 */
-    fun touchBook(bookId: String) {
-        sp.edit().putLong("open_$bookId", System.currentTimeMillis()).apply()
-    }
-
-    fun lastOpenAt(bookId: String): Long = sp.getLong("open_$bookId", 0L)
-
-    // ---------------- 划线（字符级）----------------
-
-    fun annotations(bookId: String): List<HearAnnotation> {
-        val raw = sp.getString("bm_$bookId", null) ?: return emptyList()
-        return runCatching {
-            kotlinx.serialization.json.Json.decodeFromString<List<HearAnnotation>>(raw)
-        }.getOrDefault(emptyList())
-    }
-
-    /** 某本书的所有划线（按章节+位置排序，目录页列表用） */
-    fun annotationsOf(bookId: String): List<HearAnnotation> =
-        annotations(bookId).sortedWith(compareBy({ it.chapter }, { it.startParagraph }))
-
-    /**
-     * 新增一条划线。重叠规则：
-     *  - 新划线**完全包含**旧划线 → 旧的删掉（只保留新的）
-     *  - 只是交叉 → 两条都留（渲染时交叉处按层数换色）
-     */
-    fun addAnnotation(bookId: String, an: HearAnnotation) {
-        val list = annotations(bookId).toMutableList()
-        list.removeAll { an.contains(it) }
-        list.add(0, an)
-        saveAnnotations(bookId, list)
-    }
-
-    fun removeAnnotation(bookId: String, an: HearAnnotation) {
-        val list = annotations(bookId).filterNot {
-            it.chapter == an.chapter && it.startParagraph == an.startParagraph &&
-                    it.startChar == an.startChar && it.endParagraph == an.endParagraph &&
-                    it.endChar == an.endChar
-        }
-        saveAnnotations(bookId, list)
-    }
-
-    private fun saveAnnotations(bookId: String, list: List<HearAnnotation>) {
-        kotlinx.serialization.json.Json.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(HearAnnotation.serializer()),
-            list
-        ).let { sp.edit().putString("bm_$bookId", it).apply() }
-    }
-
-    private fun parsePair(raw: String): Pair<Int, Int>? {
-        val p = raw.split("|")
-        if (p.size != 2) return null
-        return (p[0].toIntOrNull() ?: 0) to (p[1].toIntOrNull() ?: 0)
     }
 }

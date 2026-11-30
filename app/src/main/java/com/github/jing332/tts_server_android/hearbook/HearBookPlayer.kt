@@ -103,7 +103,6 @@ class HearBookPlayer(context: Context) {
             runCatching {
                 if (p.mediaItemCount <= 0) return@runCatching
                 if (p.playbackState == Player.STATE_ENDED) return@runCatching
-                com.github.jing332.tts.TtsTrace.log("EXO.play items=${p.mediaItemCount} idx=${p.currentMediaItemIndex}")
                 p.play()
             }
         }
