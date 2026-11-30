@@ -143,7 +143,7 @@ internal fun hitTestText(
     layouts: Map<Int, BlockLayout>,
     paras: List<IntRange>,
     sentences: List<String>,
-): TextPos? {
+): TextPos? = runCatching {
     val entry = layouts.entries.firstOrNull { (pi, v) ->
         pi in paras.indices &&
                 point.y >= v.root.y && point.y <= v.root.y + v.layout.size.height
@@ -151,10 +151,15 @@ internal fun hitTestText(
     val (pi, v) = entry
     val local = Offset(point.x - v.root.x, point.y - v.root.y)
     val absInBlock = v.layout.getOffsetForPosition(local).coerceIn(0, v.length)
-    return absToTextPos(paras[pi], sentences, v.startAbs + absInBlock)
-}
+    absToTextPos(paras[pi], sentences, v.startAbs + absInBlock)
+}.getOrNull()
 
-/** 选区端点 → root 坐标（该段当前不可见则返回 null，不画手柄） */
+/**
+ * 选区端点 → root 坐标（该段当前不可见则返回 null，不画手柄）。
+ *
+ * 全部几何计算都做了 clamp + try/catch：宁可画不到手柄，也绝不让阅读页崩
+ * （之前用 getBoundingBox，offset 落在文本流末尾时越界 → 长按闪退）。
+ */
 internal fun anchorOf(
     pos: TextPos,
     layouts: Map<Int, BlockLayout>,
@@ -165,16 +170,21 @@ internal fun anchorOf(
     if (pi < 0) return null
     val abs = textPosToAbs(paras[pi], sentences, pos)
     // 同段可能被切到两页（两个块），取真正包含这个偏移的那个
-    val v = layouts.entries.firstOrNull { (p, b) ->
-        p == pi && abs >= b.startAbs && abs <= b.startAbs + b.length
-    }?.value ?: layouts[pi] ?: return null
-    val local = v.layout.getBoundingBox((abs - v.startAbs).coerceIn(0, v.length))
-    return v.root + Offset(local.left, local.top)
+    val v = runCatching {
+        layouts.entries.firstOrNull { (p, b) ->
+            p == pi && abs >= b.startAbs && abs <= b.startAbs + b.length
+        }?.value ?: layouts[pi]
+    }.getOrNull() ?: return null
+    val local = runCatching {
+        v.layout.getCursorRect((abs - v.startAbs).coerceIn(0, v.length))
+    }.getOrNull() ?: return null
+    return runCatching { v.root + Offset(local.left, local.top) }.getOrNull()
 }
 
 /**
  * 在 [layout] 的指定绝对字符区间下画红色波浪线（划线）。
  * 逐行求交，行内用二次贝塞尔拼出连续波浪。
+ * 几何计算全部 runCatching 包裹：画不到顶多少一笔线，不能让阅读页崩。
  */
 internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWavyUnderlines(
     layout: TextLayoutResult,
@@ -182,40 +192,43 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWavyUnderlines
     color: androidx.compose.ui.graphics.Color,
 ) {
     if (ranges.isEmpty()) return
-    val amp = 1.6.dp.toPx()
-    val wave = 5.dp.toPx()
-    val stroke = 1.dp.toPx()
-    for (r in ranges) {
-        for (line in 0 until layout.lineCount) {
-            val lineStart = layout.getLineStart(line)
-            val lineEnd = layout.getLineEnd(line)
-            val s = maxOf(r.first, lineStart)
-            val e = minOf(r.last + 1, lineEnd)
-            if (e <= s) continue
-            val x1 = if (s <= lineStart) layout.getLineLeft(line)
-            else layout.getBoundingBox(s).left
-            val x2 = if (e >= lineEnd) layout.getLineRight(line)
-            else layout.getBoundingBox(e).left
-            val y = layout.getLineBottom(line) + amp
-            val path = androidx.compose.ui.graphics.Path().apply {
-                moveTo(x1, y)
-                var x = x1
-                var up = true
-                while (x < x2) {
-                    val nx = minOf(x + wave / 2f, x2)
-                    quadraticTo(x + wave / 4f, if (up) y - amp else y + amp, nx, y)
-                    x = nx
-                    up = !up
+    runCatching {
+        val amp = 1.6.dp.toPx()
+        val wave = 5.dp.toPx()
+        val stroke = 1.dp.toPx()
+        val length = layout.getLineEnd(layout.lineCount - 1)
+        for (r in ranges) {
+            for (line in 0 until layout.lineCount) {
+                val lineStart = layout.getLineStart(line)
+                val lineEnd = layout.getLineEnd(line)
+                val s = maxOf(r.first, lineStart)
+                val e = minOf(r.last + 1, lineEnd)
+                if (e <= s) continue
+                val x1 = if (s <= lineStart) layout.getLineLeft(line)
+                else layout.getCursorRect(s.coerceIn(0, length)).left
+                val x2 = if (e >= lineEnd) layout.getLineRight(line)
+                else layout.getCursorRect(e.coerceIn(0, length)).left
+                val y = layout.getLineBottom(line) + amp
+                val path = Path().apply {
+                    moveTo(x1, y)
+                    var x = x1
+                    var up = true
+                    while (x < x2) {
+                        val nx = minOf(x + wave / 2f, x2)
+                        quadraticTo(x + wave / 4f, if (up) y - amp else y + amp, nx, y)
+                        x = nx
+                        up = !up
+                    }
                 }
+                drawPath(
+                    path = path,
+                    color = color,
+                    style = Stroke(
+                        width = stroke,
+                        cap = StrokeCap.Round,
+                    ),
+                )
             }
-            drawPath(
-                path = path,
-                color = color,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = stroke,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                ),
-            )
         }
     }
 }

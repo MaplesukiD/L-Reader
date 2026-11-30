@@ -123,6 +123,18 @@ object HearBookSession {
     private val _positionMs = MutableStateFlow(0)
     val positionMs: StateFlow<Int> = _positionMs
 
+    /** 章页数表变化计数：页脚的「已读/全书页数」靠它刷新 */
+    private val _pageCountTick = MutableStateFlow(0)
+    val pageCountTick: StateFlow<Int> = _pageCountTick
+
+    fun bumpPageCount() {
+        _pageCountTick.update { it + 1 }
+    }
+
+    /** 给后台预分页读一章正文（不开章、不碰播放器） */
+    suspend fun readChapterForPrefetch(bookId: String, chapter: Int): HearChapter? =
+        withContext(Dispatchers.IO) { repo?.readChapter(bookId, chapter) }
+
     private val _tasks = MutableStateFlow<Map<Int, ChapterTask>>(emptyMap())
     val tasks: StateFlow<Map<Int, ChapterTask>> = _tasks
 
