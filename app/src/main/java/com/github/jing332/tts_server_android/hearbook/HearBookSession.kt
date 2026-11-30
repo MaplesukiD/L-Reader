@@ -184,7 +184,7 @@ object HearBookSession {
         val app = context.applicationContext
         appContext = app
         val r = HearBookRepository(app)
-        val t = HearBookTts()
+        val t = HearBookTts(context)
         val p = HearBookPlayer(app)
         val pr = HearBookProgress(app)
         repo = r
@@ -223,7 +223,7 @@ object HearBookSession {
 
     val isInited: Boolean get() = repo != null
 
-    /** 本地引擎是否可用：一期（NotReadyTts 占位）恒为 false，音频生成整体降级 */
+    /** 本地引擎是否可用：进书时加载模型，失败则整条音频链路降级为只读 */
     @Volatile
     private var engineReady: Boolean = false
 

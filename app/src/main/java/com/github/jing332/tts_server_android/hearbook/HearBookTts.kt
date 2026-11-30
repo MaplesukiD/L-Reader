@@ -1,28 +1,28 @@
 package com.github.jing332.tts_server_android.hearbook
 
+import android.content.Context
 import com.github.jing332.tts.local.EngineState
 import com.github.jing332.tts.local.LocalTts
-import com.github.jing332.tts.local.NotReadyTts
+import com.github.jing332.tts.local.SherpaTtsEngine
 import com.github.jing332.tts.local.TtsError
 import com.github.jing332.tts.local.VoiceRef
 import com.github.michaelbull.result.onFailure
 import java.io.File
 
 /**
- * 合成失败：把 [TtsError] 带出去，[HearBookSession] 据此降级为「本地引擎未接入」，
+ * 合成失败：带上 [TtsError]，[HearBookSession] 据此提示具体原因（加载失败/合成失败），
  * 而不是抛一个说不清原因的 RuntimeException。
  */
-class HearBookTtsException(val error: TtsError) : Exception("本地引擎未接入：$error")
+class HearBookTtsException(val error: TtsError) : Exception("本地合成失败：$error")
 
 /**
- * 听书专用合成器（一期：单模型 melo / 24000Hz，走 lib-tts-local 的 [LocalTts] 契约）。
+ * 听书专用合成器：单模型 melo / 24000Hz，走 lib-tts-local 的 [LocalTts] 契约。
  *
- * 与旧实现的区别：
- *  - 不再借用 MixSynthesizer / dbm / EdgeTtsSource / 文本替换 / 多角色音色
- *  - [NotReadyTts] 是占位实现，[ensure] 返回 false；调用方必须降级，不许卡在「合成中」
- *  - 一段文字按句读切成 ≤80 字的小段（契约要求），逐段 [LocalTts.speak] 拿 float PCM
+ * - 合成时语速恒 1.0，倍速在播放端调，缓存不会因变速失效
+ * - 一段文字按句读切成 ≤80 字的小段，逐段 [LocalTts.speak] 拿 float PCM，拼成一个 wav
+ * - 引擎加载失败时 [ensure] 返回 false，调用方必须降级，不许卡在「合成中」
  */
-class HearBookTts {
+class HearBookTts(context: Context) {
 
     companion object {
         /** 契约：调用方保证 ≤80 字 */
@@ -36,37 +36,36 @@ class HearBookTts {
         var skipBrackets: Boolean = false
     }
 
-    private val engine: LocalTts = NotReadyTts()
-    private val voice = VoiceRef(modelId = HearBookRepository.MODEL_ID, voiceId = 0)
+    private val engine: LocalTts = SherpaTtsEngine(context.applicationContext.assets)
+    private val voice = VoiceRef(modelId = SherpaTtsEngine.MODEL_ID, voiceId = 0)
 
     @Volatile
-    private var notReadyLogged = false
+    private var loadFailedLogged = false
 
     /** 模型原生采样率：Melo = 24000，写 wav 头和时长估算都用它 */
-    val sampleRate: Int get() = HearBookRepository.SAMPLE_RATE
+    val sampleRate: Int get() = SherpaTtsEngine.SAMPLE_RATE
 
     val isReady: Boolean get() = engine.state.value == EngineState.Ready
 
     /**
-     * 确保引擎可用。返回 false = 本地引擎未接入（一期常态），调用方必须降级。
-     * 不抛异常：占位引擎不该把整条合成链路炸掉。
+     * 加载模型（幂等）。返回 false = 加载失败，调用方必须降级。
      */
     suspend fun ensure(): Boolean {
-        val state = engine.state.value
-        if (state == EngineState.Ready) return true
-        if (!notReadyLogged) {
-            notReadyLogged = true
-            HearBookLog.warn("引擎", "本地引擎未接入（state=$state），听书音频生成已降级")
+        if (engine.state.value == EngineState.Ready) return true
+        if (engine.prepare()) return true
+        if (!loadFailedLogged) {
+            loadFailedLogged = true
+            HearBookLog.error("引擎", "本地模型加载失败（state=${engine.state.value}）")
         }
         return false
     }
 
     /**
-     * 合成一段文本到 wav，返回时长(ms)。
-     * 引擎未接入时抛 [HearBookTtsException]（带 [TtsError.NotReady]）。
+     * 合成一段文本到 wav，返回时长(ms)。引擎不可用时抛 [HearBookTtsException]。
      */
     suspend fun synthesizeTo(text: String, outFile: File): Int {
-        if (!ensure()) throw HearBookTtsException(TtsError.NotReady)
+        if (!ensure()) throw HearBookTtsException(TtsError.Load())
+
         val speakText = if (skipBrackets) {
             TxtParser.stripBrackets(text).ifEmpty { text }
         } else {
@@ -94,7 +93,11 @@ class HearBookTts {
         return (samples * 1000L / sampleRate.toLong()).toInt()
     }
 
+    /** 停止当前合成（在下一个音频块边界生效） */
+    fun cancel() = engine.cancel()
+
     suspend fun close() {
+        engine.cancel()
         runCatching { engine.release() }
             .onFailure { HearBookLog.warn("引擎", "释放本地引擎失败：${it.message}") }
     }

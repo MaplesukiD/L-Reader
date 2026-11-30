@@ -18,3 +18,7 @@ lib-rhino-android
 *.apk
 *.aab
 release/
+
+# 本地 TTS 二进制资源（用 fetch-assets.ps1 拉取，不入库）
+lib-tts-local/libs/*.aar
+app/src/main/assets/tts/

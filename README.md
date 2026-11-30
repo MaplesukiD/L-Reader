@@ -68,22 +68,49 @@
 ./gradlew :app:assembleAppDebug
 ```
 
-产物：`app/build/outputs/apk/app/debug/L-Reader-v*-*.apk`
+产物：`app/build/outputs/apk/app/debug/L-Reader.apk`
+
+### 本地 TTS 资源（不入库）
+
+离线语音依赖两个二进制资源，默认不提交进 git：
+
+| 资源 | 位置 | 大小 |
+|---|---|---|
+| sherpa-onnx Android AAR | `lib-tts-local/libs/sherpa-onnx.aar` | ~50MB |
+| MeloTTS zh_en int8 模型 | `app/src/main/assets/tts/melo/` | ~71MB |
+
+一键拉取：
+
+```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1
+```
+
+手动下载：
+
+- AAR：`https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar`
+- 模型：`https://huggingface.co/csukuangfj/vits-melo-tts-zh_en` 下的
+  `model.int8.onnx`、`lexicon.txt`、`tokens.txt`、`date.fst`、`number.fst`、
+  `phone.fst`、`new_heteronym.fst`、`dict/`
+  （**不要** `model.onnx`，fp32 版 170MB，手机用不上）
+
+缺这两个资源不影响编译，但听书会提示「本地模型加载失败」。
 
 ---
 
 ## 与上游的差异
 
-本项目只改交互层与听书链路，上游的 TTS 服务器、插件运行时、规则编辑器等能力全部保留。
+本项目已从「TTS 服务器 + 插件运行时」收敛成**纯本地阅读器**：上游的服务器、插件、规则编辑器、
+系统 TTS 引擎、转发器等能力全部删除，语音改成本地模型离线合成。
 
 | 方向 | 改动 |
 |---|---|
 | 应用名 / 图标 | 改为 L-Reader |
 | 主页 | 改为两个 Tab：书架 / 设置，阅读流程收进书架内部 |
 | 阅读 | 新增分页器（覆盖 / 平移 / 无动画）、段距调节、音量键、书内搜索、书签 |
-| 听书 | 新增 Edge TTS 引擎、多角色朗读、按章缓存、MediaSession 后台播放、睡眠定时 |
-| 数据 | 听书数据走文件存储（`filesDir/hearbook/`），不占数据库 |
-| 移除 | 部分与阅读无关的入口（迷你播放条、阅读页齿轮等） |
+| 听书 | 本地 MeloTTS（sherpa-onnx）离线合成、按章缓存、MediaSession 后台播放、睡眠定时 |
+| 数据 | 书籍/章节/进度/划线/统计全部进 Room（8 张表），音频与封面留文件系统 |
+| 移除 | 整个上游 TTS 半边：在线引擎、JS 插件、HTTP 服务、系统 TTS 引擎、转发器、备份页、替换规则 |
+
 
 上游的 `master`（旧 UI）与本项目的 `compose` 分支是两套界面，本项目的代码全部在 `compose` 分支上。
 
