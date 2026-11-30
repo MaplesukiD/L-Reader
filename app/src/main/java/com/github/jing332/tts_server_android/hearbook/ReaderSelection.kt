@@ -69,11 +69,20 @@ internal fun absToTextPos(paragraph: IntRange, sentences: List<String>, abs: Int
 internal fun posDistance(a: TextPos, b: TextPos): Int =
     if (a.sentence == b.sentence) kotlin.math.abs(a.char - b.char) else Int.MAX_VALUE / 2
 
+/** 一段的字符总长 */
+internal fun paragraphLength(paragraph: IntRange, sentences: List<String>): Int =
+    paragraph.sumOf { sentences.getOrNull(it)?.length ?: 0 }
+
 /**
- * 选区覆盖的（段落下标, 段内绝对字符区间）列表。
- * 跨段选中时，中间段整段命中（用 0..MAX_VALUE 表示）。
+ * 起点到终点所覆盖的（段落下标, 段内绝对字符区间）列表。
+ *
+ * **选区高亮和划线渲染都用这一个函数**——成熟阅读器里这两者必须是同一份数据，
+ * 分两条路径算就必然漂移（之前就是这么出的 bug）。
+ *
+ * 注意：区间右端必须是段内真实长度，不能用 Int.MAX_VALUE 占位——
+ * 下游要算 r.last + 1，Int.MAX_VALUE 会溢出成负数，把整段都吞掉。
  */
-internal fun selectionParts(
+internal fun posRangesInParas(
     start: TextPos,
     end: TextPos,
     paras: List<IntRange>,
@@ -89,12 +98,20 @@ internal fun selectionParts(
     if (ps == pe) {
         out.add(ps to (minOf(a, b)..maxOf(a, b)))
     } else {
-        out.add(ps to (a..Int.MAX_VALUE))
-        for (pi in (ps + 1) until pe) out.add(pi to (0..Int.MAX_VALUE))
+        out.add(ps to (a..paragraphLength(paras[ps], sentences)))
+        for (pi in (ps + 1) until pe) {
+            out.add(pi to (0..paragraphLength(paras[pi], sentences)))
+        }
         out.add(pe to (0..b))
     }
     return out
 }
+
+/**
+ * 区间的排他右端。**不要直接写 `r.last + 1`**——右端若是 Int.MAX_VALUE
+ * （历史上用它表示“到段尾”），加 1 会溢出成负数，导致整段被静默跳过。
+ */
+internal fun IntRange.exclusiveEnd(): Int = if (last == Int.MAX_VALUE) last else last + 1
 
 /**
  * 输出一段文本，其中命中 [selection] / [annotations] 绝对区间的部分套上对应样式。
@@ -113,12 +130,12 @@ internal fun androidx.compose.ui.text.AnnotatedString.Builder.appendMarked(
     val hits = mutableListOf<Triple<Int, Int, androidx.compose.ui.text.SpanStyle>>()
     selection.forEach { r ->
         val s = maxOf(r.first, absStart)
-        val e = minOf(r.last + 1, absEnd)
+        val e = minOf(r.exclusiveEnd(), absEnd)
         if (e > s) hits.add(Triple(s, e, selectionStyle))
     }
     annotations.forEach { r ->
         val s = maxOf(r.first, absStart)
-        val e = minOf(r.last + 1, absEnd)
+        val e = minOf(r.exclusiveEnd(), absEnd)
         if (e > s) hits.add(Triple(s, e, annotationStyle))
     }
     if (hits.isEmpty()) {
@@ -202,7 +219,7 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWavyUnderlines
                 val lineStart = layout.getLineStart(line)
                 val lineEnd = layout.getLineEnd(line)
                 val s = maxOf(r.first, lineStart)
-                val e = minOf(r.last + 1, lineEnd)
+                val e = minOf(r.exclusiveEnd(), lineEnd)
                 if (e <= s) continue
                 val x1 = if (s <= lineStart) layout.getLineLeft(line)
                 else layout.getCursorRect(s.coerceIn(0, length)).left
@@ -236,10 +253,10 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWavyUnderlines
 /**
  * 选区浮层：有选区时盖在正文之上，吞掉所有点击/拖动。
  *
- * - 按住手柄拖动 = 连续调整选区两端（字符级）
- * 点正文 = 把较近的一端挪到点中的位置
- * - 点空白 = 取消选区
- *
+ * 交互（对齐 Kindle / iBooks / 微信读书）：
+ *  - 按住手柄拖动 = 连续调整选区两端（字符级）——调整范围只能靠拖手柄
+ *  - 点其他地方（正文或空白）= 取消选区；不做“点哪跳到哪”
+ *  - 调整完松手选区保持，操作栏还在，可以直接点划线
  * 因为它在最上层且消费事件，选中状态下不会误触发翻页/呼出抽屉。
  */
 @Composable
@@ -252,7 +269,6 @@ internal fun SelectionLayer(
     handleColor: Color,
     modifier: Modifier = Modifier,
     onDragHandle: (isStart: Boolean, pos: TextPos) -> Unit,
-    onTapText: (pos: TextPos) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -277,23 +293,18 @@ internal fun SelectionLayer(
                         (down.position - endAnchor).getDistance() < touchRadius
                     ) which = 1
 
-                    var dragged = false
                     while (true) {
                         val ev = awaitPointerEvent()
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                         if (!ch.pressed) break
                         if (which >= 0) {
-                            dragged = true
                             hitTestText(ch.position, layouts, paras, sentences)?.let {
                                 onDragHandle(which == 0, it)
                             }
                         }
                     }
-                    if (which < 0 && !dragged) {
-                        // 纯点击：命中正文 → 移动近的手柄；空白 → 取消
-                        val hit = hitTestText(down.position, layouts, paras, sentences)
-                        if (hit != null) onTapText(hit) else onDismiss()
-                    }
+                    // 没抓手柄 = 取消选区。调整范围只能拖手柄，点击不移动手柄
+                    if (which < 0) onDismiss()
                 }
             }
     ) {

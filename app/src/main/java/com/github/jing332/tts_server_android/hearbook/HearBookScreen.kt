@@ -1084,7 +1084,14 @@ private fun ChapterPane(
                     Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
-                    itemsIndexed(annotations, key = { _, a -> "${a.chapter}_${a.startSentence}_${a.startChar}" }) { _, an ->
+                    // key 必须含止句+止字符+时间：只靠「章+起句+起字符」在
+                    // 一条划线是另一条子集时（起点相同）会重复 → Compose 直接崩
+                    itemsIndexed(
+                        annotations,
+                        key = { _, a ->
+                            "${a.chapter}_${a.startSentence}_${a.startChar}_${a.endSentence}_${a.endChar}_${a.time}"
+                        },
+                    ) { _, an ->
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1283,6 +1290,8 @@ private fun ChapterRow(
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 多选时才显示勾选框；平时不显示序号列——章节名里本来就带「第X章」，
+        // 再补一列数字变成「111 第111章 …」，又丑又冗余
         if (selectMode) {
             Box(
                 Modifier
@@ -1303,13 +1312,6 @@ private fun ChapterRow(
                 }
             }
             Spacer(Modifier.width(12.dp))
-        } else {
-            Text(
-                "$index",
-                Modifier.width(32.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
         Column(Modifier.weight(1f)) {
@@ -1603,6 +1605,17 @@ private fun ReaderPane(
     // 用户一手动翻页/滚动就关掉，避免用户往回翻页查看时被朗读进度拽回去
     var followOk by remember { mutableStateOf(false) }
 
+    // 滚动/翻页后，旧段落的布局注册就是脏数据（root 坐标还是滚走前的位置），
+    // 长按命中会按 y 坐标找到已滚走的段落 → 选区/划线整体偏移。
+    // 这里在滚动/翻页时清掉，可见内容会通过 onGloballyPositioned/onTextLayout 重新注册
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { blockLayouts.clear() }
+    }
+    LaunchedEffect(pagerPage.first) {
+        blockLayouts.clear()
+    }
+
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             if (scrolling && !autoScrolling) {
@@ -1761,39 +1774,31 @@ private fun ReaderPane(
         else emptyList()
     }
 
-    // 本章划线 -> 段落下标 -> 段内绝对字符区间（跨段的划线在中间段整段命中）
+    // 本章划线 -> 段落下标 -> 段内绝对字符区间。
+    // 和选区用同一个 posRangesInParas 计算，保证“选中的”和“划出来的”永远一致
     val annotRangesByPara = remember(annotations, reader.chapter, paras, reader.sentences) {
         val m = HashMap<Int, MutableList<IntRange>>()
         annotations.forEach { a ->
             if (a.chapter != reader.chapter) return@forEach
-            val ps = paragraphOf(paras, a.start)
-            val pe = paragraphOf(paras, a.end)
-            if (ps < 0 || pe < 0) return@forEach
-            val absStart = textPosToAbs(paras[ps], reader.sentences, a.start)
-            val absEnd = textPosToAbs(paras[pe], reader.sentences, a.end)
-            if (ps == pe) {
-                m.getOrPut(ps) { mutableListOf() }
-                    .add(minOf(absStart, absEnd)..maxOf(absStart, absEnd))
-            } else {
-                m.getOrPut(ps) { mutableListOf() }.add(absStart..Int.MAX_VALUE)
-                for (pi in (ps + 1) until pe) m.getOrPut(pi) { mutableListOf() }
-                    .add(0..Int.MAX_VALUE)
-                m.getOrPut(pe) { mutableListOf() }.add(0..absEnd)
+            posRangesInParas(a.start, a.end, paras, reader.sentences).forEach { (pi, r) ->
+                m.getOrPut(pi) { mutableListOf() }.add(r)
             }
         }
         m
     }
-    // 选区 -> 段落下标 -> 段内绝对字符区间
+    // 选区 -> 段落下标 -> 段内绝对字符区间（同一函数，同一条路径）
     val selPartsByPara = remember(selStart, selEnd, paras, reader.sentences) {
         val s = selStart
         val e = selEnd
         if (s == null || e == null) emptyMap()
-        else selectionParts(s, e, paras, reader.sentences).groupBy({ it.first }, { it.second })
+        else posRangesInParas(s, e, paras, reader.sentences)
+            .groupBy({ it.first }, { it.second })
     }
     // 划线：红色波浪下划线（固定红，日夜都清楚）
     val annotLineColor = androidx.compose.ui.graphics.Color(0xFFE53935)
+    // 选区底色：固定肉色（主题色 16% 透明度在纸白背景上淡到看不见）
     val selSpanStyle = androidx.compose.ui.text.SpanStyle(
-        background = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        background = androidx.compose.ui.graphics.Color(0x66FFAB91)
     )
 
     fun paraOfSentence(s: Int): Int =
@@ -2000,7 +2005,10 @@ private fun ReaderPane(
                                 if (active || si == selectedSentence) {
                                     withStyle(
                                         SpanStyle(
-                                            background = if (active) hlActive else hlChosen
+                                            // 长按选中句也用选区同一个肉色，
+                                            // 不然长按瞬间和拖上手柄后是两个颜色
+                                            background = if (active) hlActive else selSpanStyle.background
+                                                ?: hlActive
                                         )
                                     ) { append(s) }
                                 } else {
@@ -2145,15 +2153,7 @@ private fun ReaderPane(
                         }
                     }
                 },
-                onTapText = { pos ->
-                    val curS = selStart
-                    val curE = selEnd
-                    if (curS != null && curE != null) {
-                        // 点哪边近就把哪端挪过去
-                        if (posDistance(pos, curS) <= posDistance(pos, curE)) selStart = pos
-                        else selEnd = pos
-                    }
-                },
+                // 点正文/空白 = 取消选区（调整范围只能靠拖手柄）
                 onDismiss = { clearSelection() },
             )
             SelectionActionBar(
@@ -2171,6 +2171,13 @@ private fun ReaderPane(
                             text = reader.sentences.getOrNull(lo.sentence) ?: "",
                             time = System.currentTimeMillis(),
                         )
+                    )
+                    // 划了多少、存在哪：反馈划线位置不对时，直接对照这条日志
+                    HearBookLog.info(
+                        "标注",
+                        "划线 第${reader.chapter + 1}章 " +
+                                "句${lo.sentence}+${lo.char} → 句${hi.sentence}+${hi.char}" +
+                                "（共${selText.length}字）"
                     )
                     annotations = progress.annotationsOf(bookId)
                     clearSelection()
