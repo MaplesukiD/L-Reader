@@ -292,27 +292,24 @@ class HearBookProgress(context: Context) {
 
     /** 某本书的所有划线（按章节+位置排序，目录页列表用） */
     fun annotationsOf(bookId: String): List<HearAnnotation> =
-        annotations(bookId).sortedWith(compareBy({ it.chapter }, { it.startSentence }))
+        annotations(bookId).sortedWith(compareBy({ it.chapter }, { it.startParagraph }))
 
     /**
-     * 新增或更新一条划线。key = 章节 + 起止位置：
-     * 同 key 直接覆盖，不会产生重复条目。
+     * 新增一条划线。重叠规则：
+     *  - 新划线**完全包含**旧划线 → 旧的删掉（只保留新的）
+     *  - 只是交叉 → 两条都留（渲染时交叉处按层数换色）
      */
     fun addAnnotation(bookId: String, an: HearAnnotation) {
         val list = annotations(bookId).toMutableList()
-        val idx = list.indexOfFirst {
-            it.chapter == an.chapter && it.startSentence == an.startSentence &&
-                    it.startChar == an.startChar && it.endSentence == an.endSentence &&
-                    it.endChar == an.endChar
-        }
-        if (idx >= 0) list[idx] = an else list.add(0, an)
+        list.removeAll { an.contains(it) }
+        list.add(0, an)
         saveAnnotations(bookId, list)
     }
 
     fun removeAnnotation(bookId: String, an: HearAnnotation) {
         val list = annotations(bookId).filterNot {
-            it.chapter == an.chapter && it.startSentence == an.startSentence &&
-                    it.startChar == an.startChar && it.endSentence == an.endSentence &&
+            it.chapter == an.chapter && it.startParagraph == an.startParagraph &&
+                    it.startChar == an.startChar && it.endParagraph == an.endParagraph &&
                     it.endChar == an.endChar
         }
         saveAnnotations(bookId, list)

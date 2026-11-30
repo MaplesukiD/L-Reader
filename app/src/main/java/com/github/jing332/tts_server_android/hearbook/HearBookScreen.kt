@@ -1007,6 +1007,7 @@ private fun ChapterPane(
     var annotations by remember(book.id) { mutableStateOf(progress.annotationsOf(book.id)) }
     // false = 目录，true = 划线
     var showAnnotations by remember { mutableStateOf(false) }
+    val paneScope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize()) {
         HearTopBar(
@@ -1084,12 +1085,12 @@ private fun ChapterPane(
                     Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
-                    // key 必须含止句+止字符+时间：只靠「章+起句+起字符」在
+                    // key 含起止段+起止字符+时间：只靠「章+起点」在
                     // 一条划线是另一条子集时（起点相同）会重复 → Compose 直接崩
                     itemsIndexed(
                         annotations,
                         key = { _, a ->
-                            "${a.chapter}_${a.startSentence}_${a.startChar}_${a.endSentence}_${a.endChar}_${a.time}"
+                            "${a.chapter}_${a.startParagraph}_${a.startChar}_${a.endParagraph}_${a.endChar}_${a.time}"
                         },
                     ) { _, an ->
                         Row(
@@ -1100,13 +1101,22 @@ private fun ChapterPane(
                                 Modifier
                                     .weight(1f)
                                     .clickable {
-                                        // 先把阅读位置落到划线起点，再开章，进章后会定位到它
-                                        HearBookSession.saveReadingPosition(an.chapter, an.startSentence)
-                                        HearBookSession.openChapter(an.chapter)
+                                        // 跳转到划线所在位置：读一章拿到段落结构，
+                                        // 把阅读位置落到起点段的首句，再开章
+                                        paneScope.launch {
+                                            val ch = HearBookSession
+                                                .readChapterForPrefetch(book.id, an.chapter)
+                                            val firstSentence = if (ch != null) {
+                                                val (_, paras) = TxtParser.splitByParagraph(ch.content)
+                                                paras.getOrNull(an.startParagraph)?.first ?: 0
+                                            } else 0
+                                            HearBookSession.saveReadingPosition(an.chapter, firstSentence)
+                                            HearBookSession.openChapter(an.chapter)
+                                        }
                                     }
                             ) {
                                 Text(
-                                    "第 ${an.chapter + 1} 章 · 第${an.startSentence + 1}句",
+                                    "第 ${an.chapter + 1} 章 · 第${an.startParagraph + 1}段",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -1514,8 +1524,6 @@ private fun ReaderPane(
 
     // 上拉抽屉
     var sheetOpen by remember { mutableStateOf(false) }
-    // 长按选中的那一句（浅色底）
-    var selectedSentence by remember { mutableStateOf(-1) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val chapterTitles = remember(bookMeta) {
         bookMeta?.chapters?.map { it.title } ?: emptyList()
@@ -1774,14 +1782,16 @@ private fun ReaderPane(
         else emptyList()
     }
 
-    // 本章划线 -> 段落下标 -> 段内绝对字符区间。
-    // 和选区用同一个 posRangesInParas 计算，保证“选中的”和“划出来的”永远一致
-    val annotRangesByPara = remember(annotations, reader.chapter, paras, reader.sentences) {
-        val m = HashMap<Int, MutableList<IntRange>>()
+    // 本章划线 → 段落下标 → 段内字符区间。
+    // 和选区用同一个 posRangesInParas 计算，保证“选中的”和“划出来的”永远一致。
+    // 每条线带一个「重叠层数」：与几条别的线重叠，就整条换色 + 下移几像素
+    val annotSegmentsByPara = remember(annotations, reader.chapter, paras, reader.sentences) {
+        val m = HashMap<Int, MutableList<Triple<Int, Int, Int>>>()
         annotations.forEach { a ->
             if (a.chapter != reader.chapter) return@forEach
+            val depth = overlapDepth(a, annotations)
             posRangesInParas(a.start, a.end, paras, reader.sentences).forEach { (pi, r) ->
-                m.getOrPut(pi) { mutableListOf() }.add(r)
+                m.getOrPut(pi) { mutableListOf() }.add(Triple(r.first, r.last, depth))
             }
         }
         m
@@ -1794,8 +1804,6 @@ private fun ReaderPane(
         else posRangesInParas(s, e, paras, reader.sentences)
             .groupBy({ it.first }, { it.second })
     }
-    // 划线：红色波浪下划线（固定红，日夜都清楚）
-    val annotLineColor = androidx.compose.ui.graphics.Color(0xFFE53935)
     // 选区底色：固定肉色（主题色 16% 透明度在纸白背景上淡到看不见）
     val selSpanStyle = androidx.compose.ui.text.SpanStyle(
         background = androidx.compose.ui.graphics.Color(0x66FFAB91)
@@ -1855,7 +1863,6 @@ private fun ReaderPane(
                         highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                         playingHere = playingHere,
                         curSentence = curSentence,
-                        selectedSentence = selectedSentence,
                         initialSentence = progress.textProgress(bookId)
                             ?.takeIf { it.first == reader.chapter }?.second ?: 0,
                         autoPageSec = if (autoPage) autoPageSec else 0,
@@ -1864,11 +1871,10 @@ private fun ReaderPane(
                         // 是否停在章尾随 ReaderState 传来，不再读可写全局变量
                         startAtEnd = reader.atEnd,
                         onCenterTap = { sheetOpen = true },
-                        onLongPress = { s, _, _ ->
-                            // 长按 = 选中整句，两端手柄出现（和滚动模式一致）
-                            selectedSentence = s
-                            selStart = TextPos(s, 0)
-                            selEnd = TextPos(s, reader.sentences.getOrNull(s)?.length ?: 0)
+                        onLongPress = { paraIdx, absChar ->
+                            // 长按 = 从按下那个字开始选（两端手柄出现，可拖）
+                            selStart = TextPos(paraIdx, absChar)
+                            selEnd = TextPos(paraIdx, absChar)
                         },
                         // 听书跟读：朗读翻出当前页时自动翻页；用户手动翻页后暂停跟读
                         followPlaying = playingHere && followOk,
@@ -1912,10 +1918,9 @@ private fun ReaderPane(
                         // 章首页顶部显示章节标题
                         chapterTitle = headerTitle,
                         // 划线/选区：字符级区间 + 布局注册（手柄定位用）
-                        annotRangesByPara = annotRangesByPara,
+                        annotSegmentsByPara = annotSegmentsByPara,
                         selPartsByPara = selPartsByPara,
                         selStyle = selSpanStyle,
-                        annotLineColor = annotLineColor,
                         onBlockLayout = { pi, block ->
                             blockLayouts[pi] = block
                         },
@@ -1971,11 +1976,10 @@ private fun ReaderPane(
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 itemsIndexed(paras) { pi, range ->
-                    // 把整段拼成一条富文本，当前朗读句/选中句在段内高亮
+                    // 把整段拼成一条富文本，当前朗读句在段内高亮
                     // 颜色先在组合期读出来：buildAnnotatedString 的 lambda 不是 @Composable，
                     // 在里面读 MaterialTheme 会报 "Composable invocations can only happen..."
                     val hlActive = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                    val hlChosen = MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
                     // 高亮 key 只跟"本段内的当前句"走：
                     // 原来 key 用全局 curSentence，每换一句所有可见段落都重建富文本
                     val hlInPara = when {
@@ -1987,13 +1991,13 @@ private fun ReaderPane(
                             Int.MIN_VALUE
                         else -> -1
                     }
-                    // 本段的选区/划线绝对区间（用于 remember key）
+                    // 本段的选区区间（用于 remember key）。划线不走底色，只画波浪线
                     val selRanges = selPartsByPara[pi] ?: emptyList()
-                    val annotRanges = annotRangesByPara[pi] ?: emptyList()
+                    val annotSegments = annotSegmentsByPara[pi] ?: emptyList()
                     // 滚动模式一个 item 就是整段，段内绝对偏移从 0 起
                     val paraAbsBase = 0
                     val paraText = remember(
-                        pi, hlInPara, selectedSentence, hlActive, hlChosen,
+                        pi, hlInPara, hlActive,
                         selRanges
                     ) {
                         buildAnnotatedString {
@@ -2002,15 +2006,8 @@ private fun ReaderPane(
                                 val s = reader.sentences.getOrNull(si) ?: continue
                                 val active = playingHere && (si == curSentence ||
                                         (curSentence < 0 && curGroupRange != null && si in curGroupRange))
-                                if (active || si == selectedSentence) {
-                                    withStyle(
-                                        SpanStyle(
-                                            // 长按选中句也用选区同一个肉色，
-                                            // 不然长按瞬间和拖上手柄后是两个颜色
-                                            background = if (active) hlActive else selSpanStyle.background
-                                                ?: hlActive
-                                        )
-                                    ) { append(s) }
+                                if (active) {
+                                    withStyle(SpanStyle(background = hlActive)) { append(s) }
                                 } else {
                                     // 选区高亮按绝对字符区间精确到字；划线走波浪线，不着色
                                     appendMarked(
@@ -2039,15 +2036,11 @@ private fun ReaderPane(
                                 // 注册进布局表：手柄定位/拖动命中要用
                                 layout?.let { blockLayouts[pi] = BlockLayout(rootPos, it, paraAbsBase) }
                             }
-                            // 划线：红色波浪下划线（按绝对字符区间，逐行求交）
+                            // 划线：波浪下划线（按覆盖层数换色，重叠处自动变色）
                             .drawBehind {
                                 val lr = layout
-                                if (lr != null && annotRanges.isNotEmpty()) {
-                                    drawWavyUnderlines(
-                                        layout = lr,
-                                        ranges = annotRanges,
-                                        color = annotLineColor,
-                                    )
+                                if (lr != null && annotSegments.isNotEmpty()) {
+                                    drawWavyUnderlines(lr, annotSegments)
                                 }
                             }
                             .pointerInput(range.first, range.last, hearMode, readMode) {
@@ -2061,27 +2054,16 @@ private fun ReaderPane(
                                         if (frac > 0.30f && frac < 0.70f) {
                                             sheetOpen = true
                                         }
-                                        selectedSentence = -1
                                     },
                                     onLongPress = { pos ->
                                         // 几何计算全部防御：拿不到位置就算了，绝不能崩
                                         runCatching {
                                             val lr = layout ?: return@runCatching
-                                            val off = lr.getOffsetForPosition(pos)
-                                            var acc = 0
-                                            var found = range.first
-                                            for (si in range) {
-                                                val len = reader.sentences.getOrNull(si)?.length ?: 0
-                                                if (off <= acc + len) {
-                                                    found = si
-                                                    break
-                                                }
-                                                acc += len
-                                            }
-                                            // 长按 = 选中整句，两端手柄出现，可拖动手柄精确到字
-                                            selectedSentence = found
-                                            selStart = TextPos(found, 0)
-                                            selEnd = TextPos(found, reader.sentences.getOrNull(found)?.length ?: 0)
+                                            // 段内字符偏移即选区位置（滚动模式一块就是整段）
+                                            val abs = lr.getOffsetForPosition(pos)
+                                                .coerceIn(0, lr.getLineEnd(lr.lineCount - 1))
+                                            selStart = TextPos(pi, abs)
+                                            selEnd = TextPos(pi, abs)
                                         }
                                     }
                                 )
@@ -2122,13 +2104,15 @@ private fun ReaderPane(
         val s0 = selStart
         val e0 = selEnd
         if (s0 != null && e0 != null) {
-            val selText = remember(s0, e0, reader.sentences) {
+            val selText = remember(s0, e0, paras, reader.sentences) {
                 val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
                 val sb = StringBuilder()
-                for (si in lo.sentence..hi.sentence) {
-                    val text = reader.sentences.getOrNull(si) ?: continue
-                    val from = if (si == lo.sentence) lo.char.coerceIn(0, text.length) else 0
-                    val to = if (si == hi.sentence) hi.char.coerceIn(0, text.length) else text.length
+                for (pi in lo.paragraph..hi.paragraph) {
+                    val text = paras.getOrNull(pi)
+                        ?.joinToString("") { reader.sentences.getOrNull(it) ?: "" }
+                        ?: continue
+                    val from = if (pi == lo.paragraph) lo.char.coerceIn(0, text.length) else 0
+                    val to = if (pi == hi.paragraph) hi.char.coerceIn(0, text.length) else text.length
                     if (to > from) sb.append(text, from, to)
                 }
                 sb.toString()
@@ -2162,21 +2146,21 @@ private fun ReaderPane(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 onUnderline = {
                     val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
-                    progress.addAnnotation(
-                        bookId,
-                        HearAnnotation(
-                            chapter = reader.chapter,
-                            startSentence = lo.sentence, startChar = lo.char,
-                            endSentence = hi.sentence, endChar = hi.char,
-                            text = reader.sentences.getOrNull(lo.sentence) ?: "",
-                            time = System.currentTimeMillis(),
-                        )
+                    val an = HearAnnotation(
+                        chapter = reader.chapter,
+                        startParagraph = lo.paragraph, startChar = lo.char,
+                        endParagraph = hi.paragraph, endChar = hi.char,
+                        text = reader.sentences.getOrNull(
+                            paras.getOrNull(lo.paragraph)?.first ?: 0
+                        ) ?: "",
+                        time = System.currentTimeMillis(),
                     )
+                    progress.addAnnotation(bookId, an)
                     // 划了多少、存在哪：反馈划线位置不对时，直接对照这条日志
                     HearBookLog.info(
                         "标注",
                         "划线 第${reader.chapter + 1}章 " +
-                                "句${lo.sentence}+${lo.char} → 句${hi.sentence}+${hi.char}" +
+                                "段${lo.paragraph} 字${lo.char} → 段${hi.paragraph} 字${hi.char}" +
                                 "（共${selText.length}字）"
                     )
                     annotations = progress.annotationsOf(bookId)
@@ -2186,7 +2170,12 @@ private fun ReaderPane(
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(selText))
                     clearSelection()
                 },
-                onPlayFrom = { HearBookSession.playFromSentence(s0.sentence); clearSelection() },
+                onPlayFrom = {
+                    // 从选区起点所在的第一句开始播
+                    val si = paras.getOrNull(s0.paragraph)?.first ?: 0
+                    HearBookSession.playFromSentence(si)
+                    clearSelection()
+                },
                 onCancel = { clearSelection() },
             )
         }

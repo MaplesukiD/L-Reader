@@ -86,7 +86,6 @@ fun PagedReader(
     highlightColor: Color,
     playingHere: Boolean,
     curSentence: Int,
-    selectedSentence: Int,
     initialSentence: Int,
     autoPageSec: Int,
     /** 翻页方式：1 覆盖 2 平移 3 无动画 */
@@ -96,7 +95,8 @@ fun PagedReader(
     startAtEnd: Boolean = false,
     paraGap: Int = 18,
     onCenterTap: () -> Unit,
-    onLongPress: (sentence: Int, x: Float, y: Float) -> Unit,
+    /** 长按：命中（段落下标, 段内字符偏移） */
+    onLongPress: (paraIdx: Int, absChar: Int) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onPageInfo: (page: Int, total: Int, firstSentence: Int) -> Unit = { _, _, _ -> },
@@ -109,13 +109,13 @@ fun PagedReader(
     /** 章节标题：显示在章首页顶部（空 = 不显示） */
     chapterTitle: String = "",
     /** 本章划线：段落下标 -> 段内绝对字符区间 */
-    annotRangesByPara: Map<Int, List<IntRange>> = emptyMap(),
+    /** 本章划线：段落下标 -> (起, 止, 重叠层数) */
+    annotSegmentsByPara: Map<Int, List<Triple<Int, Int, Int>>> = emptyMap(),
     /** 当前选区：段落下标 -> 段内绝对字符区间 */
     selPartsByPara: Map<Int, List<IntRange>> = emptyMap(),
     /** 选区着色样式 */
     selStyle: androidx.compose.ui.text.SpanStyle = androidx.compose.ui.text.SpanStyle(),
-    /** 划线波浪线颜色 */
-    annotLineColor: Color = Color(0xFFE53935),
+    /** 划线波浪线色环索引由覆盖层数决定，无需传颜色 */
     /** 文本块布局注册：手柄定位/拖动命中用 */
     onBlockLayout: (paraIdx: Int, block: BlockLayout) -> Unit = { _, _ -> },
     /** 本章总页数（分页完成后回调一次，流式页数统计用） */
@@ -515,17 +515,15 @@ fun PagedReader(
                     highlightColor = highlightColor,
                     playingHere = playingHere,
                     curSentence = curSentence,
-                    selectedSentence = selectedSentence,
                     screenPx = screenPx,
                     paraGap = paraGap,
                     onCenterTap = onCenterTap,
                     onPrevPage = { goPage.value(-1) },
                     onNextPage = { goPage.value(1) },
                     onLongPress = onLongPress,
-                    annotRangesByPara = annotRangesByPara,
+                    annotSegmentsByPara = annotSegmentsByPara,
                     selPartsByPara = selPartsByPara,
                     selStyle = selStyle,
-                    annotLineColor = annotLineColor,
                     onBlockLayout = onBlockLayout,
                 )
                 }
@@ -769,17 +767,16 @@ private fun renderPageParagraphs(
     highlightColor: Color,
     playingHere: Boolean,
     curSentence: Int,
-    selectedSentence: Int,
     screenPx: Float,
     paraGap: Int,
     onCenterTap: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
-    onLongPress: (Int, Float, Float) -> Unit,
-    annotRangesByPara: Map<Int, List<IntRange>> = emptyMap(),
+    onLongPress: (paraIdx: Int, absChar: Int) -> Unit,
+    /** 本章划线：段落下标 -> (起, 止, 重叠层数) */
+    annotSegmentsByPara: Map<Int, List<Triple<Int, Int, Int>>> = emptyMap(),
     selPartsByPara: Map<Int, List<IntRange>> = emptyMap(),
     selStyle: androidx.compose.ui.text.SpanStyle = androidx.compose.ui.text.SpanStyle(),
-    annotLineColor: Color = Color(0xFFE53935),
     onBlockLayout: (paraIdx: Int, block: BlockLayout) -> Unit = { _, _ -> },
 ) {
     // 每句在所属段落内的起始绝对字符偏移（划线/选区按绝对区间定位用）
@@ -830,9 +827,9 @@ private fun renderPageParagraphs(
             // 块内第一个字符在所属段落内的绝对偏移
             val blockAbs = (absBase[first.startSentence] ?: 0) + first.startChar
             val selRanges = selPartsByPara[paraIdx] ?: emptyList()
-            val annotRanges = annotRangesByPara[paraIdx] ?: emptyList()
+            val annotSegments = annotSegmentsByPara[paraIdx] ?: emptyList()
             val annotated: AnnotatedString = androidx.compose.runtime.remember(
-                block, playingHere, curSentence, selectedSentence, highlightColor,
+                block, playingHere, curSentence, highlightColor,
                 selRanges, selStyle
             ) {
                 var abs = blockAbs
@@ -841,14 +838,8 @@ private fun renderPageParagraphs(
                         val piece = spanText(sp, allSentences)
                         // 片段可能跨句：句内任一部分命中高亮就算命中
                         val active = playingHere && curSentence in sp.sentenceRange
-                        val chosen = selectedSentence in sp.sentenceRange
-                        if (active || chosen) {
-                            withStyle(
-                                SpanStyle(
-                                    background = if (active) highlightColor
-                                    else selStyle.background ?: highlightColor
-                                )
-                            ) { append(piece) }
+                        if (active) {
+                            withStyle(SpanStyle(background = highlightColor)) { append(piece) }
                         } else {
                             // 选区高亮按绝对字符区间精确到字；划线走波浪线，不着色
                             appendMarked(
@@ -887,23 +878,25 @@ private fun renderPageParagraphs(
                             onBlockLayout(paraIdx, BlockLayout(p, it, blockAbs))
                         }
                     }
-                    // 划线：红色波浪下划线（按绝对字符区间，逐行求交）
+                    // 划线：波浪下划线（按覆盖层数换色，重叠处自动变色）
                     .drawBehind {
                         val lr = layoutResult
-                        if (lr != null && annotRanges.isNotEmpty()) {
-                            drawWavyUnderlines(lr, annotRanges, annotLineColor)
+                        if (lr != null && annotSegments.isNotEmpty()) {
+                            drawWavyUnderlines(lr, annotSegments)
                         }
                     }
-                    // 长按取句：只处理长按。
+                    // 长按选字：只处理长按。
                     // 有选区时最上层的选区浮层会吞掉点击，翻页/抽屉都不受影响
                     .pointerInput(head, block.last()) {
                         detectTapGestures(
                             onLongPress = { pos ->
-                                onLongPress(
-                                    sentenceAt(block, layoutResult, pos, allSentences),
-                                    offsetX + pos.x,
-                                    offsetY + pos.y,
-                                )
+                                runCatching {
+                                    val lr = layoutResult ?: return@runCatching
+                                    val absInBlock = lr.getOffsetForPosition(pos)
+                                        .coerceIn(0, lr.getLineEnd(lr.lineCount - 1))
+                                    // 块内偏移 + 块在段内的起始 = 段内字符偏移
+                                    onLongPress(paraIdx, blockAbs + absInBlock)
+                                }
                             }
                         )
                     },
@@ -920,22 +913,3 @@ private fun renderPageParagraphs(
         }
     }
 }
-
-/** 块内坐标 → 句子下标：命中失败时退回调首句（全程防御，绝不让长按崩掉） */
-private fun sentenceAt(
-    block: List<PageSpan>,
-    layout: androidx.compose.ui.text.TextLayoutResult?,
-    pos: androidx.compose.ui.geometry.Offset,
-    allSentences: List<String>,
-): Int = runCatching {
-    val head = block.first().startSentence
-    val lr = layout ?: return head
-    val off = lr.getOffsetForPosition(pos)
-    var acc = 0
-    for (sp in block) {
-        val len = spanText(sp, allSentences).length
-        if (off <= acc + len) return sp.startSentence
-        acc += len
-    }
-    block.last().endSentence
-}.getOrElse { block.first().startSentence }
