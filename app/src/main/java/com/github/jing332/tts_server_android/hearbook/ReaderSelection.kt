@@ -20,12 +20,15 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 
 /**
- * 正文中的一个位置：第几句 + 句内第几个字。
- * 选区（划线）用字符级精度，和主流阅读器一致：手柄能停在句子中间。
+ * 正文中的一个位置：**第几段 + 段内第几个字**。
+ *
+ * 为什么不存「第几句」：句子是分句解析器的产物，规则一改索引全部失效；
+ * 而段是排版单位、字符偏移是本质位置，两者都稳定。
+ * 选区（划线）用这一对定位，持久化也存它。
  */
-data class TextPos(val sentence: Int, val char: Int) : Comparable<TextPos> {
+data class TextPos(val paragraph: Int, val char: Int) : Comparable<TextPos> {
     override fun compareTo(other: TextPos): Int =
-        if (sentence != other.sentence) sentence - other.sentence else char - other.char
+        if (paragraph != other.paragraph) paragraph - other.paragraph else char - other.char
 }
 
 /** 一个已注册的文本块：root 坐标 + 布局 + 块首在所属段落内的绝对字符偏移 */
@@ -38,49 +41,26 @@ data class BlockLayout(
     val length: Int get() = layout.getLineEnd(layout.lineCount - 1)
 }
 
-/** 位置 → 段落下标；不在任何段里返回 -1 */
-internal fun paragraphOf(paras: List<IntRange>, pos: TextPos): Int =
-    paras.indexOfFirst { pos.sentence in it }
+/** 位置 → 段落下标；越界返回 -1 */
+internal fun paragraphIndexOf(paras: List<IntRange>, pos: TextPos): Int =
+    if (pos.paragraph in paras.indices) pos.paragraph else -1
 
-/** (句, 句内字符) → 段内绝对字符偏移 */
-internal fun textPosToAbs(paragraph: IntRange, sentences: List<String>, pos: TextPos): Int {
-    var acc = 0
-    for (si in paragraph) {
-        val len = sentences.getOrNull(si)?.length ?: 0
-        if (si == pos.sentence) return acc + pos.char.coerceIn(0, len)
-        acc += len
-    }
-    return acc
-}
-
-/** 段内绝对字符偏移 → (句, 句内字符) */
-internal fun absToTextPos(paragraph: IntRange, sentences: List<String>, abs: Int): TextPos {
-    var acc = 0
-    for (si in paragraph) {
-        val len = sentences.getOrNull(si)?.length ?: 0
-        if (abs <= acc + len) return TextPos(si, (abs - acc).coerceIn(0, len))
-        acc += len
-    }
-    val last = paragraph.last
-    return TextPos(last, sentences.getOrNull(last)?.length ?: 0)
-}
-
-/** 两个位置的近似距离：同句比字符，跨句视为很远（用于判断点谁近） */
+/** 两个位置的近似距离：同段比字符，跨段视为很远（用于判断点谁近） */
 internal fun posDistance(a: TextPos, b: TextPos): Int =
-    if (a.sentence == b.sentence) kotlin.math.abs(a.char - b.char) else Int.MAX_VALUE / 2
+    if (a.paragraph == b.paragraph) kotlin.math.abs(a.char - b.char) else Int.MAX_VALUE / 2
 
 /** 一段的字符总长 */
 internal fun paragraphLength(paragraph: IntRange, sentences: List<String>): Int =
     paragraph.sumOf { sentences.getOrNull(it)?.length ?: 0 }
 
 /**
- * 起点到终点所覆盖的（段落下标, 段内绝对字符区间）列表。
+ * 起点到终点所覆盖的（段落下标, 段内字符区间）列表。
  *
  * **选区高亮和划线渲染都用这一个函数**——成熟阅读器里这两者必须是同一份数据，
  * 分两条路径算就必然漂移（之前就是这么出的 bug）。
  *
  * 注意：区间右端必须是段内真实长度，不能用 Int.MAX_VALUE 占位——
- * 下游要算 r.last + 1，Int.MAX_VALUE 会溢出成负数，把整段都吞掉。
+ * 下游要算排他右端，Int.MAX_VALUE 会溢出成负数，把整段都吞掉。
  */
 internal fun posRangesInParas(
     start: TextPos,
@@ -89,22 +69,44 @@ internal fun posRangesInParas(
     sentences: List<String>,
 ): List<Pair<Int, IntRange>> {
     val (lo, hi) = if (start <= end) start to end else end to start
-    val ps = paragraphOf(paras, lo)
-    val pe = paragraphOf(paras, hi)
-    if (ps < 0 || pe < 0) return emptyList()
-    val a = textPosToAbs(paras[ps], sentences, lo)
-    val b = textPosToAbs(paras[pe], sentences, hi)
+    val ps = lo.paragraph
+    val pe = hi.paragraph
+    if (ps !in paras.indices || pe !in paras.indices) return emptyList()
     val out = mutableListOf<Pair<Int, IntRange>>()
     if (ps == pe) {
-        out.add(ps to (minOf(a, b)..maxOf(a, b)))
+        out.add(ps to (minOf(lo.char, hi.char)..maxOf(lo.char, hi.char)))
     } else {
-        out.add(ps to (a..paragraphLength(paras[ps], sentences)))
+        out.add(ps to (lo.char..paragraphLength(paras[ps], sentences)))
         for (pi in (ps + 1) until pe) {
             out.add(pi to (0..paragraphLength(paras[pi], sentences)))
         }
-        out.add(pe to (0..b))
+        out.add(pe to (0..hi.char))
     }
     return out
+}
+
+/**
+ * 划线的色环：第一条橙色；与已有划线有重叠的第二条整条换下一个色，第三条再换……
+ * 同时垂直位置逐条下移，重叠的几条线错开可见（用户要的效果）。
+ */
+internal val ANNOT_PALETTE = listOf(0xFFFF8A3D, 0xFF3D8BFF, 0xFF34B368, 0xFF9B59D0, 0xFFE5534B)
+
+/** 两条划线是否有重叠（同章且区间相交） */
+internal fun intersects(a: HearAnnotation, b: HearAnnotation): Boolean =
+    a.chapter == b.chapter && a.start <= b.end && b.start <= a.end
+
+/**
+ * 这条划线与多少条**其他**划线重叠——决定它的颜色和垂直偏移。
+ * 整条线一个值（不是按段），所以“后来那条整条都变色”。
+ */
+internal fun overlapDepth(an: HearAnnotation, all: List<HearAnnotation>): Int {
+    if (all.size <= 1) return 0
+    var n = 0
+    for (other in all) {
+        if (other === an) continue
+        if (intersects(an, other)) n++
+    }
+    return n
 }
 
 /**
@@ -168,7 +170,7 @@ internal fun hitTestText(
     val (pi, v) = entry
     val local = Offset(point.x - v.root.x, point.y - v.root.y)
     val absInBlock = v.layout.getOffsetForPosition(local).coerceIn(0, v.length)
-    absToTextPos(paras[pi], sentences, v.startAbs + absInBlock)
+    TextPos(pi, v.startAbs + absInBlock)
 }.getOrNull()
 
 /**
@@ -183,9 +185,9 @@ internal fun anchorOf(
     paras: List<IntRange>,
     sentences: List<String>,
 ): Offset? {
-    val pi = paragraphOf(paras, pos)
-    if (pi < 0) return null
-    val abs = textPosToAbs(paras[pi], sentences, pos)
+    val pi = pos.paragraph
+    if (pi !in paras.indices) return null
+    val abs = pos.char
     // 同段可能被切到两页（两个块），取真正包含这个偏移的那个
     val v = runCatching {
         layouts.entries.firstOrNull { (p, b) ->
@@ -199,33 +201,38 @@ internal fun anchorOf(
 }
 
 /**
- * 在 [layout] 的指定绝对字符区间下画红色波浪线（划线）。
- * 逐行求交，行内用二次贝塞尔拼出连续波浪。
+ * 画波浪线（划线）。[segments] 每项是（起, 止, 重叠层数）：
+ * 层数决定颜色（色环）和垂直位置——与别的线重叠的那条**整条换色、整条下移**几像素，
+ * 几条线叠在一起也看得清。逐行求交，行内用二次贝塞尔拼出连续波浪。
  * 几何计算全部 runCatching 包裹：画不到顶多少一笔线，不能让阅读页崩。
  */
 internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWavyUnderlines(
     layout: TextLayoutResult,
-    ranges: List<IntRange>,
-    color: androidx.compose.ui.graphics.Color,
+    segments: List<Triple<Int, Int, Int>>,
 ) {
-    if (ranges.isEmpty()) return
+    if (segments.isEmpty()) return
     runCatching {
         val amp = 1.6.dp.toPx()
         val wave = 5.dp.toPx()
         val stroke = 1.dp.toPx()
+        val stepY = 2.2.dp.toPx()
         val length = layout.getLineEnd(layout.lineCount - 1)
-        for (r in ranges) {
+        for ((from, to, depth) in segments) {
+            val color = androidx.compose.ui.graphics.Color(
+                ANNOT_PALETTE[depth.coerceIn(0, ANNOT_PALETTE.size - 1)]
+            )
+            val dy = amp + depth * stepY
             for (line in 0 until layout.lineCount) {
                 val lineStart = layout.getLineStart(line)
                 val lineEnd = layout.getLineEnd(line)
-                val s = maxOf(r.first, lineStart)
-                val e = minOf(r.exclusiveEnd(), lineEnd)
+                val s = maxOf(from, lineStart)
+                val e = minOf(to, lineEnd)
                 if (e <= s) continue
                 val x1 = if (s <= lineStart) layout.getLineLeft(line)
                 else layout.getCursorRect(s.coerceIn(0, length)).left
                 val x2 = if (e >= lineEnd) layout.getLineRight(line)
                 else layout.getCursorRect(e.coerceIn(0, length)).left
-                val y = layout.getLineBottom(line) + amp
+                val y = layout.getLineBottom(line) + dy
                 val path = Path().apply {
                     moveTo(x1, y)
                     var x = x1
