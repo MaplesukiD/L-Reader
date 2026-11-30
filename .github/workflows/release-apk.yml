@@ -1,10 +1,11 @@
 name: 发布 APK 到 Release
 
 # 用法：
-#   1. 改 app/build.gradle 里的 version（1.1.1 → 1.1.2 …）
-#   2. git commit & push
-#   3. git tag v1.1.2 && git push origin v1.1.2
-#   → 自动打出签名 Release 包并创建 GitHub Release，APK 名 L-Reader-v1.1.2.apk
+#   1. git tag v1.1.2 && git push origin v1.1.2
+#   → 自动打出签名 Release 包并创建 GitHub Release，APK 名 L-Reader.apk（版本号 1.1.2）
+#
+# 版本号自动取自 tag（app/build.gradle 里读 GITHUB_REF_NAME 解析），
+# 不用手动改 build.gradle，tag 与版本号天然一致。
 #
 # 需要的 Secrets（仓库 Settings → Secrets and variables → Actions）：
 #   KEY_STORE      keystore 文件的 Base64（无换行）：base64 -w0 app/key.jks
@@ -41,14 +42,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # tag 必须和 build.gradle 里的 version 一致，否则 APK 名和 Release 版本会对不上
-      - name: 校验 tag 与版本号一致
+      # 版本号由 tag 决定（build.gradle 读 GITHUB_REF_NAME），这里只打印确认
+      - name: 版本号（自动取自 tag）
         run: |
-          ver=$(grep -m 1 '^def version' app/build.gradle | cut -d'"' -f2)
-          tag="${GITHUB_REF_NAME#v}"
-          echo "build.gradle version=$ver  tag=$tag"
-          if [ "$ver" != "$tag" ]; then
-            echo "::error::tag($tag) 与 build.gradle 的 version($ver) 不一致，请先改版本号再打 tag"
+          ver="${GITHUB_REF_NAME#v}"
+          echo "versionName=$ver"
+          if ! echo "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag 必须是 vX.Y.Z 形式（如 v1.1.2），当前是 ${GITHUB_REF_NAME}"
             exit 1
           fi
 
