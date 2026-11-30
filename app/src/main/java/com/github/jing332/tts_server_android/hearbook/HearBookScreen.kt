@@ -247,8 +247,6 @@ fun HearBookScreen(
     // 回到这个页面时重新扫一遍磁盘，刷新"已生成"标记
     LaunchedEffect(Unit) {
         runCatching { HearBookSession.refreshChapters() }
-        // 朗读选项：跳过括号内容
-        runCatching { HearBookTts.skipBrackets = progress.skipBrackets() }
     }
 
     // 返回键：正文 → 目录 → 书架，不退出 App。
@@ -552,30 +550,125 @@ fun HearBookScreen(
 
     // ---------------- 朗读音色（一期只有内置 Melo，不做引擎选择）----------------
     if (showEnginePicker) {
+        var vs by remember { mutableStateOf(HearBookSession.voiceState()) }
+        val curModel = com.github.jing332.tts.local.TtsModels.byId(vs.first)
         AlertDialog(
             onDismissRequest = { showEnginePicker = false },
             title = { Text("朗读音色") },
             text = {
                 Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Rounded.Headphones, null,
-                            Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("Melo（内置）", Modifier.weight(1f))
+                    Text("模型", style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.github.jing332.tts.local.TtsModels.all.forEach { m ->
+                            val on = m.id == curModel.id
+                            Text(
+                                m.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (on) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(
+                                        if (on) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        HearBookSession.setVoice(m.id, m.voices.first().id, -1)
+                                        vs = HearBookSession.voiceState()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "本地引擎将在二期接入，当前先看文字。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("音色", style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        curModel.voices.forEach { voice ->
+                            val on = voice.id == vs.second
+                            Text(
+                                voice.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (on) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(
+                                        if (on) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        HearBookSession.setVoice(vs.first, voice.id, vs.third)
+                                        vs = HearBookSession.voiceState()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("多角色朗读（引号里的对白换声音）", style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val off = vs.third < 0
+                        Text(
+                            "关闭",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (off) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .background(
+                                    if (off) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    HearBookSession.setVoice(vs.first, vs.second, -1)
+                                    vs = HearBookSession.voiceState()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                        curModel.voices.forEach { voice ->
+                            val on = voice.id == vs.third
+                            Text(
+                                voice.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (on) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(
+                                        if (on) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        HearBookSession.setVoice(vs.first, vs.second, voice.id)
+                                        vs = HearBookSession.voiceState()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    if (curModel.voices.size <= 1) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Melo 只有一个音色，多角色需要切到 Kokoro。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showEnginePicker = false }) { Text("知道了") }
+                TextButton(onClick = { showEnginePicker = false }) { Text("完成") }
             }
         )
     }
@@ -2220,7 +2313,6 @@ private fun ReaderPane(
             onSkipBrackets = { v ->
                 skipBrackets = v
                 progress.setSkipBrackets(v)
-                HearBookTts.skipBrackets = v
             },
             onPrevChapter = { HearBookSession.prevChapter() },
             onNextChapter = { HearBookSession.nextChapter() },

@@ -6,6 +6,7 @@ import com.github.jing332.database.entities.hearbook.AudioGroupEntity
 import com.github.jing332.database.entities.hearbook.BookEntity
 import com.github.jing332.database.entities.hearbook.ChapterEntity
 import com.github.jing332.database.hearbook.hdb
+import com.github.jing332.tts.local.TtsModels
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -67,11 +68,6 @@ data class BookMeta(
 class HearBookRepository(context: Context) {
 
     companion object {
-        /** 一期固定单引擎：签名用的引擎标识 */
-        const val MODEL_ID = "melo"
-        const val MODEL_VERSION = "melo-v1"
-        const val SAMPLE_RATE = 24000
-
         /** 音频目录变动计数，界面用它判断要不要重新扫描 */
         @Volatile
         var audioGeneration: Int = 0
@@ -93,13 +89,15 @@ class HearBookRepository(context: Context) {
             .joinToString("") { "%02x".format(it) }
 
         /**
-         * 章节音频签名：引擎/采样率/解析版本/组大小/括号策略 任一变化都会让旧音频作废，
-         * 避免换引擎后串音色。一期固定 melo + stub + 24000，调用方只关心后三个参数。
+         * 章节音频签名：模型/音色/采样率/解析版本/组大小/括号策略 任一变化都会让旧音频作废，
+         * 避免换音色后串音。
          */
         fun signature(
-            modelId: String = MODEL_ID,
-            modelVersion: String = MODEL_VERSION,
-            sampleRate: Int = SAMPLE_RATE,
+            modelId: String = TtsModels.MELO,
+            voiceId: Int = 0,
+            dialogVoiceId: Int = -1,
+            modelVersion: String = TtsModels.byId(modelId).version,
+            sampleRate: Int = TtsModels.byId(modelId).sampleRate,
             parserV: Int = TxtParser.PARSER_VERSION,
             firstSize: Int,
             restSize: Int,
@@ -108,6 +106,8 @@ class HearBookRepository(context: Context) {
             append(modelId).append('|')
             append(modelVersion).append('|')
             append(sampleRate).append('|')
+            append(voiceId).append('|')
+            append(dialogVoiceId).append('|')
             append(parserV).append('|')
             append(firstSize).append('_').append(restSize).append('|')
             append(if (skipBrackets) 1 else 0)

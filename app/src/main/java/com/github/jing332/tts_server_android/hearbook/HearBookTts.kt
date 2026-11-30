@@ -5,22 +5,23 @@ import com.github.jing332.tts.local.EngineState
 import com.github.jing332.tts.local.LocalTts
 import com.github.jing332.tts.local.SherpaTtsEngine
 import com.github.jing332.tts.local.TtsError
+import com.github.jing332.tts.local.TtsModels
 import com.github.jing332.tts.local.VoiceRef
 import com.github.michaelbull.result.onFailure
 import java.io.File
 
 /**
- * 合成失败：带上 [TtsError]，[HearBookSession] 据此提示具体原因（加载失败/合成失败），
- * 而不是抛一个说不清原因的 RuntimeException。
+ * 合成失败：带上 [TtsError]，[HearBookSession] 据此提示具体原因。
  */
 class HearBookTtsException(val error: TtsError) : Exception("本地合成失败：$error")
 
 /**
- * 听书专用合成器：单模型 melo / 24000Hz，走 lib-tts-local 的 [LocalTts] 契约。
+ * 听书专用合成器：多模型（Melo / Kokoro）+ 多音色 + 多角色。
  *
- * - 合成时语速恒 1.0，倍速在播放端调，缓存不会因变速失效
- * - 一段文字按句读切成 ≤80 字的小段，逐段 [LocalTts.speak] 拿 float PCM，拼成一个 wav
- * - 引擎加载失败时 [ensure] 返回 false，调用方必须降级，不许卡在「合成中」
+ * - 旁白用 [voiceId]，引号对白用 [dialogVoiceId]（-1 = 关闭多角色）
+ * - 语速恒 1.0，倍速在播放端调，缓存不会因变速失效
+ * - 一段文字按句读切成 ≤80 字的小段，逐段合成后拼成一个 wav
+ * - 引擎加载失败时 [ensure] 返回 false，调用方必须降级
  */
 class HearBookTts(context: Context) {
 
@@ -30,32 +31,45 @@ class HearBookTts(context: Context) {
 
         /** 分段优先在这些字符后断开 */
         private const val CUTS = "。！？；…，、,.!?;"
-
-        /** 朗读时跳过括号注释（进签名，切换后旧音频作废）。UI 直接写这里 */
-        @Volatile
-        var skipBrackets: Boolean = false
     }
 
     private val engine: LocalTts = SherpaTtsEngine(context.applicationContext.assets)
-    private val voice = VoiceRef(modelId = SherpaTtsEngine.MODEL_ID, voiceId = 0)
+
+    @Volatile
+    private var modelId: String = TtsModels.MELO
+
+    @Volatile
+    private var voiceId: Int = 0
+
+    /** 对白音色；-1 = 关闭 */
+    @Volatile
+    private var dialogVoiceId: Int = -1
+
+    @Volatile
+    private var skipBrackets: Boolean = true
 
     @Volatile
     private var loadFailedLogged = false
 
-    /** 模型原生采样率：Melo = 24000，写 wav 头和时长估算都用它 */
-    val sampleRate: Int get() = SherpaTtsEngine.SAMPLE_RATE
+    /** 由 [HearBookSession] 在每次合前同步当前设置 */
+    fun configure(model: String, voice: Int, dialogVoice: Int, skip: Boolean) {
+        if (modelId != model) loadFailedLogged = false
+        modelId = model
+        voiceId = voice
+        dialogVoiceId = dialogVoice
+        skipBrackets = skip
+    }
+
+    val sampleRate: Int get() = TtsModels.byId(modelId).sampleRate
 
     val isReady: Boolean get() = engine.state.value == EngineState.Ready
 
-    /**
-     * 加载模型（幂等）。返回 false = 加载失败，调用方必须降级。
-     */
     suspend fun ensure(): Boolean {
         if (engine.state.value == EngineState.Ready) return true
-        if (engine.prepare()) return true
+        if (engine.prepare(modelId)) return true
         if (!loadFailedLogged) {
             loadFailedLogged = true
-            HearBookLog.error("引擎", "本地模型加载失败（state=${engine.state.value}）")
+            HearBookLog.error("引擎", "模型「$modelId」加载失败（state=${engine.state.value}）")
         }
         return false
     }
@@ -79,13 +93,13 @@ class HearBookTts(context: Context) {
         val chunks = ArrayList<FloatArray>(segments.size)
         var samples = 0
         for (seg in segments) {
-            engine.speak(seg, voice) { pcm ->
+            val vid = if (dialogVoiceId >= 0 && TxtParser.isDialog(seg)) dialogVoiceId else voiceId
+            engine.speak(seg, VoiceRef(modelId, vid)) { pcm ->
                 chunks.add(pcm)
                 samples += pcm.size
             }.onFailure { err -> throw HearBookTtsException(err) }
         }
         if (samples <= 0) {
-            // 引擎给了空音频：写 250ms 静音占位，别让组序号断档
             WavUtils.writeSilence(outFile, sampleRate, 250)
             return 250
         }
@@ -93,7 +107,6 @@ class HearBookTts(context: Context) {
         return (samples * 1000L / sampleRate.toLong()).toInt()
     }
 
-    /** 停止当前合成（在下一个音频块边界生效） */
     fun cancel() = engine.cancel()
 
     suspend fun close() {

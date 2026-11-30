@@ -72,12 +72,13 @@
 
 ### 本地 TTS 资源（不入库）
 
-离线语音依赖两个二进制资源，默认不提交进 git：
+离线语音依赖三个二进制资源，默认不提交进 git：
 
 | 资源 | 位置 | 大小 |
 |---|---|---|
 | sherpa-onnx Android AAR | `lib-tts-local/libs/sherpa-onnx.aar` | ~50MB |
-| MeloTTS zh_en int8 模型 | `app/src/main/assets/tts/melo/` | ~71MB |
+| MeloTTS zh_en int8 | `app/src/main/assets/tts/melo/` | ~71MB |
+| Kokoro multi-lang v1.0 int8 | `app/src/main/assets/tts/kokoro/` | ~181MB |
 
 一键拉取：
 
@@ -88,14 +89,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1
 手动下载：
 
 - AAR：`https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar`
-- 模型：`https://huggingface.co/csukuangfj/vits-melo-tts-zh_en` 下的
+- Melo：`https://huggingface.co/csukuangfj/vits-melo-tts-zh_en` 下的
   `model.int8.onnx`、`lexicon.txt`、`tokens.txt`、`date.fst`、`number.fst`、
   `phone.fst`、`new_heteronym.fst`、`dict/`
   （**不要** `model.onnx`，fp32 版 170MB，手机用不上）
+- Kokoro：`https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2`
 
-缺这两个资源不影响编译，但听书会提示「本地模型加载失败」。
-
----
+缺这些资源不影响编译，但听书会提示「模型加载失败」。带齐两个模型的 debug 包约 275MB。
 
 ## 与上游的差异
 

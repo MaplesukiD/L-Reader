@@ -1,12 +1,13 @@
 package com.github.jing332.tts.local
 
+import com.github.michaelbull.result.Result
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * 本地 TTS 抽象（二期：sherpa-onnx + MeloTTS）。
+ * 本地 TTS 抽象（三期：多模型 + 多音色）。
  *
  * 契约：
- * - 单模型，[prepare] 幂等；模型加载由实现内部完成，调用方不需要关心路径。
+ * - [prepare] 按模型加载，幂等；同一时间只驻留一个模型，切换会释放旧的。
  * - 所有 JNI 调用在实现内部串行到单线程，调用方可以并发调用 [speak]（会排队）。
  * - [speak] 的 [onPcm] 只在该协程内回调，不跨线程。
  */
@@ -17,6 +18,20 @@ enum class EngineState {
     Ready,
     Error,
 }
+
+data class TtsVoice(
+    val id: Int,
+    val name: String,
+)
+
+data class TtsModelInfo(
+    val id: String,
+    val name: String,
+    val sampleRate: Int,
+    /** 进缓存签名：换模型版本后旧音频自动作废 */
+    val version: String,
+    val voices: List<TtsVoice>,
+)
 
 data class VoiceRef(
     val modelId: String,
@@ -34,18 +49,18 @@ sealed interface TtsError {
 interface LocalTts {
     val state: StateFlow<EngineState>
 
-    /** 加载模型；幂等。返回 false = 加载失败（见 [state]）。 */
-    suspend fun prepare(): Boolean
+    /** 加载指定模型；幂等。返回 false = 加载失败（见 [state]）。 */
+    suspend fun prepare(modelId: String): Boolean
 
     /**
      * 合成一段文本（调用方保证 ≤80 字、句边界完整）。
-     * @param onPcm 单声道 float PCM，采样率由模型决定（Melo = 24000）。
+     * @param onPcm 单声道 float PCM，采样率由模型决定。
      */
     suspend fun speak(
         text: String,
         voice: VoiceRef,
         onPcm: (FloatArray) -> Unit,
-    ): com.github.michaelbull.result.Result<Unit, TtsError>
+    ): Result<Unit, TtsError>
 
     /** 请求停止当前合成：在下一个音频块边界生效。 */
     fun cancel()
