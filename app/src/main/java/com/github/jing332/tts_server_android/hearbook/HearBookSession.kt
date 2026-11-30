@@ -1054,7 +1054,11 @@ object HearBookSession {
             val chapterT0 = SystemClock.elapsedRealtime()
 
             for (i in ranges.indices) {
-                if (shouldAbort(myGen, bid)) {
+                if (shouldAbort(myGen, bid, ch)) {
+                    HearBookLog.warn(
+                        "合成",
+                        "第${ch + 1}章 中断于组${i + 1}/$total，已完成 $haveAudio 组"
+                    )
                     if (metas.isNotEmpty()) r.writeGroups(bid, ch, metas)
                     publishTask(ch, haveAudio, total, TaskState.QUEUED)
                     return
@@ -1079,6 +1083,8 @@ object HearBookSession {
                     WavUtils.writeSilence(file, t.sampleRateHint, 250)
                     250
                 } else {
+                    // 「开始」日志：用来区分「没开始合成」和「合成了但卡住」
+                    HearBookLog.info("合成", "第${ch + 1}章 组${i + 1}/$total ${chars}字 开始…")
                     t.synthesizeTo(text, file)
                 }
                 if (!exists) {
@@ -1138,9 +1144,15 @@ object HearBookSession {
         }
     }
 
-    private fun shouldAbort(myGen: Int, bid: String): Boolean = synchronized(lock) {
-        if (gen != myGen) return true
-        if (bookId != bid) return true
+    private fun shouldAbort(myGen: Int, bid: String, ch: Int): Boolean = synchronized(lock) {
+        if (gen != myGen) {
+            HearBookLog.warn("合成", "第${ch + 1}章 中断：会话已重置（切书/停止/关听书）")
+            return true
+        }
+        if (bookId != bid) {
+            HearBookLog.warn("合成", "第${ch + 1}章 中断：已切换到别的书")
+            return true
+        }
 
         var bestKey = -1
         var bestReq: Req? = null
@@ -1161,7 +1173,14 @@ object HearBookSession {
             return false
         }
         val cur = runningPrio ?: return false
-        best.prio.ordinal < cur.ordinal
+        if (best.prio.ordinal < cur.ordinal) {
+            HearBookLog.warn(
+                "合成",
+                "第${ch + 1}章 中断：被第${bestKey + 1}章抢占（优先级 ${best.prio} > $cur）"
+            )
+            return true
+        }
+        false
     }
 
     // ---------------- 回调 ----------------
