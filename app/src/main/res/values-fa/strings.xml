@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">LeanReader</string>
+    <string name="app_name">L-Reader</string>
     <string name="app_name_dev">دی‌تی‌تی‌اس سرور</string>
     <string name="app_switch">تعویض</string>
     <string name="help">کمک</string>
@@ -44,11 +44,6 @@
     <string name="label_result">نتیجه:</string>
     <string name="label_audio_sample_rate">نرخ نمونه برداری صوتی (هرتز):</string>
     <string name="label_port">بندر:</string>
-    <string name="systts_api_edge">رابط خواندن با صدای بلند مایکروسافت اج</string>
-    <string name="systts_state_idle">موتور بیکار است</string>
-    <string name="systts_state_synthesizing">سنتز موتور در حال انجام است</string>
-    <string name="systts_service">سرویس موتور سیستم</string>
-    <string name="systts_split_long_sentences">جملات طولانی را تقسیم کنید</string>
     <string name="system_not_support_please_manual_set">سیستم از آن پشتیبانی نمی کند، لطفا به صورت دستی کار کنید.</string>
     <string name="service_started">خدمات شروع شده است</string>
     <string name="service_closed">سرویس قطع است</string>
@@ -102,54 +97,20 @@
     <string name="audition_text">متن شنفتنی</string>
     <!-- 替换管理 -->
     <string name="replace_rule_manager">مدیریت قوانین جایگزین</string>
-    <string name="systts_replace_add_rule">قوانین جایگزین را اضافه کنید</string>
-    <string name="systts_replace_rule">قوانین تعویض</string>
     <string name="replacement">جایگزینی</string>
-    <string name="systts_replace_insert_pinyin">زنگ های پینیین را وارد کنید</string>
-    <string name="systts_replace_use_regex">از عبارات منظم استفاده کنید</string>
     <!-- 系统TTS 设置 -->
-    <string name="systts_set_dialogue_min_match_word_count">حداقل تعداد حروف چینی منطبق را در گفتگو تنظیم کنید</string>
-    <string name="systts_set_dialogue_min_info">تعداد حروف چینی در دیالوگ کاراکترها (شامل نمادهای چینی) یعنی فقط در صورتی که بیشتر یا مساوی این مقدار باشد به صورت دیالوگ خوانده می شود و در غیر این صورت از نریشن استفاده می شود.</string>
     <string name="request_timeout">زمان درخواست را تنظیم کنید</string>
     <string name="request_timeout_summary">پس از اینکه زمان انتظار برای درخواست صدا از مقدار تعیین شده فراتر رفت، درخواست لغو شده و به طور خودکار مجددا امتحان می شود.</string>
-    <string name="systts_http_edit_title">موتور سفارشی را ویرایش کنید</string>
-    <string name="systts_http_request_header">هدر درخواست</string>
-    <string name="systts_sample_test_text">برای تست و بازی روی دکمه سمت راست کلیک کنید</string>
-    <string name="systts_decode_audio">رمزگشایی صدا</string>
-    <string name="systts_add_ms_tts">موتور داخلی را اضافه کنید</string>
-    <string name="systts_add_custom_tts">موتور سفارشی را اضافه کنید</string>
     <string name="off_multi_voice_use_global">لطفاً گزینه چند صدایی را برای استفاده از حالت تک صدایی خاموش کنید</string>
     <string name="use_dns_lookup_ip">از DNS برای حل IP رابط استفاده کنید</string>
     <string name="pref_edge_dns_summary">به جای ساخته شده در پکن مایکروسافت گره ابری</string>
     <string name="pref_title_global_edge">رابط Global-Edge</string>
-    <string name="systts_multi_voice_option">چندصدایی (روایت/گفتگو)</string>
-    <string name="systts_use_internal_audio_player">از پخش کننده داخلی استفاده کنید</string>
-    <string name="systts_in_app_play_info_html">&lt;DATA&gt;<![CDATA[        پس از روشن کردن این گزینه، پخش کننده صوتی تعبیه شده در این برنامه به جای پخش شدن توسط مؤلفه TTS سیستم <b>مستقیماً</b> استفاده می شود.
-        <br>از آنجایی که نیازی به رمزگشایی دستی نیست و نرخ نمونه‌برداری را نیز می‌توان در حین پخش تغییر داد، می‌تواند مشکل پخش غیرعادی <b>صداهای متعدد با نرخ نمونه‌برداری متفاوت</b> و <b>وب را حل کند. قالب</b>در برخی از دستگاه ها.
-        <br><br>البته پخش مستقیم مشکلات سازگاری نیز دارد:
-        <br> - از آنجایی که صدای اصلی به کامپوننت TTS سیستم ارسال نمی شود، اگر تماس گیرنده TTS ابتدا کش و سپس مکانیزم را پخش کند، یعنی توسط سیستم پخش نشود، باعث خالی شدن صدا و خالی شدن صدا می شود. به طور غیرمنتظره ای در حین کش پخش شد.
-        <br> - فرمت خام هنوز پشتیبانی نمی شود و توسط سیستم پخش می شود.
-        <br> - عملکرد کمی کمتر از پخش سیستم است.
-        <br> - از آنجایی که پخش کننده داخلی دارای بافر صوتی نیست، پخش سیستم <b> کندتر از فاصله بین <b>بند</b> و <b> جمله خواهد بود (اگر تقسیم جملات طولانی فعال باشد) </b> >صدها میلی ثانیه تاخیر بیشتر</b>.
-        ]]>    &lt;/DATA&gt;</string>
-    <string name="systts_help_secondary_locale">زبان سطح دوم را انتخاب کنید، یعنی هنگام خواندن با صدای بلند از این زبان استفاده کنید.در حال حاضر، مایکروسافت فقط از en-US-JennyMultilingualNeural پشتیبانی می کند.</string>
-    <string name="systts_sample_rate">نرخ نمونه برداری (هرتز)</string>
-    <string name="systts_secondaryLocale">زبان متوسطه (مهارت های زبانی)</string>
-    <string name="systts_voice_data_load_failed">بارگیری داده های صوتی انجام نشد</string>
-    <string name="systts_help_sample_rate">سیستم TTS باید نرخ نمونه‌برداری را هنگام شروع پخش مشخص کند. اگر [پخش داخلی] یا [پخش مستقیم] فعال باشد، می‌توانید این گزینه را نادیده بگیرید.</string>
     <string name="voice_multiple_option">برای یک هدف خواندن می توان چندین انتخاب انجام داد</string>
     <string name="voice_multiple_summary">اهداف خواندن یکسان دیگر حذف نخواهند شد و از چرخش تصادفی استفاده خواهند کرد. (تک صدا از این عملکرد پشتیبانی نمی کند)</string>
     <string name="groups_multiple">گروه ها را می توان به صورت چندگانه انتخاب کرد</string>
     <string name="groups_multiple_summary">با علامت زدن، گروه بندی دیگر متقابلاً منحصر به فرد نخواهد بود.</string>
-    <string name="systts_test_success">موفقیت در آزمون</string>
-    <string name="systts_test_success_info">اندازه صدا: %1$s\nنرخ نمونه صوتی: %2$d\nقالب صوتی: %3$s</string>
-    <string name="systts_http_test_msg">اندازه صدا: %1$d کیلوبایت\nقالب: %2$s\nنرخ نمونه برداری: %3$d هرتز\nنوع محتوا: %4$s</string>
-    <string name="systts_please_check_multi_voice_option">لطفاً ابتدا گزینه چند صدایی را در منوی گوشه سمت راست بالا بررسی کنید!</string>
-    <string name="systts_sample_rate_different_in_enabled_list">تشخیص داده شده است که فرمت/نرخ نمونه برداری در پیکربندی فعال متفاوت است، که باعث ایجاد زنگ های غیرعادی (صدای ضخیم یا کوچک) می شود. لطفاً به صورت دستی به همان قالب/نرخ نمونه برداری تغییر دهید یا گزینه [استفاده از پخش کننده داخلی] را روشن کنید. در گوشه سمت راست بالا</string>
     <string name="group_expanded">گروه گسترش یافته است</string>
     <string name="group_collapsed">گروه سقوط کرد</string>
-    <string name="systts_desc_list_count_info">در مجموع %1$d مورد، %2$d مورد فعال شده است</string>
-    <string name="systts_list_item_desc">هدف %1$s، رابط %2$s، ویژگی‌ها: %3$s، قالب: %4$s</string>
     <string name="more_options">گزینه های بیشتر</string>
     <string name="add_group">اضافه کردن گروه</string>
     <string name="group">گروه</string>
@@ -172,32 +133,20 @@
     <string name="str_import">درونریزی</string>
     <string name="please_choose">لطفا انتخاب کنید</string>
     <string name="config_import">درونریزی پیکربندی</string>
-    <string name="systts_play_params_description">سرعت صحبت کردن:%1$s | میزان صدا:%2$s | زیر و بم:%3$s</string>
-    <string name="systts_ms_express_as_description">%1$s-%2$s | قدرت:%3$s</string>
     <string name="server_log_service_running">سرویس از قبل در حال اجرا است، آدرس گوش دادن: %1$s</string>
     <string name="server_log_tips">1. روی دکمه شروع کلیک کنید
 2. صفحه وب را باز کرده و تنظیمات را انتخاب کنید
 3. در نهایت لینک را تولید کنید و آن را به برنامه خواندن وارد کنید
 ⚠️هنگام خواندن با صدای بلند، سرویس باید در پس زمینه اجرا شود!
 ⚠️این تابع و سیستم TTS مستقل از هم هستند و هیچ تداخلی با هم ندارند!</string>
-    <string name="systts_log_request_audio">درخواست صدا: %1$s</string>
-    <string name="systts_log_success">با موفقیت به دست آمد، اندازه: %1$s، زمان صرف شده: %2$s</string>
-    <string name="systts_log_failed">دریافت نشد: %1$s</string>
-    <string name="systts_log_audio_empty">صدا خالی است: %1$s</string>
-    <string name="systts_log_decode_failed">رمزگشایی انجام نشد: %1$s</string>
-    <string name="systts_log_canceled">لغو شد: %1$s</string>
-    <string name="systts_log_finished_playing">پخش تمام شد: %1$s</string>
-    <string name="systts_log_start_retry">شروع %1$d تلاش مجدد</string>
     <string name="unlimited">نامحدود</string>
     <string name="file">فایل</string>
     <string name="select_file">یک سند را انتخاب کنید</string>
     <string name="select_file_hint">برای انتخاب فایل روی دکمه سمت راست کلیک کنید ➡️</string>
-    <string name="systts_group_empty_msg">روی دکمه ➕ در سمت راست نوار بالای برنامه -> افزودن... کلیک کنید و سپس گروهی را که به آن تعلق دارد را در رابط ویرایش تنظیم کنید</string>
     <string name="new_version_available">یک نسخه جدید وجود دارد: %1$s</string>
     <string name="master_switch">کلید اصلی</string>
     <string name="upload_to_url">به URL آپلود کنید</string>
     <string name="upload_failed">آپلود انجام نشد: %1$s</string>
-    <string name="systts_copied_config">پیکربندی کپی شد</string>
     <string name="search">جستجو کردن</string>
     <string name="replace_rule_search">قوانین جایگزینی - جستجو</string>
     <string name="drawer_interface">رابط</string>
@@ -217,40 +166,23 @@
     <string name="edit_extra_parameter">ویرایش پارامترهای اضافی</string>
     <string name="as_standby">به عنوان پشتیبان</string>
     <string name="direct_play">مستقیم پخش کنید</string>
-    <string name="systts_direct_play_help">درباره [پخش مستقیم]</string>
-    <string name="systts_direct_play_help_msg">پس از روشن شدن گزینه، مستقیماً توسط موتور TTS آن پخش می شود.
-پس از خاموش کردن گزینه، صدا از طریق سرور TTS رله می شود که باعث کاهش عملکرد (خواندن و نوشتن حافظه پنهان) می شود، اما در شرایط چندصدایی، می تواند تاخیر اولیه سازی ناشی از همان موتور را هنگام تعویض صداها کاهش دهد.</string>
-    <string name="systts_replace_please_on_switch">⚠️منوی را در گوشه سمت راست بالا باز کنید [سوئیچ اصلی]</string>
     <string name="md_checkbox_checked">1</string>
     <string name="md_checkbox_unchecked">همه انتخاب نشده اند</string>
     <string name="md_checkbox_indeterminate">1</string>
-    <string name="systts_local_test_msg">پخش مستقیم بسته است
-اندازه: %1$d کیلوبایت
-نرخ نمونه برداری: %2$d هرتز</string>
-
-    <string name="systts_local_params_int_must">باید درست یا 1، نادرست یا 0 باشد</string>
     <string name="internal_player">پخش کننده داخلی</string>
     <string name="built_in_player_not_enabled">⚠️پخش داخلی فعال نیست، لطفا به منوی گوشه سمت راست بالا بروید تا به صورت دستی فعال شود.</string>
     <string name="please_turn_off_direct_play">لطفاً گزینه [پخش مستقیم] را خاموش کنید</string>
-    <string name="systts_as_standby_help">کمک 【به عنوان پشتیبان】</string>
-    <string name="systts_standby">آماده‌باش</string>
     <string name="decode">رمزگشایی</string>
-    <string name="systts_log_replace_failed">جایگزینی انجام نشد: %1$s</string>
-    <string name="systts_standby_triggered_retry_index">شرایط استفاده از پیکربندی جایگزین</string>
-    <string name="systts_standby_triggered_retry_index_summary">در چند بار تلاش مجدد، پیکربندی پشتیبان فعال می شود؟ پیش‌فرض 1 است، به این معنی که هنگام تلاش مجدد در اولین شکست، از پیکربندی پشتیبان استفاده می‌شود.</string>
-    <string name="systts_ms_webm_warn_msg">⚠️پس از تست، ترافیک واقعی مصرف شده توسط فرمت صوتی webm..-24kbps-.. بیش از سه برابر حجم صداست توصیه نمی شود!</string>
     <string name="search_filter">فیلتر جستجو</string>
     <string name="follow_system">سیستم را دنبال کنید</string>
     <string name="app_language_desc">یک زبان: %1$s</string>
     <string name="app_language_to_follow_tip_msg">اگر به روز رسانی زبان انجام نشد، لطفاً برنامه را به صورت دستی پایان دهید و مجدداً راه اندازی کنید.</string>
     <string name="forwarder_sys_fail_audio_file">سنتز انجام نشد: فایل صوتی یافت نشد</string>
-    <string name="systts_engine_init_failed_timeout">مقداردهی اولیه موتور ناموفق بود: زمان تمام شد</string>
     <string name="forwarder_systts">موتور فرستنده سیستم  </string>
     <string name="forwarder_sys_running">موتور فرستنده در حال اجرا است</string>
     <string name="language">زبان</string>
     <string name="plugin_manager">مدیریت پلاگین</string>
     <string name="error">اشتباه</string>
-    <string name="systts_add_plugin_tts">افزونه TTS را اضافه کنید</string>
     <string name="debug">اشکال زدایی</string>
     <string name="plugin_preview_ui">پیش نمایش UI و راه اندازی</string>
     <string name="edit_plugin_tts">ویرایش پلاگین تی‌تی‌اس</string>
@@ -261,7 +193,6 @@
     <string name="select_plugin">افزونه را انتخاب کنید</string>
     <string name="audition">آزمون</string>
     <string name="no_plugins">بدون پلاگین</string>
-    <string name="systts_interface_preference">سیستم TTS - رابط</string>
     <string name="pref_swap_listen_and_edit_button">جای دکمه های گوش دادن و ویرایش را عوض کنید</string>
     <string name="plugin_bad_format">خطای قالب نسخه، باید یک عدد صحیح باشد</string>
     <string name="import_replace_rule">درونریزی قوانین جایگزینی</string>
@@ -271,9 +202,6 @@
     <string name="save_success">با موفقیت ذخیره شد</string>
     <string name="failed_timed_out">زمان تمام شد: %1$dms</string>
     <string name="builtin_player_settings_tip_msg">هنگامی که پخش کننده داخلی فعال است، از این تنظیم برای لغو جهانی استفاده کنید.</string>
-    <string name="systts_standby_help_msg">به عنوان یک بازگشت، این پیکربندی بر اساس [همه/روایت/گفتگو] هنگامی که درخواست با شکست مواجه می‌شود، گفته می‌شود.
-به عبارت دیگر، پشتیبان را می توان به صورت جداگانه با توجه به هدف خواندن پیکربندی کرد.
-توجه: پیکربندی پشتیبان‌گیری عملکرد امتحان مجدد خودکار ندارد. خواندن مستقیماً پس از اولین شکست حذف می‌شود، بنابراین توصیه می‌شود از نوع TTS محلی به عنوان پشتیبان استفاده کنید.</string>
     <string name="save_as_file">ذخیره به عنوان فایل</string>
     <string name="group_move_a11y_msg">گروه از %1$d به %2$d منتقل شد</string>
     <string name="list_move_a11y_msg">از %1$d به %2$d منتقل شد</string>
@@ -295,7 +223,6 @@
     <string name="listen_port">پورت گوش دادن</string>
     <string name="remote_sync_service_description">سرویس همگام سازی کد ویرایش و به روز رسانی کد افزونه را برای اشکال زدایی در رایانه شخصی آسان می کند. \n⚠️تنظیمات پس از راه اندازی مجدد ویرایشگر اعمال می شوند</string>
     <string name="learn_more">بیشتر بدانید</string>
-    <string name="systts_bgm_description">حجم:%1$s</string>
     <string name="total_n_folders">کل پوشه %1$s</string>
     <string name="auto_check_update">به‌طور خودکار به‌روزرسانی‌ها را بررسی کنید</string>
     <string name="direct_upload_settings">تنظیمات آپلود لینک مستقیم</string>
@@ -305,7 +232,6 @@
     <string name="direct_link_settings">تنظیم زنجیره مستقیم</string>
     <string name="set_sample_text_param">تنظیم پارامترهای متن</string>
     <string name="import_plugin">درونریزی افزونه</string>
-    <string name="systts_drag_tip_msg">برای کشیدن، کادر انتخاب را طولانی فشار دهید</string>
     <string name="code_editor">ویرایشگر کد</string>
     <string name="check_update_summary">هنگام باز کردن رابط اصلی، به‌روزرسانی‌ها را بررسی کنید</string>
     <string name="edit_read_rule">قوانین خواندن با صدای بلند را ویرایش کنید</string>
@@ -322,11 +248,8 @@
     <string name="file_picker_mode_builtin">انتخابگر فایل داخلی</string>
     <string name="file_picker_mode_prompt">اعلان انتخاب پاپ آپ</string>
     <string name="no_retries">دوباره امتحان نکنید</string>
-    <string name="systts_no_custom_tag_config_warn">⚠️بدون پیکربندی برچسب، لطفا تنظیمات را اضافه کنید یا گزینه چند صدایی را خاموش کنید!</string>
     <string name="tip">اشاره</string>
     <string name="tag">برچسب</string>
-    <string name="systts_split_text_tip_msg">هنگامی که گزینه چند صدایی روشن است، ابتدا از اسکریپت تقسیم بندی در قانون خواندن استفاده می شود؛ زمانی که آن خاموش می شود، از قوانین تقسیم بندی داخلی استفاده می شود.</string>
-    <string name="systts_not_found_speech_rule_tag">⚠️قانون خواندن پیدا نشد</string>
     <string name="no_files_in_dir">هیچ فایلی در این فهرست وجود ندارد</string>
     <string name="click_play">برای پخش کلیک کنید</string>
     <string name="app_language_update_warn">قبل از اینکه زبان جدید به طور کامل نمایش داده شود، باید برنامه را به اجبار متوقف کنید!</string>
@@ -335,7 +258,6 @@
     <string name="foreground_service_and_notification">خدمات و اطلاعیه های میز جلو</string>
     <string name="grant_permission_all_file_msg">در غیر این صورت در برخی از سیستم ها فایل های موسیقی خوانده نمی شود و پخش نمی شود!</string>
     <string name="format_error">فرمت اشتباه</string>
-    <string name="systts_log_text_handle_failed">پردازش متن انجام نشد: %1$s</string>
     <string name="audio_params">پارامترهای صوتی</string>
     <string name="label_speed">سرعت:</string>
     <string name="audio_params_settings">تنظیم پارامترهای صوتی</string>
@@ -350,7 +272,6 @@
     <string name="invalid_url_msg">URL نامعتبر: %1$s</string>
     <string name="invalid_path_msg">مسیر نامعتبر: %1$s</string>
     <string name="import_file_as">درونریزی فایل به عنوان…</string>
-    <string name="systts_no_speech_target_all">⚠️ {Read All} وجود ندارد، از پیش‌فرض استفاده کنید! حتما گزینه چند صدایی را روشن کنید.</string>
     <string name="stream_audio_mode">پخش جریانی صدا</string>
     <string name="stream_audio_mode_summary">یعنی پخش در حین دانلود که مستلزم پایداری شبکه بالاست. (بعد از فعال شدن، امتحان مجدد خودکار شکست / پشتیبان گیری TTS امکان پذیر نخواهد بود)</string>
     <string name="use_exo_decoder">استفاده از رمزگشای ExoPlayer</string>
@@ -372,7 +293,6 @@
     <string name="js_file_type_not_recognized">نوع فایل JS شناسایی نشد</string>
     <string name="spinner_drop_down_max_count">حداکثر تعداد محتویات جعبه کشویی</string>
     <string name="spinner_drop_down_max_count_summary">هنگامی که تعداد محتویات در کادر کشویی از مقدار تنظیم شده بیشتر شود، یک کادر محاوره ای پاپ آپ نمایش داده می شود.</string>
-    <string name="systts_plugin_please_set_vars">لطفا برای تنظیم متغیرها اینجا را کلیک کنید</string>
     <string name="clear_log">پاک کردن گزارش</string>
     <string name="nav_app_bar_open_drawer_description" tools:ignore="PrivateResource">کشوی ناوبری را باز کنید</string>
     <string name="import_config_type_not_match_msg">خطای قالب (مورد انتظار: [%1$s]).
@@ -403,7 +323,6 @@
     <string name="label_speech_rate">سرعت صحبت: %1$s</string>
     <string name="label_speech_volume">بلندی صدا: %1$s</string>
     <string name="label_speech_pitch">گام: %1$s</string>
-    <string name="systts_api_edge_okhttp">مایکروسافت اج - جاوا (جریان‌های صوتی)</string>
     <string name="confirm">مطمئن</string>
     <string name="dynamic_color_not_support">قالب‌های پویا به اندروید ۱۲ و بالاتر نیاز دارند</string>
     <string name="plugin_tts_get_sample_rate_failed">نرخ نمونه صوتی دریافت نشد</string>
@@ -441,7 +360,6 @@
     <string name="add_shortcut_if_fail_tips">اگر ناموفق بود، لطفاً [اضافه کردن مجوز میانبر] را بدهید</string>
     <string name="clear_text_content">محتوای متن را پاک کنید</string>
     <string name="not_support_audition">不支持试听！</string>
-    <string name="systts_log_direct_play">直接播放：%1$s</string>
     <string name="format_code">格式化</string>
     <string name="undo">撤销</string>
     <string name="redo">重做</string>
@@ -455,7 +373,6 @@
     <string name="use_standby_tts">使用备用TTS：%1$s</string>
     <string name="reach_retry_limit">到达重试上限，跳过！</string>
     <string name="migration_data">迁移数据</string>
-    <string name="systts_list_migration_desc">列表数据需要迁移到新的表结构。\n数据无价，谨防丢失，请先手动导出旧数据。</string>
     <string name="missing_speech_rule">缺少朗读规则：%1$s</string>
     <string name="preset">预设</string>
     <string name="single_voice">单语音</string>

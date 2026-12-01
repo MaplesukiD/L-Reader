@@ -1,6 +1,6 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">L-Reader</string>
-    <string name="app_name_dev">L-Reader</string>
+    <string name="app_name_dev">L-Reader Dev</string>
 
     <string name="app_switch">开关</string>
     <string name="help">帮助</string>
@@ -50,12 +50,6 @@
     <string name="label_audio_sample_rate">音频采样率(hz)：</string>
     <string name="label_port">端口:</string>
 
-    <string name="systts_api_edge">微软Edge - Go</string>
-    <string name="systts_state_idle">TTS空闲中</string>
-    <string name="systts_state_synthesizing">TTS合成中</string>
-    <string name="systts_service">系统TTS服务</string>
-
-    <string name="systts_split_long_sentences">分割长句</string>
     <string name="system_not_support_please_manual_set">系统不支持，请手动操作</string>
 
     <string name="service_started">服务已启动</string>
@@ -119,68 +113,24 @@
 
     <!-- 替换管理 -->
     <string name="replace_rule_manager">替换规则管理</string>
-    <string name="systts_replace_add_rule">添加替换规则</string>
-    <string name="systts_replace_rule">替换规则</string>
     <string name="replacement">替换为</string>
-    <string name="systts_replace_insert_pinyin">插入拼音声调</string>
-    <string name="systts_replace_use_regex">使用正则表达式</string>
-
     <!-- 系统TTS 设置 -->
-    <string name="systts_set_dialogue_min_match_word_count">设置对话最小匹配汉字数</string>
-    <string name="systts_set_dialogue_min_info">人物对话的汉字数（包括中文符号），即只有在大于等于此值时才作为对话朗读，反之使用旁白。</string>
     <string name="request_timeout">请求超时</string>
     <string name="request_timeout_summary">请求音频的等待时间超过设定值后，将取消请求并自动重试。</string>
 
-    <string name="systts_http_edit_title">编辑自定义TTS</string>
-    <string name="systts_http_request_header">请求头</string>
-
-    <string name="systts_sample_test_text">单击右侧按钮即可测试并播放</string>
-
-    <string name="systts_decode_audio">解码音频</string>
-    <string name="systts_add_ms_tts">添加内置TTS</string>
-    <string name="systts_add_custom_tts">添加自定义TTS</string>
     <string name="off_multi_voice_use_global">请关闭多语音选项以使用单语音模式</string>
 
     <string name="use_dns_lookup_ip">使用DNS解析接口IP</string>
     <string name="pref_edge_dns_summary">而非内置北京微软云节点</string>
     <string name="pref_title_global_edge">全局-Edge接口</string>
 
-    <string name="systts_multi_voice_option">多语音(旁白/对白)</string>
-    <string name="systts_use_internal_audio_player">使用内置播放器</string>
-    <string name="systts_in_app_play_info_html"><DATA><![CDATA[
-        打开此选项后，将直接<b>使用本程序内置的音频播放器</b>，而非转由系统TTS组件播放。
-        <br>由于无需手动解码，且采样率也可在播放中变更，可解决<b>多语音采样率不同时</b>和<b>部分设备的webm格式</b>播放异常问题。
-        <br><br>当然，直接播放也有兼容性问题：
-        <br> - 由于并未将原始音频发送到系统TTS组件，所以如果调用TTS者是先缓存后播放机制，即并非由系统播放时，这将会导致缓存时音频为空和意外播放。
-        <br> - raw格式依旧不支持，由系统播放。
-        <br> - 性能方面相较系统播放略低。
-        <br> - 由于内置播放器无音频缓冲，故<b>段落</b>与<b>句子(如已启用分割长句)</b>之间的间隔时间相较系统播放会<b>多出几百毫秒的延迟</b>。
-        ]]>
-    </DATA>
-    </string>
-    <string name="systts_help_secondary_locale">选择二级语言，即在朗读时使用此语言，目前微软只支持 en-US-JennyMultilingualNeural。</string>
-    <string name="systts_sample_rate">采样率（hz）</string>
-    <string name="systts_secondaryLocale">二级语言（语言技能）</string>
-    <string name="systts_voice_data_load_failed">语音数据加载失败</string>
-    <string name="systts_help_sample_rate">系统TTS在开始播放时需指定采样率，如已启用【内置播放器】、【直接播放】则可忽略此选项。</string>
     <string name="voice_multiple_option">相同朗读目标可多选</string>
     <string name="voice_multiple_summary">相同朗读目标将不再排斥，并使用随机轮播。(单语音不支持此功能)</string>
     <string name="groups_multiple">分组可多选</string>
     <string name="groups_multiple_summary">勾选分组时将不再互相排斥。</string>
 
-    <string name="systts_test_success">测试成功</string>
-    <string name="systts_test_success_info">音频大小: %1$s \n音频采样率：%2$d \n音频格式: %3$s</string>
-
-    <string name="systts_http_test_msg">音频大小：%1$d Kib \n格式：%2$s \n采样率：%3$d HZ \nContent-Type：%4$s</string>
-
-    <string name="systts_please_check_multi_voice_option">请先在右上角菜单勾选多语音选项！</string>
-    <string name="systts_sample_rate_different_in_enabled_list">检测到已启用配置中的格式/采样率不同，
-        这将会导致音调异常(声音粗重或尖细)，请手动换为相同格式/采样率或在右上角将【使用内置播放器】选项打开。</string>
     <string name="group_expanded">已展开 %1$s</string>
     <string name="group_collapsed">已折叠 %1$s</string>
-    <string name="systts_desc_list_count_info">共%1$d项，已启用%2$d项</string>
-    <string name="systts_list_item_desc">目标%1$s，接口%2$s，属性：%3$s，格式：%4$s</string>
-
     <string name="more_options">更多选项</string>
     <string name="add_group">添加分组</string>
     <string name="group">分组</string>
@@ -206,28 +156,16 @@
     <string name="please_choose">请选择</string>
     <string name="config_import">配置导入</string>
 
-    <string name="systts_play_params_description">语速:%1$s | 音量:%2$s | 音高:%3$s</string>
-    <string name="systts_ms_express_as_description">%1$s-%2$s | 强度:%3$s</string>
     <string name="server_log_service_running">服务已在运行中，监听地址：%1$s</string>
     <string name="server_log_tips">1. 单击启动按钮 \n2. 打开网页并选择配置 \n3. 最后生成链接导入到阅读APP  \n⚠️朗读时服务需常驻后台运行！\n⚠️本功能与系统TTS互相独立，互不干涉！</string>
-    <string name="systts_log_request_audio">请求音频：%1$s</string>
-    <string name="systts_log_success">获取成功, 大小: %1$s, 耗时: %2$s</string>
-    <string name="systts_log_failed">获取失败：%1$s</string>
-    <string name="systts_log_audio_empty">音频为空：%1$s</string>
-    <string name="systts_log_decode_failed">解码失败：%1$s</string>
-    <string name="systts_log_canceled">已取消：%1$s</string>
-    <string name="systts_log_finished_playing">播放完毕：%1$s</string>
-    <string name="systts_log_start_retry">开始第 %1$d 次重试</string>
     <string name="unlimited">无限制</string>
     <string name="file">文件</string>
     <string name="select_file">选择文件</string>
     <string name="select_file_hint">单击右侧按钮选择文件➡️</string>
-    <string name="systts_group_empty_msg">单击顶部应用栏右侧的 ➕按钮 -> 添加…，然后在编辑界面设置所属分组。</string>
     <string name="new_version_available">有新版本：%1$s</string>
     <string name="master_switch">总开关</string>
     <string name="upload_to_url">上传到URL</string>
     <string name="upload_failed">上传失败：%1$s</string>
-    <string name="systts_copied_config">已复制配置</string>
     <string name="search">搜索</string>
     <string name="replace_rule_search">替换规则 - 搜索</string>
     <string name="drawer_interface">界面</string>
@@ -247,36 +185,23 @@
     <string name="edit_extra_parameter">编辑附加参数</string>
     <string name="as_standby">作为备用</string>
     <string name="direct_play">直接播放</string>
-    <string name="systts_direct_play_help">关于【直接播放】</string>
-    <string name="systts_direct_play_help_msg">打开选项后，将直接由其TTS引擎进行流式播放；\n关闭选项后，将会经TTS Server中转音频，这会有些性能损耗(缓存的读写)，但对于多语音情况下，可降低同一引擎在声音切换时带来的初始化延迟。</string>
-    <string name="systts_replace_please_on_switch">⚠️右上角菜单开启【总开关】</string>
     <string name="md_checkbox_checked">已全选</string>
     <string name="md_checkbox_unchecked">全部未选</string>
     <string name="md_checkbox_indeterminate">部分选择</string>
-    <string name="systts_local_test_msg">直接播放已关闭 \n大小：%1$d KiB \n采样率：%2$d HZ</string>
-    <string name="systts_local_params_int_must">必须为 true或1, false或0</string>
     <string name="internal_player">内置播放器</string>
     <string name="built_in_player_not_enabled">⚠️内置播放器未启用，请前往右上角菜单手动启用。</string>
     <string name="please_turn_off_direct_play">请关闭【直接播放】选项</string>
-    <string name="systts_as_standby_help">关于【作为备用】</string>
-    <string name="systts_standby">备</string>
     <string name="decode">解码</string>
-    <string name="systts_log_replace_failed">执行替换失败：%1$s</string>
-    <string name="systts_standby_triggered_retry_index">备用配置使用条件</string>
-    <string name="systts_standby_triggered_retry_index_summary">备用配置在第几次重试时触发？默认为1，即备用配置在首次失败重试时使用。</string>
-    <string name="systts_ms_webm_warn_msg">⚠️经测试，音频格式 webm..-24kbps-.. 的实际所耗流量是其音频大小的三倍有余，不推荐使用！</string>
     <string name="search_filter">搜索过滤</string>
     <string name="follow_system">跟随系统</string>
     <string name="app_language_desc">一语言：%1$s</string>
     <string name="app_language_to_follow_tip_msg">如更新语言失败，请手动结束程序并重启。</string>
     <string name="forwarder_sys_fail_audio_file">合成失败：未找到音频文件</string>
-    <string name="systts_engine_init_failed_timeout">引擎初始化失败：已超时</string>
     <string name="forwarder_systts">TTS转发器</string>
     <string name="forwarder_sys_running">TTS转发器运行中</string>
     <string name="language">语言</string>
     <string name="plugin_manager">插件管理</string>
     <string name="error">错误</string>
-    <string name="systts_add_plugin_tts">添加插件TTS</string>
     <string name="debug">调试</string>
     <string name="plugin_preview_ui">预览UI并设置</string>
     <string name="edit_plugin_tts">编辑插件TTS</string>
@@ -287,7 +212,6 @@
     <string name="select_plugin">选择插件</string>
     <string name="audition">试听</string>
     <string name="no_plugins">无插件</string>
-    <string name="systts_interface_preference">系统TTS - 界面</string>
     <string name="pref_swap_listen_and_edit_button">交换试听和编辑按钮位置</string>
     <string name="plugin_bad_format">版本(version)格式错误，必须为整数</string>
     <string name="import_replace_rule">导入替换规则</string>
@@ -297,7 +221,6 @@
     <string name="save_success">保存成功</string>
     <string name="failed_timed_out">已超时：%1$dms</string>
     <string name="builtin_player_settings_tip_msg">启用内置播放器时，使用此处设置覆盖全局。</string>
-    <string name="systts_standby_help_msg">作为备用后，当请求失败时将会根据 [全部/旁白/对话] 使用此配置朗读。\n也就是说，可以根据朗读目标单独配置备用。\n注意：备用配置无自动重试功能，首次失败后将直接跳过朗读，所以建议使用本地TTS类型作为备用。</string>
     <string name="save_as_file">另存为文件</string>
     <string name="group_move_a11y_msg">分组已从 %1$d 移动到 %2$d</string>
     <string name="list_move_a11y_msg">已从 %1$d 移动到 %2$d</string>
@@ -319,7 +242,6 @@
     <string name="listen_port">监听端口</string>
     <string name="remote_sync_service_description">代码同步服务，方便在PC端编辑、更新插件代码进行调试。\n⚠️设置在重启编辑器后生效</string>
     <string name="learn_more">了解详情</string>
-    <string name="systts_bgm_description">音量:%1$s</string>
     <string name="total_n_folders">共 %1$s 个文件夹</string>
     <string name="auto_check_update">自动检查更新</string>
     <string name="direct_upload_settings">直链上传设置</string>
@@ -329,7 +251,6 @@
     <string name="direct_link_settings">直链设置</string>
     <string name="set_sample_text_param">设置文本参数</string>
     <string name="import_plugin">导入插件</string>
-    <string name="systts_drag_tip_msg">拖拽勾选框进行排序</string>
     <string name="code_editor">代码编辑器</string>
     <string name="check_update_summary">打开主界面时检查更新</string>
     <string name="edit_read_rule">编辑朗读规则</string>
@@ -346,11 +267,8 @@
     <string name="file_picker_mode_builtin">内置文件选择器</string>
     <string name="file_picker_mode_prompt">弹出选择提示</string>
     <string name="no_retries">不重试</string>
-    <string name="systts_no_custom_tag_config_warn">⚠️无标签配置，请添加配置或关闭多语音选项！</string>
     <string name="tip">提示</string>
     <string name="tag">标签</string>
-    <string name="systts_split_text_tip_msg">多语音选项开启时优先使用朗读规则中的分割脚本；关闭时使用内置分割规则。</string>
-    <string name="systts_not_found_speech_rule_tag">⚠️未找到朗读规则</string>
     <string name="no_files_in_dir">此目录下无文件</string>
     <string name="click_play">点击播放</string>
     <string name="app_language_update_warn">需要强行停止应用后才可完全显示新的语言！</string>
@@ -359,7 +277,6 @@
     <string name="foreground_service_and_notification">前台服务与通知</string>
     <string name="grant_permission_all_file_msg">否则在部分系统上将无法读取音乐文件导致无法播放！</string>
     <string name="format_error">格式错误</string>
-    <string name="systts_log_text_handle_failed">文本处理失败: %1$s</string>
     <string name="audio_params">音频参数</string>
     <string name="label_speed">速度：</string>
     <string name="audio_params_settings">设置音频参数</string>
@@ -375,7 +292,6 @@
     <string name="invalid_path_msg">无效的Path：%1$s</string>
     <string name="import_file_as">导入文件为…</string>
 
-    <string name="systts_no_speech_target_all">⚠️ 缺少{朗读全部}，使用默认！ 请确保开启多语音选项。</string>
     <string name="stream_audio_mode">流式播放音频</string>
     <string name="stream_audio_mode_summary">即边下边播，对网络稳定性要求高。</string>
     <string name="use_exo_decoder">使用ExoPlayer解码器</string>
@@ -397,7 +313,6 @@
     <string name="js_file_type_not_recognized">无法识别JS文件类型</string>
     <string name="spinner_drop_down_max_count">下拉框内容最大数</string>
     <string name="spinner_drop_down_max_count_summary">当下拉框内容数超过设置值时将以弹出对话框形式显示。</string>
-    <string name="systts_plugin_please_set_vars">请单击此处设置变量</string>
     <string name="clear_log">清空日志</string>
     <string name="nav_app_bar_open_drawer_description" tools:ignore="PrivateResource">打开抽屉式导航栏</string>
     <string name="import_config_type_not_match_msg">格式错误(预期为: 【%1$s】)。\n您输入的格式为 【%2$s】, 请前往对应管理界面进行导入。</string>
@@ -428,7 +343,6 @@
     <string name="label_speech_rate">语速：%1$s</string>
     <string name="label_speech_volume">音量：%1$s</string>
     <string name="label_speech_pitch">音高：%1$s</string>
-    <string name="systts_api_edge_okhttp">微软Edge  - Java (音频流)</string>
     <string name="confirm">确定</string>
     <string name="dynamic_color_not_support">动态主题需要 安卓12及以上版本</string>
     <string name="plugin_tts_get_sample_rate_failed">获取音频采样率失败</string>
@@ -468,7 +382,6 @@
     <string name="exclude_from_recent">后台隐藏</string>
     <string name="exclude_from_recent_summary">在[最近任务]中隐藏本应用</string>
     <string name="not_support_audition">⚠️ 不支持试听！</string>
-    <string name="systts_log_direct_play">直接播放：%1$s</string>
     <string name="format_code">格式化</string>
     <string name="undo">撤销</string>
     <string name="redo">重做</string>
@@ -482,7 +395,6 @@
     <string name="use_standby_tts">使用备用TTS：%1$s</string>
     <string name="reach_retry_limit">到达重试上限，跳过！</string>
     <string name="migration_data">迁移数据</string>
-    <string name="systts_list_migration_desc">列表数据需要迁移到新的表结构。\n数据无价，谨防丢失，请先手动导出旧数据。</string>
     <string name="missing_speech_rule">缺少朗读规则：%1$s</string>
     <string name="preset">预设</string>
     <string name="single_voice">单语音</string>

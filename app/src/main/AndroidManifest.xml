@@ -24,7 +24,7 @@
         android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_app_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.TtsServer"
+        android:theme="@style/Theme.LReader"
         android:usesCleartextTraffic="true"
         tools:ignore="UnusedAttribute">
         <activity

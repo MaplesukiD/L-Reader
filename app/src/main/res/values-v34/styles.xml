@@ -1,5 +1,5 @@
 <resources>
-    <style name="Theme.TtsServer" parent="Base.Theme.TtsServer">
+    <style name="Theme.LReader" parent="Base.Theme.LReader">
         <!-- Resolve the issue of bar translucency. -->
         <item name="android:windowTranslucentStatus">false</item>
         <item name="android:windowTranslucentNavigation">false</item>
