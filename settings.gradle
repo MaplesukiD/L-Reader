@@ -21,7 +21,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TTS Server"
+rootProject.name = "L-Reader"
 include ':app'
 include ':lib-common'
 include ':lib-compose'
