@@ -1,4 +1,4 @@
-package com.github.jing332database
+package com.github.maplesukiddatabase
 
 import org.junit.Test
 

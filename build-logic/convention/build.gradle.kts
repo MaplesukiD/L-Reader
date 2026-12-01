@@ -5,7 +5,7 @@ plugins {
     `kotlin-dsl`
 }
 
-group = "com.github.jing332.buildlogic"
+group = "com.github.maplesukid.buildlogic"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -34,7 +34,7 @@ tasks {
 gradlePlugin {
     plugins {
         register("androidApplication") {
-            id = "com.github.jing332.android.application"
+            id = "com.github.maplesukid.android.application"
             implementationClass = "AndroidApplicationPlugin"
         }
 

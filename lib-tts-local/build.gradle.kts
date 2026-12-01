@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.github.jing332.tts.local"
+    namespace = "com.github.maplesukid.tts.local"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
