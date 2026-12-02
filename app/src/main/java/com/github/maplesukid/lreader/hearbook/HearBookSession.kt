@@ -25,7 +25,6 @@ import com.github.maplesukid.tts.local.TtsModels
  */
 object HearBookSession {
 
-    enum class Prio { HIGH, NORMAL, LOW }
     enum class TaskState { QUEUED, RUNNING, READY, FAILED }
 
     data class ChapterTask(
@@ -168,15 +167,12 @@ object HearBookSession {
     @Volatile private var pendingSeek: Pair<Int, Int>? = null
     @Volatile private var waitingNext: Boolean = false
 
-    // 任务队列
-    /** 一次排队：优先级 + 从第几组开始生成（跳段时前面的组不生成） */
-    private data class Req(val prio: Prio, val startFrom: Int)
-
-    private val pending = LinkedHashMap<Int, Req>()
-    private var runningChapter = -1
-    private var runningPrio: Prio? = null
-    private var workerJob: Job? = null
-    private var gen = 0
+    // 任务队列：排队/优先级/取消由 AudioTaskManager 负责
+    private val taskQueue = AudioTaskManager(
+        scope = scope,
+        canRun = { hearOn && engineReady },
+        onRun = ::runChapter,
+    )
 
     @Volatile private var savedAudioChapter: Int = -1
     @Volatile private var savedAudioGroup: Int = 0
@@ -277,15 +273,7 @@ object HearBookSession {
         }
     }
     /** 让在途合成任务全部作废：清空音频、改朗读选项时用 */
-    private fun invalidateWorkers() {
-        synchronized(lock) {
-            gen += 1
-            pending.clear()
-            runningPrio = null
-        }
-        workerJob?.cancel()
-        workerJob = null
-    }
+    private fun invalidateWorkers() = taskQueue.invalidate()
 
     /** 清空音频文件后，把内存里的"任务/已完成"状态也清掉，避免界面还显示已完成 */
     fun clearAudioState() {
@@ -492,7 +480,7 @@ object HearBookSession {
             else "「${ch.title}」先看着，音频后台生成中…"
 
             // 从 playBase 开始生成（跳段时前面的组不再补）
-            request(chapter, Prio.HIGH, playBase)
+            request(chapter, AudioTaskManager.Prio.HIGH, playBase)
             if (allReady) prefetchFrom(chapter)
             enforcePoolLater(chapter)
         }
@@ -647,7 +635,7 @@ object HearBookSession {
             pendingSeek = group to offsetMs
             _play.update { it.copy(preparing = true) }
             _status.value = "正在生成第 ${group + 1} 组，好了就从这里出声…"
-            request(ch, Prio.HIGH, group)
+            request(ch, AudioTaskManager.Prio.HIGH, group)
         }
     }
 
@@ -730,7 +718,7 @@ object HearBookSession {
         if (group >= readyGroups) {
             pendingSeek = group to offsetMs
             _play.update { it.copy(preparing = true) }
-            request(ch, Prio.HIGH, group)
+            request(ch, AudioTaskManager.Prio.HIGH, group)
             return
         }
         player?.seekInGroup(group - playBase, offsetMs.toLong())
@@ -751,11 +739,7 @@ object HearBookSession {
     /** 停止：停声 + 停合成（当前这组做完就退）。保留章节，按播放键可以原地重来 */
     fun stopAll() {
         clearLeavePause()
-        synchronized(lock) {
-            gen += 1
-            pending.clear()
-            runningPrio = null
-        }
+        taskQueue.invalidate()
         pendingSeek = null
         waitingNext = false
         loadedCount = 0
@@ -888,16 +872,13 @@ object HearBookSession {
         // 批量只生成，绝不自动出声
         pendingSeek = null
         val list = indices.filter { it >= 0 && !_ready.value.contains(it) }
-        list.forEach { request(it, Prio.LOW) }
+        list.forEach { request(it, AudioTaskManager.Prio.LOW) }
         HearBookLog.info("批量", "加入队列 ${list.size} 章")
         _status.value = "已加入批量队列：${list.size} 章（完成的会自动跳过）"
     }
 
     fun cancelBatch() {
-        synchronized(lock) {
-            val it = pending.entries.iterator()
-            while (it.hasNext()) if (it.next().value.prio == Prio.LOW) it.remove()
-        }
+        taskQueue.cancelLowPriority()
         _status.value = "已停止批量（当前这组会做完）"
     }
 
@@ -908,23 +889,14 @@ object HearBookSession {
         val end = minOf(chapter + (progress?.prefetchAhead() ?: PREFETCH_AHEAD), b.chapters.size - 1)
         for (i in (chapter + 1)..end) {
             if (_ready.value.contains(i)) continue
-            request(i, Prio.NORMAL)
+            request(i, AudioTaskManager.Prio.NORMAL)
         }
     }
 
     // ---------------- 任务队列 ----------------
 
-    private fun request(chapter: Int, prio: Prio, startFrom: Int = 0) {
+    private fun request(chapter: Int, prio: AudioTaskManager.Prio, startFrom: Int = 0) {
         if (sig.isEmpty() || !engineReady) return
-        synchronized(lock) {
-            val old = pending[chapter]
-            if (old == null || prio.ordinal <= old.prio.ordinal) {
-                // HIGH 是用户主动跳段，以它为准；其余取更靠前的位置
-                val start = if (prio == Prio.HIGH) startFrom
-                else minOf(old?.startFrom ?: startFrom, startFrom)
-                pending[chapter] = Req(prio, start)
-            }
-        }
         val cur = _tasks.value[chapter]
         if (cur?.state != TaskState.READY) {
             _tasks.update { m ->
@@ -932,55 +904,10 @@ object HearBookSession {
                         .copy(state = TaskState.QUEUED))
             }
         }
-        kick()
+        taskQueue.request(chapter, prio, startFrom)
     }
 
-    private fun kick() {
-        if (!hearOn || !engineReady) return
-        synchronized(lock) {
-            if (workerJob?.isActive == true) return
-            workerJob = scope.launch { workerLoop() }
-        }
-    }
-
-    private suspend fun workerLoop() {
-        while (true) {
-            val next = synchronized(lock) {
-                val n = pickNext()
-                if (n == null) {
-                    workerJob = null
-                    null
-                } else n
-            } ?: return
-            try {
-                runChapter(next.first, next.second)
-            } catch (e: CancellationException) {
-                synchronized(lock) { workerJob = null }
-                throw e
-            } catch (_: Exception) {
-                // 单章失败不影响后面的任务
-            }
-        }
-    }
-
-    private fun pickNext(): Pair<Int, Req>? {
-        var bestKey = -1
-        var bestReq: Req? = null
-        for ((k, v) in pending) {
-            val bp = bestReq
-            val better = bp == null || v.prio.ordinal < bp.prio.ordinal ||
-                    (v.prio.ordinal == bp.prio.ordinal && bestKey >= 0 && k < bestKey)
-            if (better) {
-                bestKey = k
-                bestReq = v
-            }
-        }
-        val p = bestReq ?: return null
-        pending.remove(bestKey)
-        return bestKey to p
-    }
-
-    private suspend fun runChapter(ch: Int, req: Req) {
+    private suspend fun runChapter(ch: Int, req: AudioTaskManager.Req) {
         val r = repo ?: return
         val t = tts ?: return
         if (!engineReady) return
@@ -990,11 +917,7 @@ object HearBookSession {
         val myFirst = firstGroupSize
         val mySize = groupSize
         val startFrom = req.startFrom
-        val myGen = synchronized(lock) {
-            runningChapter = ch
-            runningPrio = req.prio
-            gen
-        }
+        val myGen = taskQueue.beginRun(ch, req.prio)
 
         try {
             val chapter = r.readChapter(bid, ch) ?: return
@@ -1031,7 +954,7 @@ object HearBookSession {
             val chapterT0 = SystemClock.elapsedRealtime()
 
             for (i in ranges.indices) {
-                if (shouldAbort(myGen, bid, ch, i)) {
+                if (taskQueue.shouldAbort(myGen, ch, i)) {
                     HearBookLog.warn(
                         "合成",
                         "第${ch + 1}章 中断于组${i + 1}/$total，已完成 $haveAudio 组"
@@ -1041,7 +964,7 @@ object HearBookSession {
                     // 被更高优先级抢占：把本章按原优先级放回队列，从断点继续；
                     // 会话重置/切书则不回队（gen 或 bookId 已变）
                     // 已有同章新请求（比如远跳）时别再补一个旧起点，交给队列里的新起点
-                    if (synchronized(lock) { gen == myGen && bookId == bid && !pending.containsKey(ch) }) {
+                    if (taskQueue.generation() == myGen && bookId == bid && !taskQueue.contains(ch)) {
                         request(ch, req.prio, i)
                     }
                     return
@@ -1121,52 +1044,8 @@ object HearBookSession {
             HearBookLog.error("合成", "第 ${ch + 1} 章失败：${e.message}")
             _status.value = "第 ${ch + 1} 章合成失败：${e.message}"
         } finally {
-            synchronized(lock) {
-                runningChapter = -1
-                runningPrio = null
-            }
+            taskQueue.endRun()
         }
-    }
-
-    private fun shouldAbort(myGen: Int, bid: String, ch: Int, curGroup: Int): Boolean = synchronized(lock) {
-        if (gen != myGen) {
-            HearBookLog.warn("合成", "第${ch + 1}章 中断：会话已重置（切书/停止/关听书）")
-            return true
-        }
-        if (bookId != bid) {
-            HearBookLog.warn("合成", "第${ch + 1}章 中断：已切换到别的书")
-            return true
-        }
-
-        var bestKey = -1
-        var bestReq: Req? = null
-        for ((k, v) in pending) {
-            val bp = bestReq
-            val better = bp == null || v.prio.ordinal < bp.prio.ordinal ||
-                    (v.prio.ordinal == bp.prio.ordinal && bestKey >= 0 && k < bestKey)
-            if (better) {
-                bestKey = k
-                bestReq = v
-            }
-        }
-        val best = bestReq ?: return false
-        // 同一章又被请求
-        if (bestKey == runningChapter) {
-            // 远距离前跳：让出 worker 从新起点重启，别排队等它一路生成过去
-            if (best.startFrom > curGroup + 1) return true
-            pending.remove(bestKey)
-            runningPrio = best.prio
-            return false
-        }
-        val cur = runningPrio ?: return false
-        if (best.prio.ordinal < cur.ordinal) {
-            HearBookLog.warn(
-                "合成",
-                "第${ch + 1}章 中断：被第${bestKey + 1}章抢占（优先级 ${best.prio} > $cur）"
-            )
-            return true
-        }
-        false
     }
 
     // ---------------- 回调 ----------------
@@ -1178,7 +1057,7 @@ object HearBookSession {
         if (ch != curCh) return
         // 快速切书时旧书的合成回调可能晚到：gen/book/sig 任一变化都丢弃
         synchronized(lock) {
-            if (gen != expectGen || bookId != expectBook || sig != expectSig) return
+            if (taskQueue.generation() != expectGen || bookId != expectBook || sig != expectSig) return
         }
         // 播放列表从 playBase 开始连续追加，前面的组不占位
         if (group == playBase + loadedCount) {
