@@ -1549,6 +1549,7 @@ private fun ReaderPane(
     var annotations by remember { mutableStateOf(emptyList<HearAnnotation>()) }
     /** 当前章保存到第几句：LaunchedEffect 异步读，组合期不查库 */
     var savedSentence by remember(bookId, reader.chapter) { mutableStateOf(0) }
+    var jumpTick by remember(reader.chapter) { mutableStateOf(0) }
     val paneScope = rememberCoroutineScope()
 
     // ===== 选区：长按选一句，拖两端手柄精确到字 =====
@@ -1938,7 +1939,7 @@ private fun ReaderPane(
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     // 换章必须重建分页器：否则页码会停在上一章的页数上，
                     // 新章页数更少时就越界 → 空白/半屏无字
-                    androidx.compose.runtime.key(reader.chapter) {
+                    androidx.compose.runtime.key(reader.chapter, jumpTick) {
                         PagedReader(
                         chapter = reader.chapter,
                         sentences = reader.sentences,
@@ -2084,7 +2085,7 @@ private fun ReaderPane(
                     // 滚动模式一个 item 就是整段，段内绝对偏移从 0 起
                     val paraAbsBase = 0
                     val paraText = remember(
-                        pi, hlInPara, hlActive,
+                        pi, reader.chapter, range, hlInPara, hlActive,
                         selRanges
                     ) {
                         buildAnnotatedString {
@@ -2110,7 +2111,7 @@ private fun ReaderPane(
                             }
                         }
                     }
-                    var layout by remember(pi) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                    var layout by remember(pi, reader.chapter) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
                     var rootPos by remember(pi) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
                     Text(
@@ -2338,9 +2339,15 @@ private fun ReaderPane(
                 onJump = { ch, sent ->
                     HearBookSession.saveReadingPosition(ch, sent)
                     if (ch == reader.chapter) {
-                        paneScope.launch {
-                            runCatching {
-                                listState.scrollToItem(sent.coerceIn(0, (reader.sentences.size - 1).coerceAtLeast(0)))
+                        if (isPaged) {
+                            // 分页模式：用新起点重建分页器，落到包含该句的那一页
+                            savedSentence = sent
+                            jumpTick++
+                        } else {
+                            // 滚动模式：列表项是「段」不是「句」，要先把句号映射到段号
+                            val para = reader.paragraphs.indexOfFirst { sent in it }.coerceAtLeast(0)
+                            paneScope.launch {
+                                runCatching { listState.scrollToItem(para) }
                             }
                         }
                     } else {

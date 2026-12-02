@@ -291,6 +291,7 @@ internal fun SelectionLayer(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
                     // 按下时判断抓的是哪个手柄（用按下那一刻的选区）
                     var which = -1
                     if (startAnchor != null &&
@@ -303,6 +304,7 @@ internal fun SelectionLayer(
                     while (true) {
                         val ev = awaitPointerEvent()
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        ch.consume()
                         if (!ch.pressed) break
                         if (which >= 0) {
                             hitTestText(ch.position, layouts, paras, sentences)?.let {

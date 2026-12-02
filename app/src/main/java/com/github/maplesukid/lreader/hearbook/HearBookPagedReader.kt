@@ -228,9 +228,15 @@ fun PagedReader(
 
         // 章节切换 / 排版参数变化后回到对应页。
         // 后台分页期间不跟随：此时 startPage 还是按旧 pages 算的，跟了会跳到旧页码
+        // 初始页落定前不落盘：pages 从空变为有值时 currentPage 还是 0，
+        // 直接写进度会把"上次读到第 N 页"覆盖成第 1 页
+        var pageSettled by remember(pages) { mutableStateOf(false) }
         LaunchedEffect(startPage, paginating) {
-            if (!paginating && pagerState.currentPage != startPage) {
-                runCatching { pagerState.scrollToPage(startPage) }
+            if (!paginating) {
+                if (pagerState.currentPage != startPage) {
+                    runCatching { pagerState.scrollToPage(startPage) }
+                }
+                pageSettled = true
             }
         }
 
@@ -244,6 +250,7 @@ fun PagedReader(
 
         // 当前页 / 总页数 / 本页首句 → 页脚 + 阅读进度落盘
         LaunchedEffect(pagerState.currentPage, pages.size) {
+            if (!pageSettled) return@LaunchedEffect
             val firstSentence = pages.getOrNull(pagerState.currentPage)?.firstOrNull()?.startSentence ?: 0
             onPageInfo(pagerState.currentPage + 1, pages.size, firstSentence)
         }

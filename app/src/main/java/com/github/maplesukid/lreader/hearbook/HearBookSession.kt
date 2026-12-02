@@ -178,6 +178,9 @@ object HearBookSession {
     private var workerJob: Job? = null
     private var gen = 0
 
+    @Volatile private var savedAudioChapter: Int = -1
+    @Volatile private var savedAudioGroup: Int = 0
+
     // ---------------- 初始化 ----------------
 
     fun init(context: Context) {
@@ -265,6 +268,7 @@ object HearBookSession {
 
     /** 朗读选项（跳过括号等）变化：重算签名，旧音频按新规则重新生成 */
     fun onAudioOptionChanged() {
+        invalidateWorkers()
         scope.launch {
             sig = prepareSig()
             _tasks.value = emptyMap()
@@ -272,8 +276,20 @@ object HearBookSession {
             _status.value = "朗读选项已更新，旧音频会按新规则重新生成"
         }
     }
+    /** 让在途合成任务全部作废：清空音频、改朗读选项时用 */
+    private fun invalidateWorkers() {
+        synchronized(lock) {
+            gen += 1
+            pending.clear()
+            runningPrio = null
+        }
+        workerJob?.cancel()
+        workerJob = null
+    }
+
     /** 清空音频文件后，把内存里的"任务/已完成"状态也清掉，避免界面还显示已完成 */
     fun clearAudioState() {
+        invalidateWorkers()
         _tasks.value = emptyMap()
         _ready.value = emptySet()
         _play.update { it.copy(generated = 0, readyGroups = playBase) }
@@ -309,6 +325,9 @@ object HearBookSession {
             var meta = r.readMeta(id) ?: return@launch
             groupSize = meta.groupSize
             firstGroupSize = if (meta.firstGroupSize > 0) meta.firstGroupSize else 120
+            val ap = progress?.audioProgress(id)
+            savedAudioChapter = ap?.first ?: -1
+            savedAudioGroup = ap?.second ?: 0
             sig = prepareSig()
             _book.value = r.readMeta(id) ?: meta
             curCh = -1
@@ -399,7 +418,10 @@ object HearBookSession {
 
         player?.reset()
         curCh = chapter
-        playBase = autoPlayGroup?.coerceAtLeast(0) ?: 0
+        // 没显式指定起点时，听书模式下回到上次听到的组（不自动出声，点播放才响）
+        val resumeGroup = autoPlayGroup
+            ?: if (hearOn && chapter == savedAudioChapter && savedAudioGroup > 0) savedAudioGroup else null
+        playBase = resumeGroup?.coerceAtLeast(0) ?: 0
         loadedCount = 0
         readyGroups = playBase
         generatedCount = 0
@@ -1049,7 +1071,7 @@ object HearBookSession {
                 if (metas.size % 5 == 0) r.writeGroups(bid, ch, metas)
                 if (durMs > 0) haveAudio++
                 publishTask(ch, haveAudio, total, TaskState.RUNNING)
-                onGroupReady(ch, i, file, durMs)
+                onGroupReady(ch, i, file, durMs, myGen, bid, mySig)
                 if (ch == curCh) {
                     generatedCount = haveAudio
                     _play.update { it.copy(generated = haveAudio) }
@@ -1134,8 +1156,15 @@ object HearBookSession {
 
     // ---------------- 回调 ----------------
 
-    private fun onGroupReady(ch: Int, group: Int, file: File, durMs: Int) {
+    private fun onGroupReady(
+        ch: Int, group: Int, file: File, durMs: Int,
+        expectGen: Int, expectBook: String, expectSig: String,
+    ) {
         if (ch != curCh) return
+        // 快速切书时旧书的合成回调可能晚到：gen/book/sig 任一变化都丢弃
+        synchronized(lock) {
+            if (gen != expectGen || bookId != expectBook || sig != expectSig) return
+        }
         // 播放列表从 playBase 开始连续追加，前面的组不占位
         if (group == playBase + loadedCount) {
             player?.append(file)

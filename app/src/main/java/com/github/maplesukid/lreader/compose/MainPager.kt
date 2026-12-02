@@ -24,7 +24,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.BottomAppBarScrollBehavior
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,7 +72,7 @@ val LocalOverlayController =
     ExperimentalMaterial3Api::class
 )
 @Composable
-fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
+fun AnimatedContentScope.MainPager() {
     // 首页固定为「书架」
     val pagerState =
         rememberPagerState(initialPage = 0) { PagerDestination.routes.size }
@@ -102,6 +102,9 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
 
     // 是否已经进了某本书（目录或正文）——进了就隐藏底栏
     val inBook by com.github.maplesukid.lreader.hearbook.HearBookSession.book
+        .collectAsState()
+    // 真正在阅读页才隐藏底栏；只在书架/设置里打开过书不算
+    val readerOpen by com.github.maplesukid.lreader.hearbook.HearBookSession.reader
         .collectAsState()
 
     CompositionLocalProvider(
@@ -141,7 +144,7 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
                     FixedBottomBar(
                         current = pagerState.currentPage,
                         // 进入书的目录/正文后底栏隐藏，阅读更沉浸
-                        visible = subPage == SettingsSubPage.NONE && inBook == null,
+                        visible = subPage == SettingsSubPage.NONE && (inBook == null || readerOpen == null),
                         onSelect = { idx ->
                             subPage = SettingsSubPage.NONE
                             // 瞬时切换：两个页面都不轻，动画切换会拖着逐帧重组，发虚发卡
@@ -151,7 +154,7 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
                 }
             ) { paddingValues ->
                 val bottomPad =
-                    if (subPage == SettingsSubPage.NONE && inBook == null)
+                    if (subPage == SettingsSubPage.NONE && (inBook == null || readerOpen == null))
                         paddingValues.calculateBottomPadding() else 0.dp
                 HorizontalPager(
                     modifier = Modifier
@@ -251,7 +254,7 @@ private fun SubPageBackButton(onBack: () -> Unit) {
     ) {
         Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
             Icon(
-                Icons.Filled.ArrowBack,
+                Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "返回",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )

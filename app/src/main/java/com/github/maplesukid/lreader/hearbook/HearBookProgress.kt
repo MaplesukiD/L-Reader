@@ -44,18 +44,12 @@ class HearBookProgress(context: Context) {
 
     /** 权威写入口：charOffset 定位，sentenceIndex 仅缓存 */
     suspend fun saveTextPos(bookId: String, chapter: Int, charOffset: Int, sentenceIndex: Int) {
-        val old = dao.progress(bookId)
-        dao.upsertProgress(
-            ProgressEntity(
-                bookId = bookId,
-                chapterIndex = chapter,
-                charOffset = charOffset.coerceAtLeast(0),
-                sentenceIndex = sentenceIndex.coerceAtLeast(0),
-                percent = old?.percent ?: 0f,
-                lastAudioGroup = old?.lastAudioGroup ?: 0,
-                audioChapter = old?.audioChapter ?: 0,
-                updatedAt = System.currentTimeMillis(),
-            )
+        dao.mergeTextProgress(
+            bookId = bookId,
+            chapter = chapter,
+            charOffset = charOffset.coerceAtLeast(0),
+            sentenceIndex = sentenceIndex.coerceAtLeast(0),
+            now = System.currentTimeMillis(),
         )
     }
 
@@ -105,8 +99,7 @@ class HearBookProgress(context: Context) {
             )
         )
         // 当前章的百分比顺手镜像到 progress.percent，避免两处对不上
-        val p = dao.progress(bookId)
-        if (p != null && p.chapterIndex == chapter) dao.upsertProgress(p.copy(percent = v.toFloat()))
+        dao.mergePercent(bookId, chapter, v.toFloat(), System.currentTimeMillis())
     }
 
     suspend fun chapterPercent(bookId: String, chapter: Int): Int =
@@ -115,19 +108,11 @@ class HearBookProgress(context: Context) {
     // ---------------- 播放进度 ----------------
 
     suspend fun saveAudio(bookId: String, chapter: Int, group: Int) {
-        val old = dao.progress(bookId)
-        dao.upsertProgress(
-            ProgressEntity(
-                bookId = bookId,
-                // 文字位置归 chapterIndex，音频位置归 audioChapter，两者互不覆盖
-                chapterIndex = old?.chapterIndex ?: chapter,
-                charOffset = old?.charOffset ?: 0,
-                sentenceIndex = old?.sentenceIndex ?: 0,
-                percent = old?.percent ?: 0f,
-                lastAudioGroup = group.coerceAtLeast(0),
-                audioChapter = chapter,
-                updatedAt = System.currentTimeMillis(),
-            )
+        dao.mergeAudioProgress(
+            bookId = bookId,
+            chapter = chapter,
+            group = group.coerceAtLeast(0),
+            now = System.currentTimeMillis(),
         )
     }
 

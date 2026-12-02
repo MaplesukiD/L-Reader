@@ -30,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -117,12 +116,11 @@ private fun MainScreen(finish: () -> Unit) {
         LocalNavController provides navController,
         LocalDrawerState provides drawerState,
     ) {
-        val sharedVM: SharedViewModel = viewModel()
         NavHost(
             navController = navController,
             startDestination = "main"
         ) {
-            composable("main") { MainPager(sharedVM) }
+            composable("main") { MainPager() }
         }
     }
 }

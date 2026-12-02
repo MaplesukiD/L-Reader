@@ -65,6 +65,39 @@ abstract class HearBookDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertProgress(progress: ProgressEntity)
 
+    /**
+     * 文字进度：只改文字相关列，读改写在同一事务里，避免和音频进度互相覆盖。
+     */
+    @Transaction
+    open suspend fun mergeTextProgress(
+        bookId: String, chapter: Int, charOffset: Int, sentenceIndex: Int, now: Long,
+    ) {
+        val old = progress(bookId) ?: ProgressEntity(bookId, 0, 0, 0, 0f, 0, 0, now)
+        upsertProgress(
+            old.copy(
+                chapterIndex = chapter,
+                charOffset = charOffset,
+                sentenceIndex = sentenceIndex,
+                updatedAt = now,
+            )
+        )
+    }
+
+    /** 音频进度：只改 audioChapter / lastAudioGroup */
+    @Transaction
+    open suspend fun mergeAudioProgress(bookId: String, chapter: Int, group: Int, now: Long) {
+        val old = progress(bookId) ?: ProgressEntity(bookId, 0, 0, 0, 0f, 0, 0, now)
+        upsertProgress(old.copy(lastAudioGroup = group, audioChapter = chapter, updatedAt = now))
+    }
+
+    /** 章内百分比：只改 percent，且仅当仍在同一章 */
+    @Transaction
+    open suspend fun mergePercent(bookId: String, chapter: Int, percent: Float, now: Long) {
+        val old = progress(bookId) ?: return
+        if (old.chapterIndex != chapter) return
+        upsertProgress(old.copy(percent = percent, updatedAt = now))
+    }
+
     // ---------------- chapter_read ----------------
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

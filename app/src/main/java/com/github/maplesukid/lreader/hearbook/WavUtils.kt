@@ -13,6 +13,24 @@ object WavUtils {
     fun writeWav(file: File, pcm: ByteArray, sampleRate: Int, channels: Int = 1) {
         file.parentFile?.mkdirs()
         val sr = if (sampleRate <= 0) 16000 else sampleRate
+        // 先写 .tmp 再 rename：进程被杀不会留下半截 wav 被当成有效缓存
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        try {
+            writeTo(tmp, pcm, sr, channels)
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun writeTo(file: File, pcm: ByteArray, sr: Int, channels: Int) {
         file.outputStream().use { out ->
             val dataLen = pcm.size
             val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)

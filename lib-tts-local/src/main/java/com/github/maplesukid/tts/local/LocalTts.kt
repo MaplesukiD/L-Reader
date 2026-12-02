@@ -65,5 +65,5 @@ interface LocalTts {
     /** 请求停止当前合成：在下一个音频块边界生效。 */
     fun cancel()
 
-    fun release()
+    suspend fun release()
 }

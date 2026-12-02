@@ -217,7 +217,6 @@ implementation(libs.media3.session)
 
     implementation 'me.rosuh:AndroidFilePicker:1.0.1'
 
-    implementation(libs.hanlp)
 
 
     implementation(libs.bundles.about)

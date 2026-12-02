@@ -136,8 +136,17 @@ class HearBookRepository(context: Context) {
     private fun staleDir(bookId: String, chapter: Int): File =
         File(bookDir(bookId), "a$chapter.old")
 
-    fun isAudioFileOk(file: File): Boolean =
-        file.exists() && file.length() > 200L
+    fun isAudioFileOk(file: File): Boolean {
+        if (!file.exists() || file.length() <= 244L) return false
+        return try {
+            file.inputStream().use { ins ->
+                val h = ByteArray(12)
+                ins.read(h) == 12 && String(h, 0, 4) == "RIFF" && String(h, 8, 4) == "WAVE"
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun deleteTree(f: File) {
         if (!f.exists()) return

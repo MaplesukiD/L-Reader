@@ -1,5 +1,7 @@
 package com.github.maplesukid.lreader.hearbook
 
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * 章页数表：流式扩充的「已读 / 全书页数」。
  *
@@ -10,15 +12,15 @@ package com.github.maplesukid.lreader.hearbook
  *  - 用户往回翻也会补表 → 越读越准；排版参数变化清表重来。
  */
 object ChapterPages {
-    private val tables = HashMap<String, MutableMap<Int, Int>>()
+    private val tables = ConcurrentHashMap<String, ConcurrentHashMap<Int, Int>>()
 
-    fun pagesOf(bookId: String): Map<Int, Int> = tables.getOrPut(bookId) { mutableMapOf() }
+    fun pagesOf(bookId: String): Map<Int, Int> = tables[bookId] ?: emptyMap()
 
     fun has(bookId: String, chapter: Int): Boolean = tables[bookId]?.containsKey(chapter) == true
 
     fun put(bookId: String, chapter: Int, pages: Int) {
         if (pages <= 0) return
-        tables.getOrPut(bookId) { mutableMapOf() }[chapter] = pages
+        tables.computeIfAbsent(bookId) { ConcurrentHashMap() }[chapter] = pages
     }
 
     fun clear(bookId: String) {

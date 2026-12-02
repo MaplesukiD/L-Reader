@@ -116,10 +116,11 @@ class SherpaTtsEngine(
         cancelled = true
     }
 
-    override fun release() {
+    override suspend fun release() {
         idleJob?.cancel()
         idleJob = null
-        releaseLoaded()
+        // 等正在跑的 generate 结束再释放 native，避免 use-after-free
+        mutex.withLock { releaseLoaded() }
         _state.value = EngineState.Idle
     }
 

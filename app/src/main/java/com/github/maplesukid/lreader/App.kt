@@ -20,7 +20,6 @@ import com.github.maplesukid.compose.widgets.AsyncCircleImageSettings
 import com.github.maplesukid.database.hearbook.HearBookDatabase
 import com.github.maplesukid.lreader.App.Companion.context
 import com.github.maplesukid.lreader.constant.AppConst
-import com.github.maplesukid.lreader.model.hanlp.HanlpManager
 import com.petterp.floatingx.FloatingX
 import com.petterp.floatingx.compose.enableComposeSupport
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -65,12 +64,6 @@ class App : Application() {
         )
 
 
-        GlobalScope.launch {
-            HanlpManager.initDir(
-                context.getExternalFilesDir("hanlp")?.absolutePath
-                    ?: "/data/data/$packageName/files/hanlp"
-            )
-        }
     }
 
     @SuppressLint("UnspecifiedImmutableFlag")
