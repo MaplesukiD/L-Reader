@@ -37,10 +37,10 @@ def appVersionCode = (int) (buildTime() / 60)
 
 android {
     compileSdk libs.versions.compileSdk.get().toInteger()
-    namespace 'com.github.jing332.tts_server_android'
+    namespace 'com.github.maplesukid.lreader'
 
     defaultConfig {
-        applicationId 'com.github.jing332.tts_server_android'
+        applicationId 'com.github.maplesukid.lreader'
         minSdk libs.versions.minSdk.get().toInteger()
         targetSdk libs.versions.targetSdk.get().toInteger()
         versionCode appVersionCode
