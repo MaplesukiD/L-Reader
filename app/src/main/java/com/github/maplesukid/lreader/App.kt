@@ -58,6 +58,11 @@ class App : Application() {
         // 一期不兼容旧数据：一次性清掉旧的 systts.db 与文件时代的 hearbook 目录
         HearBookDatabase.cleanupLegacy(this)
 
+        // 上次进程被杀留下的半成品导入（chapterCount == 0）在这里清掉
+        GlobalScope.launch {
+            runCatching { HearBookDatabase.get(this@App).dao().cleanupIncompleteImports() }
+        }
+
         // 退到后台：没开「后台播放」就暂停，别让声音在后台继续
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) {

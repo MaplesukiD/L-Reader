@@ -3,7 +3,7 @@ package com.github.maplesukid.lreader.hearbook
 import android.content.Context
 import com.github.maplesukid.database.entities.hearbook.AnnotationEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
-import com.github.maplesukid.database.entities.hearbook.ProgressEntity
+import com.github.maplesukid.database.entities.hearbook.AudioProgressEntity
 import com.github.maplesukid.database.hearbook.hdb
 import com.github.maplesukid.tts.local.TtsModels
 import kotlinx.coroutines.flow.first
@@ -108,24 +108,24 @@ class HearBookProgress(context: Context) {
     // ---------------- 播放进度 ----------------
 
     suspend fun saveAudio(bookId: String, chapter: Int, group: Int) {
-        dao.mergeAudioProgress(
-            bookId = bookId,
-            chapter = chapter,
-            group = group.coerceAtLeast(0),
-            now = System.currentTimeMillis(),
+        dao.upsertAudioProgress(
+            AudioProgressEntity(
+                bookId = bookId,
+                chapter = chapter,
+                group = group.coerceAtLeast(0),
+                updatedAt = System.currentTimeMillis(),
+            )
         )
     }
 
-    /** 音频位置（章 + 组）；audioChapter 与 lastAudioGroup 都是 0 = 还没播过 */
-    suspend fun audioProgress(bookId: String): Pair<Int, Int>? {
-        val p = dao.progress(bookId) ?: return null
-        if (p.audioChapter == 0 && p.lastAudioGroup == 0) return null
-        return p.audioChapter to p.lastAudioGroup
-    }
+    /** 收听位置（章 + 组）；没有记录 = 还没播过 */
+    suspend fun audioProgress(bookId: String): Pair<Int, Int>? =
+        dao.audioProgress(bookId)?.let { it.chapter to it.group }
 
     /** 清空一本书的进度（不是删书，删书走 HearBookRepository.deleteBook 的级联） */
     suspend fun clearBook(bookId: String) {
         dao.deleteProgress(bookId)
+        dao.deleteAudioProgressOfBook(bookId)
         dao.deleteChapterReadsOfBook(bookId)
     }
 

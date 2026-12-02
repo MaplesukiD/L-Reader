@@ -52,9 +52,18 @@ data class ProgressEntity(
     /** 仅渲染缓存，不参与定位 */
     val sentenceIndex: Int,
     val percent: Float,
-    val lastAudioGroup: Int,
-    /** 独立音频章号：和文字章号解耦，0 = 还没播过（由 HearBookProgress 判定） */
-    val audioChapter: Int = 0,
+    val updatedAt: Long,
+)
+
+/**
+ * 收听进度：和阅读进度彻底分开。
+ * 阅读位置在 progress（章 + 字符偏移），收听位置在这里（章 + 组）。
+ */
+@Entity(tableName = "audio_progress")
+data class AudioProgressEntity(
+    @PrimaryKey val bookId: String,
+    val chapter: Int,
+    val group: Int,
     val updatedAt: Long,
 )
 

@@ -8,6 +8,7 @@ import androidx.room.Transaction
 import com.github.maplesukid.database.entities.hearbook.AnnotationEntity
 import com.github.maplesukid.database.entities.hearbook.AudioChapterEntity
 import com.github.maplesukid.database.entities.hearbook.AudioGroupEntity
+import com.github.maplesukid.database.entities.hearbook.AudioProgressEntity
 import com.github.maplesukid.database.entities.hearbook.BookEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterIndexRow
@@ -76,7 +77,7 @@ abstract class HearBookDao {
     open suspend fun mergeTextProgress(
         bookId: String, chapter: Int, charOffset: Int, sentenceIndex: Int, now: Long,
     ) {
-        val old = progress(bookId) ?: ProgressEntity(bookId, 0, 0, 0, 0f, 0, 0, now)
+        val old = progress(bookId) ?: ProgressEntity(bookId, 0, 0, 0, 0f, now)
         upsertProgress(
             old.copy(
                 chapterIndex = chapter,
@@ -85,13 +86,6 @@ abstract class HearBookDao {
                 updatedAt = now,
             )
         )
-    }
-
-    /** 音频进度：只改 audioChapter / lastAudioGroup */
-    @Transaction
-    open suspend fun mergeAudioProgress(bookId: String, chapter: Int, group: Int, now: Long) {
-        val old = progress(bookId) ?: ProgressEntity(bookId, 0, 0, 0, 0f, 0, 0, now)
-        upsertProgress(old.copy(lastAudioGroup = group, audioChapter = chapter, updatedAt = now))
     }
 
     /** 章内百分比：只改 percent，且仅当仍在同一章 */
@@ -201,6 +195,7 @@ abstract class HearBookDao {
     open suspend fun deleteBookCascade(bookId: String) {
         deleteAudioGroupsOfBook(bookId)
         deleteAudioChaptersOfBook(bookId)
+        deleteAudioProgressOfBook(bookId)
         deleteAnnotationsOfBook(bookId)
         deleteChapterReadsOfBook(bookId)
         deleteProgress(bookId)
@@ -222,6 +217,34 @@ abstract class HearBookDao {
 
     @Query("DELETE FROM progress WHERE bookId = :bookId")
     abstract suspend fun deleteProgress(bookId: String)
+
+    // ---------------- audio_progress（收听进度，独立表） ----------------
+
+    @Query("SELECT * FROM audio_progress WHERE bookId = :bookId")
+    abstract suspend fun audioProgress(bookId: String): AudioProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertAudioProgress(e: AudioProgressEntity)
+
+    @Query("DELETE FROM audio_progress WHERE bookId = :bookId")
+    abstract suspend fun deleteAudioProgressOfBook(bookId: String)
+
+    @Query("DELETE FROM audio_progress WHERE bookId = :bookId AND chapter = :chapter")
+    abstract suspend fun deleteAudioProgressOfChapter(bookId: String, chapter: Int)
+
+    @Query("DELETE FROM audio_progress")
+    abstract suspend fun deleteAllAudioProgress()
+
+    // ---------------- 导入半成品清理 ----------------
+
+    @Query("SELECT id FROM book WHERE chapterCount = 0")
+    abstract suspend fun incompleteBookIds(): List<String>
+
+    /** 进程被杀时可能留下 chapterCount == 0 的半成品书，启动时清掉 */
+    @Transaction
+    open suspend fun cleanupIncompleteImports() {
+        for (id in incompleteBookIds()) deleteBookCascade(id)
+    }
 
     @Query("DELETE FROM chapter WHERE bookId = :bookId")
     abstract suspend fun deleteChapters(bookId: String)

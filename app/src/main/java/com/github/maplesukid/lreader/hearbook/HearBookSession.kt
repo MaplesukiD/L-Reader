@@ -661,6 +661,9 @@ object HearBookSession {
     }
 
     fun pause() {
+        // 清掉「等音频就绪后自动开播 / 连播」的意图，否则暂停后组准备好会自己响
+        pendingSeek = null
+        waitingNext = false
         player?.pause()
     }
 
@@ -1028,7 +1031,7 @@ object HearBookSession {
             val chapterT0 = SystemClock.elapsedRealtime()
 
             for (i in ranges.indices) {
-                if (shouldAbort(myGen, bid, ch)) {
+                if (shouldAbort(myGen, bid, ch, i)) {
                     HearBookLog.warn(
                         "合成",
                         "第${ch + 1}章 中断于组${i + 1}/$total，已完成 $haveAudio 组"
@@ -1037,7 +1040,8 @@ object HearBookSession {
                     publishTask(ch, haveAudio, total, TaskState.QUEUED)
                     // 被更高优先级抢占：把本章按原优先级放回队列，从断点继续；
                     // 会话重置/切书则不回队（gen 或 bookId 已变）
-                    if (synchronized(lock) { gen == myGen && bookId == bid }) {
+                    // 已有同章新请求（比如远跳）时别再补一个旧起点，交给队列里的新起点
+                    if (synchronized(lock) { gen == myGen && bookId == bid && !pending.containsKey(ch) }) {
                         request(ch, req.prio, i)
                     }
                     return
@@ -1124,7 +1128,7 @@ object HearBookSession {
         }
     }
 
-    private fun shouldAbort(myGen: Int, bid: String, ch: Int): Boolean = synchronized(lock) {
+    private fun shouldAbort(myGen: Int, bid: String, ch: Int, curGroup: Int): Boolean = synchronized(lock) {
         if (gen != myGen) {
             HearBookLog.warn("合成", "第${ch + 1}章 中断：会话已重置（切书/停止/关听书）")
             return true
@@ -1146,8 +1150,10 @@ object HearBookSession {
             }
         }
         val best = bestReq ?: return false
-        // 同一章又被请求：只升级优先级，不打断
+        // 同一章又被请求
         if (bestKey == runningChapter) {
+            // 远距离前跳：让出 worker 从新起点重启，别排队等它一路生成过去
+            if (best.startFrom > curGroup + 1) return true
             pending.remove(bestKey)
             runningPrio = best.prio
             return false

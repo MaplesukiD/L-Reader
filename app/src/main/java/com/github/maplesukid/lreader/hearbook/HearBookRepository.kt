@@ -189,6 +189,7 @@ class HearBookRepository(context: Context) {
     /** 清掉所有书的所有音频（不动书和阅读进度） */
     suspend fun clearAllAudio() {
         bumpAudioGeneration()
+        dao.deleteAllAudioProgress()
         for (b in dao.books().first()) clearAudioRows(b.id)
         for (book in root().listFiles().orEmpty()) {
             for (d in book.listFiles().orEmpty()) {
@@ -612,6 +613,7 @@ class HearBookRepository(context: Context) {
     suspend fun clearChapterAudio(bookId: String, chapter: Int) {
         bumpAudioGeneration()
         resetChapterAudioRows(bookId, chapter)
+        dao.deleteAudioProgressOfChapter(bookId, chapter)
         deleteTree(audioDir(bookId, chapter))
         deleteTree(staleDir(bookId, chapter))
     }
@@ -619,6 +621,7 @@ class HearBookRepository(context: Context) {
     suspend fun clearAudio(bookId: String) {
         bumpAudioGeneration()
         clearAudioRows(bookId)
+        dao.deleteAudioProgressOfBook(bookId)
         for (f in bookDir(bookId).listFiles().orEmpty()) {
             if (f.name.startsWith("a")) deleteTree(f)
         }

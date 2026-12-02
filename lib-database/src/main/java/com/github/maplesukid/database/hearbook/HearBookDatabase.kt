@@ -8,6 +8,7 @@ import com.github.maplesukid.database.dao.HearBookDao
 import com.github.maplesukid.database.entities.hearbook.AnnotationEntity
 import com.github.maplesukid.database.entities.hearbook.AudioChapterEntity
 import com.github.maplesukid.database.entities.hearbook.AudioGroupEntity
+import com.github.maplesukid.database.entities.hearbook.AudioProgressEntity
 import com.github.maplesukid.database.entities.hearbook.BookEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
@@ -24,7 +25,7 @@ import splitties.init.appCtx
  * - 不建外键、不用 CASCADE；删除只走 [HearBookDao.deleteBookCascade]。
  */
 @Database(
-    version = 1,
+    version = 2,
     exportSchema = false,
     entities = [
         BookEntity::class,
@@ -35,6 +36,7 @@ import splitties.init.appCtx
         DailyStatsEntity::class,
         AudioChapterEntity::class,
         AudioGroupEntity::class,
+        AudioProgressEntity::class,
     ],
 )
 abstract class HearBookDatabase : RoomDatabase() {
@@ -57,7 +59,10 @@ abstract class HearBookDatabase : RoomDatabase() {
                 context.applicationContext,
                 HearBookDatabase::class.java,
                 DB_NAME,
-            ).allowMainThreadQueries().build().also { instance = it }
+            ).allowMainThreadQueries()
+                // 自用项目、无历史用户：版本升级直接重建，不做迁移
+                .fallbackToDestructiveMigration()
+                .build().also { instance = it }
         }
 
         /**
