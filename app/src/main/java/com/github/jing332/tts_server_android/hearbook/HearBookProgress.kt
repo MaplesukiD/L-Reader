@@ -5,6 +5,7 @@ import com.github.jing332.database.entities.hearbook.AnnotationEntity
 import com.github.jing332.database.entities.hearbook.ChapterReadEntity
 import com.github.jing332.database.entities.hearbook.ProgressEntity
 import com.github.jing332.database.hearbook.hdb
+import com.github.jing332.tts.local.TtsModels
 import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -409,5 +410,26 @@ class HearBookProgress(context: Context) {
 
     fun setSkipBrackets(on: Boolean) {
         sp.edit().putBoolean("skip_brackets", on).apply()
+    }
+
+    // ---------------- 朗读音色 ----------------
+
+    fun ttsModel(): String = sp.getString("tts_model", TtsModels.MELO) ?: TtsModels.MELO
+
+    fun setTtsModel(v: String) {
+        sp.edit().putString("tts_model", v).apply()
+    }
+
+    fun ttsVoice(): Int = sp.getInt("tts_voice", 0)
+
+    fun setTtsVoice(v: Int) {
+        sp.edit().putInt("tts_voice", v).apply()
+    }
+
+    /** 对白音色；-1 = 关闭多角色 */
+    fun dialogVoice(): Int = sp.getInt("tts_dialog_voice", -1)
+
+    fun setDialogVoice(v: Int) {
+        sp.edit().putInt("tts_dialog_voice", v).apply()
     }
 }

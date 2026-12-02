@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.github.jing332.tts.local.TtsModels
 
 /**
  * 听书会话：进程级单例，音频状态不依赖 Composable。
@@ -191,6 +192,9 @@ object HearBookSession {
         tts = t
         player = p
         progress = pr
+        ttsModel = pr.ttsModel()
+        ttsVoice = pr.ttsVoice()
+        dialogVoice = pr.dialogVoice()
 
         // 一次性迁移：老版本默认听书模式开，现在默认纯阅读。
         // 只在首次启动时强制压一次，之后完全听用户的（手动改过就尊重手动值）
@@ -227,8 +231,35 @@ object HearBookSession {
     @Volatile
     private var engineReady: Boolean = false
 
-    /** 当前朗读音色（一期固定内置 Melo） */
-    val voiceLabel: String get() = "Melo（内置）"
+    /** 当前朗读音色 */
+    @Volatile private var ttsModel: String = TtsModels.MELO
+    @Volatile private var ttsVoice: Int = 0
+    @Volatile private var dialogVoice: Int = -1
+
+    val voiceLabel: String
+        get() = "${TtsModels.byId(ttsModel).name} · ${TtsModels.voiceName(ttsModel, ttsVoice)}"
+
+    /** 音色页读当前状态：(modelId, voiceId, dialogVoiceId) */
+    fun voiceState(): Triple<String, Int, Int> = Triple(ttsModel, ttsVoice, dialogVoice)
+
+    /** 换音色：写设置、重算签名，旧音频按新签名重新生成 */
+    fun setVoice(model: String, voice: Int, dialog: Int) {
+        if (model == ttsModel && voice == ttsVoice && dialog == dialogVoice) return
+        ttsModel = model
+        ttsVoice = voice
+        dialogVoice = dialog
+        progress?.setTtsModel(model)
+        progress?.setTtsVoice(voice)
+        progress?.setDialogVoice(dialog)
+        stopAll()
+        _status.value = "已切到「$voiceLabel」，旧音频会重新生成"
+        scope.launch {
+            sig = prepareSig()
+            _book.value = repo?.readMeta(bookId)
+            _tasks.value = emptyMap()
+            refreshReady()
+        }
+    }
 
     // ---------------- 书 ----------------
 
@@ -305,9 +336,13 @@ object HearBookSession {
     /** 一期单模型：签名只看组大小 / 括号策略 / 解析版本，与书无关 */
     private suspend fun prepareSig(): String {
         val t = tts ?: return ""
+        val skip = progress?.skipBrackets() ?: true
+        t.configure(ttsModel, ttsVoice, dialogVoice, skip)
         engineReady = t.ensure()
-        val skip = progress?.skipBrackets() ?: HearBookTts.skipBrackets
         return HearBookRepository.signature(
+            modelId = ttsModel,
+            voiceId = ttsVoice,
+            dialogVoiceId = dialogVoice,
             firstSize = firstGroupSize,
             restSize = groupSize,
             skipBrackets = skip,
