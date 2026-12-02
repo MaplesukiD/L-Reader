@@ -199,6 +199,8 @@ fun HearBookScreen(
     val hearMode by HearBookSession.hearMode.collectAsState()
     val bgPlay by HearBookSession.bgPlay.collectAsState()
     var books by remember { mutableStateOf<List<BookMeta>>(emptyList()) }
+    /** 书架「继续第 X 章」：reloadBooks 时一次性预取，别在 item 里查库 */
+    var lastReadMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
     var toast by remember { mutableStateOf("") }
     /** 正在导入：任务 + (已导入章数, 总章数)，null = 没在导入 */
     var importJob by remember { mutableStateOf<Job?>(null) }
@@ -213,7 +215,12 @@ fun HearBookScreen(
     fun reloadBooks() {
         scope.launch(Dispatchers.IO) {
             val list = repo.books()
-            withContext(Dispatchers.Main) { books = list }
+            val reads = HashMap<String, Pair<Int, Int>>(list.size)
+            for (b in list) progress.textProgress(b.id)?.let { reads[b.id] = it }
+            withContext(Dispatchers.Main) {
+                books = list
+                lastReadMap = reads
+            }
         }
     }
 
@@ -298,9 +305,8 @@ fun HearBookScreen(
                     tmp.outputStream().use { ins.copyTo(it) }
                 }
                 val name = bookNameFromUri(uri) ?: tmp.nameWithoutExtension
-                val ttsId = HearBookSession.engines().firstOrNull()?.id ?: 0L
                 val meta = repo.importTxt(
-                    tmp, name, ttsId, progress.groupSize(),
+                    tmp, name, progress.groupSize(),
                     onProgress = { done, total ->
                         // 导入进度：大书要好几秒，让用户知道在干嘛、能取消
                         importProgress = done to total
@@ -365,12 +371,8 @@ fun HearBookScreen(
                     }
                 }
                 ShelfPane(
-                // 最近阅读的排前面；没打开过的保持导入顺序（稳定排序）
-                books = remember(books) {
-                    books.sortedWith(
-                        compareByDescending<BookMeta> { progress.lastOpenAt(it.id) }
-                    )
-                },
+                // repo.books() 已经按 book.lastReadAt DESC 排序，不用再在这里重排
+                books = books,
                 hint = hint,
                 importing = importing,
                 onCancelImport = {
@@ -380,22 +382,22 @@ fun HearBookScreen(
                     toast = "已取消导入"
                 },                onOpen = { b ->
                     toast = ""
-                    progress.touchBook(b.id)
+                    scope.launch { progress.touchBook(b.id) }
                     // 点书 = 进目录，不再直接跳正文
                     HearBookSession.openBook(b.id)
                 },
                 onContinue = { b ->
                     toast = ""
-                    progress.touchBook(b.id)
+                    scope.launch { progress.touchBook(b.id) }
                     // 旁边的「继续」= 直接回到上次读到的地方
-                    val last = progress.textProgress(b.id)
+                    val last = lastReadMap[b.id]
                     if (last != null) {
                         HearBookSession.openBookChapter(b.id, last.first)
                     } else {
                         HearBookSession.openBook(b.id)
                     }
                 },
-                lastReadOf = { id -> progress.textProgress(id) },
+                lastReadOf = { id -> lastReadMap[id] },
                 coverPathOf = { id -> coverPaths[id] },
                 onPickCover = { b ->
                     pendingCover = b
@@ -446,18 +448,16 @@ fun HearBookScreen(
                 val b = book
                 if (b == null) ReadingEmptyHint()
                 else {
-                    val engineLabel = remember(b.ttsId) { HearBookSession.engineName(b.ttsId) }
                     ChapterPane(
                         book = b,
-                        engineLabel = engineLabel,
+                        engineLabel = HearBookSession.voiceLabel,
                         tasks = tasks,
                         readySet = readySet,
                         hearMode = hearMode,
                         hint = hint,
                         selectMode = selectMode,
                         selected = selected,
-                        textProgress = progress.textProgress(b.id),
-                        percentOf = { ch -> progress.chapterPercent(b.id, ch) },
+                        textProgress = lastReadMap[b.id],
                         playingChapter = play.chapter,
                         progress = progress,
                         onBack = {
@@ -550,42 +550,32 @@ fun HearBookScreen(
         )
     }
 
-    // ---------------- 引擎选择 ----------------
+    // ---------------- 朗读音色（一期只有内置 Melo，不做引擎选择）----------------
     if (showEnginePicker) {
-        val engines = remember { HearBookSession.engines() }
         AlertDialog(
             onDismissRequest = { showEnginePicker = false },
-            title = { Text("听书引擎") },
+            title = { Text("朗读音色") },
             text = {
                 Column {
-                    if (engines.isEmpty()) {
-                        Text("还没有启用的引擎。\n先到【系统TTS】添加一个（手机本地引擎或 Edge 插件）并打开启用。")
-                    } else {
-                        engines.forEach { e ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        showEnginePicker = false
-                                        HearBookSession.setEngine(e.id)
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Headphones, null,
-                                    Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(e.displayName, Modifier.weight(1f))
-                            }
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.Headphones, null,
+                            Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("Melo（内置）", Modifier.weight(1f))
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "本地引擎将在二期接入，当前先看文字。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showEnginePicker = false }) { Text("关闭") }
+                TextButton(onClick = { showEnginePicker = false }) { Text("知道了") }
             }
         )
     }
@@ -895,7 +885,7 @@ private fun BookCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${book.chapters.size} 章 · " + if (book.ttsId > 0) "已配引擎" else "未配引擎",
+                    "${book.chapters.size} 章 · 朗读音色 Melo",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -986,7 +976,6 @@ private fun ChapterPane(
     selectMode: Boolean,
     selected: Map<Int, Boolean>,
     textProgress: Pair<Int, Int>?,
-    percentOf: (Int) -> Int,
     playingChapter: Int,
     progress: HearBookProgress,
     footer: @Composable () -> Unit = {},
@@ -1003,11 +992,26 @@ private fun ChapterPane(
     onGenerateRest: () -> Unit,
     onStop: () -> Unit,
 ) {
-    // 划线列表：和目录同级的一个 tab。回到目录页会重新读盘，保证刚画的线也在
-    var annotations by remember(book.id) { mutableStateOf(progress.annotationsOf(book.id)) }
+    // 划线列表：和目录同级的一个 tab。进页面/切章后异步读库，保证刚画的线也在
+    var annotations by remember(book.id) { mutableStateOf(emptyList<HearAnnotation>()) }
+    // 每章「已读 %」：和划线一起异步读，组合期不碰数据库
+    var chapterPercents by remember(book.id) { mutableStateOf(IntArray(0)) }
     // false = 目录，true = 划线
     var showAnnotations by remember { mutableStateOf(false) }
     val paneScope = rememberCoroutineScope()
+
+    LaunchedEffect(book.id, textProgress) {
+        annotations = progress.annotationsOf(book.id)
+        val cur = textProgress?.first
+        chapterPercents = IntArray(book.chapters.size) { i ->
+            when {
+                cur == null -> 0
+                i < cur -> 100
+                i == cur -> progress.chapterPercent(book.id, i).coerceAtLeast(1)
+                else -> 0
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         HearTopBar(
@@ -1135,8 +1139,10 @@ private fun ChapterPane(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
-                                        progress.removeAnnotation(book.id, an)
-                                        annotations = progress.annotationsOf(book.id)
+                                        paneScope.launch {
+                                            progress.removeAnnotation(book.id, an)
+                                            annotations = progress.annotationsOf(book.id)
+                                        }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                             )
@@ -1146,19 +1152,8 @@ private fun ChapterPane(
                 }
             }
         } else {
-        // 章内阅读百分比只算一次（原来放在每行的 lambda 里，滚动时每帧读一次 SP）。
+        // 章内阅读百分比由上面的 LaunchedEffect 一次性读好（原先是每行打 lambda 现查库）。
         // key 里不能带 tasks：生成期间 tasks 每秒变好几次，会拖着全章目重排
-        val chapterPercents: List<Int> = remember(book.id, textProgress) {
-            book.chapters.map { c ->
-                when {
-                    textProgress == null -> 0
-                    c.index < textProgress.first -> 100
-                    c.index == textProgress.first -> percentOf(c.index).coerceAtLeast(1)
-                    else -> 0
-                }
-            }
-        }
-
         val chapterListState = rememberLazyListState()
         // 进目录：瞬间定位到当前章，不要"从第 1 章滚过来"
         LaunchedEffect(book.id) {
@@ -1455,9 +1450,10 @@ private fun ReaderPane(
     var autoPageSec by remember { mutableStateOf(progress.autoPageSec()) }
     var autoScrollSpeed by remember { mutableStateOf(progress.autoScrollSpeed()) }
     var skipBrackets by remember { mutableStateOf(progress.skipBrackets()) }
-    var dialogVoice by remember { mutableStateOf(progress.dialogVoice()) }
     /** 本书全部标注（书签/划线/笔记），抽屉列表 + 正文着色都读它 */
-    var annotations by remember { mutableStateOf(progress.annotationsOf(bookId)) }
+    var annotations by remember { mutableStateOf(emptyList<HearAnnotation>()) }
+    /** 当前章保存到第几句：LaunchedEffect 异步读，组合期不查库 */
+    var savedSentence by remember(bookId, reader.chapter) { mutableStateOf(0) }
     val paneScope = rememberCoroutineScope()
 
     // ===== 选区：长按选一句，拖两端手柄精确到字 =====
@@ -1493,12 +1489,7 @@ private fun ReaderPane(
     }.coerceIn(0, sentenceCount - 1)
     // 分页模式用真实页码，滚动模式用全书估算页码
     var pagerPage by remember { mutableStateOf(1 to 1) }
-    var pagerSentence by remember(reader.chapter) {
-        mutableStateOf(
-            progress.textProgress(bookId)
-                ?.takeIf { it.first == reader.chapter }?.second ?: 0
-        )
-    }
+    var pagerSentence by remember(reader.chapter) { mutableStateOf(0) }
     val isPaged = readMode >= 1 && !hearMode
     val context = LocalContext.current
 
@@ -1566,6 +1557,8 @@ private fun ReaderPane(
     LaunchedEffect(reader.chapter) {
         val saved = progress.textProgress(bookId)
             ?.takeIf { it.first == reader.chapter }?.second ?: 0
+        savedSentence = saved
+        pagerSentence = saved
         val target = saved.coerceIn(0, (reader.sentences.size - 1).coerceAtLeast(0))
         runCatching {
             autoScrolling = true
@@ -1863,8 +1856,7 @@ private fun ReaderPane(
                         highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                         playingHere = playingHere,
                         curSentence = curSentence,
-                        initialSentence = progress.textProgress(bookId)
-                            ?.takeIf { it.first == reader.chapter }?.second ?: 0,
+                        initialSentence = savedSentence,
                         autoPageSec = if (autoPage) autoPageSec else 0,
                         pageMode = readMode,
                         paraGap = paraGap,
@@ -2155,7 +2147,6 @@ private fun ReaderPane(
                         ) ?: "",
                         time = System.currentTimeMillis(),
                     )
-                    progress.addAnnotation(bookId, an)
                     // 划了多少、存在哪：反馈划线位置不对时，直接对照这条日志
                     HearBookLog.info(
                         "标注",
@@ -2163,7 +2154,10 @@ private fun ReaderPane(
                                 "段${lo.paragraph} 字${lo.char} → 段${hi.paragraph} 字${hi.char}" +
                                 "（共${selText.length}字）"
                     )
-                    annotations = progress.annotationsOf(bookId)
+                    paneScope.launch {
+                        progress.addAnnotation(bookId, an)
+                        annotations = progress.annotationsOf(bookId)
+                    }
                     clearSelection()
                 },
                 onCopy = {
@@ -2196,7 +2190,6 @@ private fun ReaderPane(
             autoPageSec = autoPageSec,
             autoScrollSpeed = autoScrollSpeed,
             skipBrackets = skipBrackets,
-            dialogVoice = dialogVoice,
             chapter = reader.chapter,
             chapterTitles = chapterTitles,
             playing = play.playing,
@@ -2231,12 +2224,6 @@ private fun ReaderPane(
             },
             onPrevChapter = { HearBookSession.prevChapter() },
             onNextChapter = { HearBookSession.nextChapter() },
-            onDialogVoice = { v ->
-                dialogVoice = v
-                progress.setDialogVoice(v)
-                HearBookTts.dialogVoice = v
-                HearBookTts.invalidate()
-            },
             onNightToggle = {
                 themeIdx = if (themeIdx == 2) 0 else 2
                 progress.setReadTheme(themeIdx)

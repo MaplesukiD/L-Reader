@@ -8,9 +8,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * 阅读 / 收听时长统计（秒表模型：区间结算，误差 ≤15 秒）。
@@ -20,11 +22,15 @@ import kotlinx.coroutines.flow.map
  *  - 正在播放 → 计入「收听」
  *  - 没在播放但屏幕在前台 → 计入「阅读」
  *  - 退到后台先结算一次，避免统计串味
+ *
+ * 落库走 [HearBookProgress.addReadSeconds] / [HearBookProgress.addListenSeconds]，
+ * 它们现在是 suspend（daily_stats 表），所以结算用组合作用域起协程，不阻塞 UI。
  */
 @Composable
 fun ReadingStatsTracker(bookId: String) {
     val context = LocalContext.current
     val progress = remember { HearBookProgress(context) }
+    val scope = rememberCoroutineScope()
 
     var screenActive by remember { mutableStateOf(true) }
     var lastTick by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
@@ -38,10 +44,11 @@ fun ReadingStatsTracker(bookId: String) {
         val dt = ((now - lastTick) / 1000).toInt()
         lastTick = now
         if (dt <= 0) return
-        if (playing) {
-            progress.addListenSeconds(bookId, dt)
-        } else if (screenActive) {
-            progress.addReadSeconds(bookId, dt)
+        val listening = playing
+        val reading = screenActive
+        scope.launch {
+            if (listening) progress.addListenSeconds(bookId, dt)
+            else if (reading) progress.addReadSeconds(bookId, dt)
         }
     }
 

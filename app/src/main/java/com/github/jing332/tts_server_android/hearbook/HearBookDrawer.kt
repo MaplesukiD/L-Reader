@@ -91,7 +91,6 @@ fun ReaderDrawer(
     autoPageSec: Int,
     autoScrollSpeed: Float,
     skipBrackets: Boolean,
-    dialogVoice: String,
     chapter: Int,
     chapterTitles: List<String>,
     playing: Boolean,
@@ -120,7 +119,6 @@ fun ReaderDrawer(
     onSleep: (Int) -> Unit,
     onNightToggle: () -> Unit,
     onSkipBrackets: (Boolean) -> Unit,
-    onDialogVoice: (String) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onSeekTo: (group: Int, offsetMs: Int) -> Unit,
@@ -177,7 +175,6 @@ fun ReaderDrawer(
                     playing = playing,
                     sleepMinutes = sleepMinutes,
                     skipBrackets = skipBrackets,
-                    dialogVoice = dialogVoice,
                     onFontSize = onFontSize,
                     onLineHeight = onLineHeight,
             paraGap = paraGap,
@@ -193,7 +190,6 @@ fun ReaderDrawer(
                     onTogglePlay = onTogglePlay,
                     onSleep = onSleep,
                     onSkipBrackets = onSkipBrackets,
-                    onDialogVoice = onDialogVoice,
                 )
             }
 
@@ -357,7 +353,6 @@ private fun SettingsLayer(
     playing: Boolean,
     sleepMinutes: Int,
     skipBrackets: Boolean,
-    dialogVoice: String,
     onFontSize: (Int) -> Unit,
     onLineHeight: (Int) -> Unit,
     paraGap: Int,
@@ -373,7 +368,6 @@ private fun SettingsLayer(
     onTogglePlay: () -> Unit,
     onSleep: (Int) -> Unit,
     onSkipBrackets: (Boolean) -> Unit,
-    onDialogVoice: (String) -> Unit,
 ) {
     var fontDialog by remember { mutableStateOf(false) }
 
@@ -502,28 +496,6 @@ private fun SettingsLayer(
         // 听书专属：翻页动画不做（默认选项会抽搐），这里整个去掉
         if (!hearMode && readMode >= 1) {
             // 目前只提供系统默认滑动效果，不画自定义动画
-        }
-
-        // 听书专属：多角色朗读
-        if (hearMode) {
-            Spacer(Modifier.height(12.dp))
-            Text("多角色朗读", style = MaterialTheme.typography.labelMedium)
-            Text(
-                "引号里的对白用另一个声音念（需 Edge 引擎）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Chip("关闭", dialogVoice.isEmpty()) { onDialogVoice("") }
-                com.github.jing332.database.entities.systts.source.EdgeTtsSource.PRESET_VOICES
-                    .forEach { (id, label) ->
-                        Chip(label.substringBefore(" ·"), dialogVoice == id) { onDialogVoice(id) }
-                    }
-            }
         }
 
         Spacer(Modifier.height(12.dp))

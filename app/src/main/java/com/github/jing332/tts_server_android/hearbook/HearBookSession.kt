@@ -2,10 +2,6 @@ package com.github.jing332.tts_server_android.hearbook
 
 import android.content.Context
 import android.os.SystemClock
-import com.github.jing332.tts.CachedEngineManager
-import com.github.jing332.database.dbm
-import com.github.jing332.database.entities.systts.SystemTtsV2
-import com.github.jing332.database.entities.systts.TtsConfigurationDTO
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,7 +143,7 @@ object HearBookSession {
     // 当前书/签名
     @Volatile private var bookId: String = ""
     @Volatile private var sig: String = ""
-    @Volatile private var groupSize: Int = 120
+    @Volatile private var groupSize: Int = 400
     @Volatile private var hearOn: Boolean = true
 
     // 当前打开的章
@@ -188,7 +184,7 @@ object HearBookSession {
         val app = context.applicationContext
         appContext = app
         val r = HearBookRepository(app)
-        val t = HearBookTts(app)
+        val t = HearBookTts()
         val p = HearBookPlayer(app)
         val pr = HearBookProgress(app)
         repo = r
@@ -215,34 +211,7 @@ object HearBookSession {
             _status.value = "播放出错：$msg"
         }
         HearBookLog.info("启动", "听书模块就绪")
-        runCatching {
-            com.github.jing332.tts.TtsTrace.log(
-                "PID=${android.os.Process.myPid()} UID=${android.os.Process.myUid()} pkg=${app.packageName}"
-            )
-        }
-        installAudioWatcher(app)
-
         // 把 TTS 全链路追踪接进 App 内日志页：没有 adb 也能看到"谁在念"
-        runCatching {
-            com.github.jing332.tts.TtsTrace.listener = { msg ->
-                HearBookLog.info("追踪", msg)
-            }
-        }
-
-        // 自检：本 App 若是默认系统TTS，听书引擎绝不能选「本App/系统默认」
-        // 否则会 TextToSpeech -> SystemTtsService -> 直接播放 -> speak 自己念自己
-        val defTts = runCatching {
-            android.provider.Settings.Secure.getString(
-                app.contentResolver, "tts_default_synth"
-            ) ?: ""
-        }.getOrDefault("")
-        if (defTts.startsWith(app.packageName)) {
-            HearBookLog.warn(
-                "环境",
-                "本 App 是默认系统TTS：听书引擎请选具体手机引擎或 Edge 插件，别选「系统默认/本App」"
-            )
-        }
-
         main.launch {
             combine(p.curGroup, p.positionMs, p.playing) { g, pos, playing ->
                 Triple(g, pos, playing)
@@ -254,12 +223,12 @@ object HearBookSession {
 
     val isInited: Boolean get() = repo != null
 
-    fun engines(): List<SystemTtsV2> = runCatching {
-        dbm.systemTtsV2.allEnabled.filter { it.config is TtsConfigurationDTO }
-    }.getOrDefault(emptyList())
+    /** 本地引擎是否可用：一期（NotReadyTts 占位）恒为 false，音频生成整体降级 */
+    @Volatile
+    private var engineReady: Boolean = false
 
-    fun engineName(id: Long): String =
-        engines().firstOrNull { it.id == id }?.displayName ?: "未选择引擎"
+    /** 当前朗读音色（一期固定内置 Melo） */
+    val voiceLabel: String get() = "Melo（内置）"
 
     // ---------------- 书 ----------------
 
@@ -298,28 +267,17 @@ object HearBookSession {
         scope.launch {
             val r = repo ?: return@launch
             var meta = r.readMeta(id) ?: return@launch
-            if (meta.ttsId <= 0L) {
-                val first = engines().firstOrNull()?.id
-                if (first != null) {
-                    meta = meta.copy(ttsId = first)
-                    r.writeMeta(meta)
-                }
-            }
-            // 老书是 120 字一组（太慢）：自动升到 400，旧音频按新签名重新生成
-            if (meta.groupSize <= 120) {
-                meta = meta.copy(groupSize = 400, firstGroupSize = 120)
-                r.writeMeta(meta)
-                HearBookLog.info("升级", "「${meta.name}」组大小 120 -> 400，旧音频会重新生成")
-            }
             groupSize = meta.groupSize
             firstGroupSize = if (meta.firstGroupSize > 0) meta.firstGroupSize else 120
-            sig = prepareSig(meta.ttsId)
+            sig = prepareSig()
             _book.value = r.readMeta(id) ?: meta
             curCh = -1
             refreshReady()
-            _status.value =
-                if (meta.ttsId > 0) "共 ${meta.chapters.size} 章 · 引擎：${engineName(meta.ttsId)}"
-                else "先去【系统TTS】里配置一个引擎，再回来听书"
+            _status.value = if (engineReady) {
+                "共 ${meta.chapters.size} 章 · 朗读音色：$voiceLabel"
+            } else {
+                "共 ${meta.chapters.size} 章 · 本地引擎将在二期接入，当前只能阅读"
+            }
         }
     }
 
@@ -340,43 +298,20 @@ object HearBookSession {
         _status.value = ""
     }
 
-    /** 换引擎：旧音频签名失效，按新引擎重新生成 */
-    fun setEngine(ttsId: Long) {
-        stopAll()
-        _play.value = PlayState()
-        _reader.value = null
-        curCh = -1
-        scope.launch {
-            val r = repo ?: return@launch
-            val meta = r.readMeta(bookId) ?: return@launch
-            r.writeMeta(meta.copy(ttsId = ttsId))
-            sig = prepareSig(ttsId)
-            _book.value = r.readMeta(bookId)
-            _tasks.value = emptyMap()
-            refreshReady()
-            _status.value = "已切到「${engineName(ttsId)}」，旧音频会按新引擎重生成"
-        }
-    }
-
     fun refreshBooksOnly() {
-        _book.value = repo?.readMeta(bookId)
+        scope.launch { _book.value = repo?.readMeta(bookId) }
     }
 
-    private suspend fun prepareSig(ttsId: Long): String {
+    /** 一期单模型：签名只看组大小 / 括号策略 / 解析版本，与书无关 */
+    private suspend fun prepareSig(): String {
         val t = tts ?: return ""
-        if (ttsId <= 0L) return ""
-        return try {
-            t.ensure(ttsId)
-            val s = HearBookRepository.signature(ttsId, firstGroupSize, groupSize, t.voiceKey)
-            com.github.jing332.tts.TtsTrace.log(
-                "SIG ttsId=$ttsId first=$firstGroupSize rest=$groupSize voice=${t.voiceKey} => $s"
-            )
-            s
-        } catch (e: Exception) {
-            _status.value = e.message ?: "引擎不可用"
-            HearBookLog.error("引擎", "初始化 ttsId=$ttsId 失败：${e.message}")
-            ""
-        }
+        engineReady = t.ensure()
+        val skip = progress?.skipBrackets() ?: HearBookTts.skipBrackets
+        return HearBookRepository.signature(
+            firstSize = firstGroupSize,
+            restSize = groupSize,
+            skipBrackets = skip,
+        )
     }
 
     /** refreshReady 结果缓存：签名和音频版本都没变就不重新读盘 */
@@ -433,7 +368,6 @@ object HearBookSession {
             if (curCh != chapter) return@launch
             val (sents, paras) = TxtParser.splitByParagraph(ch.content)
             val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
-                .let { if (HearBookTts.dialogVoice.isNotBlank()) TxtParser.splitRangesBySpeaker(it, sents) else it }
             if (curCh != chapter) return@launch
             curSentences = sents
             curRanges = ranges
@@ -470,7 +404,6 @@ object HearBookSession {
                 val idx = want.first - playBase
                 if (idx in 0 until loadedCount) {
                     pendingSeek = null
-                    tracePlay("openChapter.autoPlay")
                     player?.seekInGroup(idx, want.second.toLong())
                     player?.play()
                     ensureService()
@@ -482,6 +415,12 @@ object HearBookSession {
                 _status.value = "阅读模式：${ch.title}"
                 return@launch
             }
+            if (!engineReady) {
+                // 不许卡在「合成中」：占位引擎没有可等的音频，直接退回可阅读状态
+                _play.update { it.copy(preparing = false) }
+                _status.value = "本地引擎将在二期接入：先看文字，暂不出声"
+                return@launch
+            }
             val allReady = generatedCount >= ranges.size
             _status.value = if (allReady) "「${ch.title}」音频已备好（${ranges.size} 组），点播放"
             else "「${ch.title}」先看着，音频后台生成中…"
@@ -490,15 +429,6 @@ object HearBookSession {
             request(chapter, Prio.HIGH, playBase)
             if (allReady) prefetchFrom(chapter)
             enforcePoolLater(chapter)
-        }
-    }
-
-    /** 所有会出声的入口都记一笔，日志里一眼能看出是谁按的播放 */
-    private fun tracePlay(reason: String) {
-        runCatching {
-            com.github.jing332.tts.TtsTrace.log(
-                "PLAY reason=$reason ch=$curCh group=${_play.value.curGroup}"
-            )
         }
     }
 
@@ -532,7 +462,8 @@ object HearBookSession {
 
     /** 阅读位置落盘：统一出口，UI 不直接操作 prefs */
     fun saveReadingPosition(chapter: Int, sentence: Int) {
-        progress?.saveText(bookId, chapter, sentence)
+        val bid = bookId
+        scope.launch { progress?.saveText(bid, chapter, sentence) }
     }
 
     /**
@@ -556,11 +487,6 @@ object HearBookSession {
             }
             val (sents, paras) = TxtParser.splitByParagraph(ch.content)
             val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
-                .let {
-                    if (HearBookTts.dialogVoice.isNotBlank())
-                        TxtParser.splitRangesBySpeaker(it, sents)
-                    else it
-                }
             r.touchChapter(bookId, chapter)
             withContext(Dispatchers.Main) {
                 _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras, atEnd = atEnd)
@@ -595,7 +521,6 @@ object HearBookSession {
             val chapter = r.readChapter(bookId, ch) ?: return@launch
             val (s, paras) = TxtParser.splitByParagraph(chapter.content)
             val g = TxtParser.groupSentencesAdaptive(s, firstGroupSize, groupSize)
-                .let { if (HearBookTts.dialogVoice.isNotBlank()) TxtParser.splitRangesBySpeaker(it, s) else it }
             curSentences = s
             curRanges = g
             curParagraphs = paras
@@ -628,7 +553,11 @@ object HearBookSession {
             return
         }
         if (sig.isEmpty()) {
-            _status.value = "还没选好引擎：先到【系统TTS】配一个，再回来切引擎"
+            _status.value = "本书还没准备好音频签名，重开一次书试试"
+            return
+        }
+        if (!engineReady) {
+            _status.value = "本地引擎将在二期接入，暂时只能阅读"
             return
         }
         val ch = curCh
@@ -640,9 +569,9 @@ object HearBookSession {
             return
         }
 
-        progress?.saveAudio(bookId, ch, group)
+        val bid = bookId
+        scope.launch { progress?.saveAudio(bid, ch, group) }
         if (group < readyGroups) {
-            tracePlay("playFromGroup")
             player?.seekInGroup(group - playBase, offsetMs.toLong())
             player?.play()
             ensureService()
@@ -660,7 +589,6 @@ object HearBookSession {
         val ch = curCh
         if (ch < 0) return
         if (_play.value.readyGroups > 0 && _play.value.chapter == ch) {
-            tracePlay("resume")
             player?.play()
         } else playFromGroup(_play.value.curGroup)
         ensureService()
@@ -721,6 +649,10 @@ object HearBookSession {
     fun seekTo(group: Int, offsetMs: Int) {
         val ch = curCh
         if (ch < 0) return
+        if (!engineReady) {
+            _status.value = "本地引擎将在二期接入，暂时只能阅读"
+            return
+        }
         if (group < playBase) {
             // 往播放列表之前拖：重开本章，列表从该组开始
             openChapter(ch, group, offsetMs)
@@ -733,7 +665,8 @@ object HearBookSession {
             return
         }
         player?.seekInGroup(group - playBase, offsetMs.toLong())
-        progress?.saveAudio(bookId, ch, group)
+        val bid = bookId
+        scope.launch { progress?.saveAudio(bid, ch, group) }
     }
 
     fun seekGroup(group: Int) {
@@ -810,48 +743,17 @@ object HearBookSession {
         }
     }
 
-    /** 引擎自检：真合成一句话，检验当前引擎是否可用 */
-    suspend fun checkEngine(): String {
-        val b = _book.value ?: return "先去书架选一本书"
-        val ctx = appContext ?: return "听书模块未初始化"
-        return try {
-            val t = tts ?: HearBookTts(ctx).also { tts = it }
-            t.ensure(b.ttsId)
-            val f = File(ctx.cacheDir, "engine_check_${System.currentTimeMillis()}.wav")
-            val dur = t.synthesizeTo("这是一次引擎自检。", f)
-            val size = f.length()
-            f.delete()
-            val txt = "引擎正常：生成 ${dur}ms 音频（${size / 1024} KB）"
-            HearBookLog.info("自检", txt)
-            txt
-        } catch (e: Exception) {
-            val txt = "引擎失败：${e.message}"
-            HearBookLog.error("自检", txt)
-            txt
-        }
-    }
-
     /** 外部（音频管理页）删了文件后刷新"已完成"标记 */
     fun refreshChapters() {
         scope.launch { refreshReady() }
     }
 
-    /** 紧急停止：停播放 + 强行销毁所有 TTS 引擎（连引擎自己在念的也一起停） */
+    /** 紧急停止：停播放 + 强行销毁本地合成引擎 */
     fun panicStop() {
         stopAll()
-        runCatching { CachedEngineManager.expireAll() }
         scope.launch { runCatching { tts?.close() } }
         HearBookLog.warn("急停", "已停止播放并销毁 TTS 引擎")
         _status.value = "已停止所有声音"
-    }
-
-    /**
-     * 记录我们创建的每一个 TextToSpeech 客户端绑到了哪个引擎。
-     * 如果看到 engine='' 且本 App 是默认引擎，就说明音频请求会绕回自己。
-     */
-    private fun installAudioWatcher(app: Context) {
-        // 占位：AudioPlaybackConfiguration 的 pid/uid 是 @SystemApi，普通 App 读不到，
-        // 真正的追踪改在 AndroidTtsEngine.init() 里做（TTS-INIT 日志）。
     }
 
     fun setHearMode(on: Boolean) {
@@ -898,7 +800,11 @@ object HearBookSession {
             return
         }
         if (sig.isEmpty()) {
-            _status.value = "还没选引擎，先去【系统TTS】配一个"
+            _status.value = "还没准备好音频签名，重开一次书试试"
+            return
+        }
+        if (!engineReady) {
+            _status.value = "本地引擎将在二期接入，暂时不能生成音频"
             return
         }
         // 批量只生成，绝不自动出声
@@ -931,7 +837,7 @@ object HearBookSession {
     // ---------------- 任务队列 ----------------
 
     private fun request(chapter: Int, prio: Prio, startFrom: Int = 0) {
-        if (sig.isEmpty()) return
+        if (sig.isEmpty() || !engineReady) return
         synchronized(lock) {
             val old = pending[chapter]
             if (old == null || prio.ordinal <= old.prio.ordinal) {
@@ -952,7 +858,7 @@ object HearBookSession {
     }
 
     private fun kick() {
-        if (!hearOn) return
+        if (!hearOn || !engineReady) return
         synchronized(lock) {
             if (workerJob?.isActive == true) return
             workerJob = scope.launch { workerLoop() }
@@ -999,6 +905,7 @@ object HearBookSession {
     private suspend fun runChapter(ch: Int, req: Req) {
         val r = repo ?: return
         val t = tts ?: return
+        if (!engineReady) return
         val bid = bookId
         if (bid.isEmpty() || sig.isEmpty()) return
         val mySig = sig
@@ -1017,14 +924,6 @@ object HearBookSession {
             else TxtParser.splitSentences(chapter.content)
             val ranges = if (ch == curCh && curRanges.isNotEmpty()) curRanges
             else TxtParser.groupSentencesAdaptive(sentences, myFirst, mySize)
-                // 必须和 openChapter / showReader 用同一套分组规则：
-                // 开了多角色后要按旁白/对白切断，否则合成写出的第 i 组
-                // 和阅读页显示的第 i 组是两段不同的文字 → 念的和高亮的对不上。
-                .let {
-                    if (HearBookTts.dialogVoice.isNotBlank())
-                        TxtParser.splitRangesBySpeaker(it, sentences)
-                    else it
-                }
 
             if (ranges.isEmpty()) {
                 r.markChapterReady(bid, ch, mySig)
@@ -1078,9 +977,9 @@ object HearBookSession {
                 val t0 = SystemClock.elapsedRealtime()
                 val durMs: Int = if (exists) {
                     saved?.getOrNull(i)?.durMs?.takeIf { it > 0 }
-                        ?: WavUtils.durationMsOf(file, t.sampleRateHint)
+                        ?: WavUtils.durationMsOf(file, t.sampleRate)
                 } else if (text.isBlank()) {
-                    WavUtils.writeSilence(file, t.sampleRateHint, 250)
+                    WavUtils.writeSilence(file, t.sampleRate, 250)
                     250
                 } else {
                     // 「开始」日志：用来区分「没开始合成」和「合成了但卡住」
@@ -1132,8 +1031,9 @@ object HearBookSession {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 合成失败也要把「合成中」放掉，否则界面会一直转圈等一组永远不会来的音频
+            if (ch == curCh) _play.update { it.copy(preparing = false) }
             publishTaskError(ch, e.message ?: "合成失败")
-            runCatching { com.github.jing332.tts.TtsTrace.log("RUNCHAPTER FAIL ch=$ch", e) }
             HearBookLog.error("合成", "第 ${ch + 1} 章失败：${e.message}")
             _status.value = "第 ${ch + 1} 章合成失败：${e.message}"
         } finally {
@@ -1208,7 +1108,6 @@ object HearBookSession {
         val want = pendingSeek
         if (want != null && want.first < readyGroups) {
             pendingSeek = null
-            tracePlay("onGroupReady.pendingSeek")
             player?.seekInGroup(want.first - playBase, want.second.toLong())
             player?.play()
             ensureService()
@@ -1216,7 +1115,6 @@ object HearBookSession {
             _status.value = "在播：第 ${want.first + 1}/${curRanges.size} 组"
         } else if (waitingNext) {
             waitingNext = false
-            tracePlay("onGroupReady.waitingNext")
             player?.seekToGroup(loadedCount - 1)
             player?.play()
             ensureService()
@@ -1231,7 +1129,8 @@ object HearBookSession {
         HearBookLog.info("完成", "第 ${ch + 1} 章已生成（$total 组）")
         // 预取/批量生成的章也打一次访问戳：否则 LRU 淘汰会先把刚预取好的章删掉，
         // 用户顺着听下去反而要重新合成
-        runCatching { repo?.touchChapter(bookId, ch) }
+        val bid = bookId
+        scope.launch { runCatching { repo?.touchChapter(bid, ch) } }
         if (ch == curCh) {
             _play.update { it.copy(preparing = false) }
             prefetchFrom(ch)
@@ -1242,7 +1141,9 @@ object HearBookSession {
         val ch = curCh
         if (ch < 0) return
         val group = playBase + mediaIndex
-        if (group in playBase until readyGroups) progress?.saveAudio(bookId, ch, group)
+        if (group !in playBase until readyGroups) return
+        val bid = bookId
+        scope.launch { progress?.saveAudio(bid, ch, group) }
     }
 
     private fun onChapterEnded() {

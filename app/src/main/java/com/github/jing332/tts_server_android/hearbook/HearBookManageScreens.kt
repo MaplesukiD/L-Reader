@@ -111,7 +111,7 @@ private var audioCacheGen = -1
 private var audioCacheList: List<AudioItem> = emptyList()
 
 /** 扫描所有书的音频目录，返回磁盘上真实存在的每一章 */
-private fun scanAllAudio(repo: HearBookRepository): List<AudioItem> {
+private suspend fun scanAllAudio(repo: HearBookRepository): List<AudioItem> {
     val gen = HearBookRepository.audioGeneration
     if (gen == audioCacheGen) return audioCacheList
 

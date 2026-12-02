@@ -174,7 +174,17 @@ fun HearBookSettingsPane(
                 var showStats by remember { mutableStateOf(false) }
                 NavRow("阅读统计", "今日看了多久、听了多久", chevron = false) { showStats = true }
                 if (showStats) {
-                    val st = remember { HearBookProgress(context) }
+                    // daily_stats 走 Room（suspend），先在协程里读好再渲染，组合期不查库
+                    var dayRead by remember { mutableStateOf(0) }
+                    var dayListen by remember { mutableStateOf(0) }
+                    var weekRead by remember { mutableStateOf(0) }
+                    var weekListen by remember { mutableStateOf(0) }
+                    LaunchedEffect(Unit) {
+                        dayRead = progress.readSeconds(0)
+                        dayListen = progress.listenSeconds(0)
+                        weekRead = progress.weekReadSeconds()
+                        weekListen = progress.weekListenSeconds()
+                    }
                     fun fmtMin(sec: Int): String =
                         if (sec < 60) "${sec} 秒" else "${sec / 60} 分钟"
                     AlertDialog(
@@ -183,10 +193,10 @@ fun HearBookSettingsPane(
                         text = {
                             Column {
                                 Text("今天", style = MaterialTheme.typography.labelMedium)
-                                Text("阅读 ${fmtMin(st.readSeconds(0))} · 收听 ${fmtMin(st.listenSeconds(0))}")
+                                Text("阅读 ${fmtMin(dayRead)} · 收听 ${fmtMin(dayListen)}")
                                 Spacer(Modifier.height(10.dp))
                                 Text("最近 7 天", style = MaterialTheme.typography.labelMedium)
-                                Text("阅读 ${fmtMin(st.weekReadSeconds())} · 收听 ${fmtMin(st.weekListenSeconds())}")
+                                Text("阅读 ${fmtMin(weekRead)} · 收听 ${fmtMin(weekListen)}")
                             }
                         },
                         confirmButton = {
@@ -198,7 +208,6 @@ fun HearBookSettingsPane(
         }
 
         // ================= 有二级页面（带 ›）=================
-        NavRow("TTS 引擎", "选择朗读引擎、编辑音色") { onOpenSub(SettingsSubPage.TTS) }
         NavRow("章节音频", "占用、删除、导出分享") { onOpenSub(SettingsSubPage.AUDIO) }
         NavRow("生成队列", "排队中 / 生成中的章节") { onOpenSub(SettingsSubPage.QUEUE) }
         NavRow("日志", "合成、引擎、播放的错误") { onOpenSub(SettingsSubPage.LOGS) }

@@ -46,6 +46,11 @@ android {
         versionCode appVersionCode
         versionName version
 
+        // 只保留 arm64：sherpa-onnx 只提供这一个 ABI，老 32 位设备不装
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas".toString())
             arg("room.incremental", "true")
@@ -118,6 +123,11 @@ android {
         }
     }
 
+    aaptOptions {
+        // 模型文件不压缩：运行期用 AssetManager 直接读，避免解压翻倍和首启卡顿
+        noCompress 'onnx', 'fst', 'bin'
+    }
+
 
     // 分别打包APK 原版 和 dev共存版
     flavorDimensions += "version"
@@ -170,9 +180,8 @@ dependencies {
     coreLibraryDesugaring(libs.desugar)
     api(project(":lib-common"))
     implementation(project(":lib-compose"))
-    implementation(project(":lib-script"))
-    implementation(project(":lib-tts"))
-    implementation(project(":lib-server"))
+    implementation(project(":lib-database"))
+    implementation(project(":lib-tts-local"))
 
 
     implementation fileTree(include: ['*.jar', '*.aar'], dir: 'libs')
@@ -191,10 +200,6 @@ dependencies {
     implementation libs.kotlinx.serialization.json
 
     implementation(libs.bundles.markwon)
-
-
-    // Code Editor
-    implementation(libs.bundles.codeEditor)
     implementation(libs.bundles.network)
 
 
