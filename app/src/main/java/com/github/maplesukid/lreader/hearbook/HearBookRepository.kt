@@ -7,12 +7,16 @@ import com.github.maplesukid.database.entities.hearbook.BookEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
 import com.github.maplesukid.database.hearbook.hdb
 import com.github.maplesukid.tts.local.TtsModels
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
@@ -297,56 +301,132 @@ class HearBookRepository(context: Context) {
         firstGroupSize: Int = 120,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
-        val text = readTextWithEncoding(src)
-        val chapters = TxtParser.splitChapters(text)
-            .ifEmpty { listOf(HearChapter(0, "全文", text)) }
+        // 两遍流式读：第一遍只数章节标题，第二遍逐章写库。
+        // 不在内存里攒整本，几十 MB 的 txt 也只占一章 + 一行缓冲区。
+        val charset = detectCharset(src)
+        val total = countChapters(src, charset).coerceAtLeast(1)
 
         // 绝不复用旧 id：旧目录只是历史垃圾，新书一律新 UUID
         val id = UUID.randomUUID().toString()
-        val metas = ArrayList<ChapterMeta>(chapters.size)
-        val rows = ArrayList<ChapterEntity>(chapters.size)
-        for (i in chapters.indices) {
-            // 可取消：用户点「取消导入」时在下一章边界退出，事务没提交就不留半本书
-            coroutineContext.ensureActive()
-            val c = chapters[i]
-            rows += ChapterEntity(
-                bookId = id, idx = i, title = c.title, chars = c.content.length, content = c.content,
-                plannedGroups = plannedGroups(c.content, firstGroupSize, groupSize),
-            )
-            metas += ChapterMeta(
-                index = i,
-                title = c.title,
-                chars = c.content.length,
-                groupCount = rows[i].plannedGroups,
-            )
-            onProgress(i + 1, chapters.size)
-        }
-
         val now = System.currentTimeMillis()
-        dao.insertBookWithChapters(
-            book = BookEntity(
+        val metas = ArrayList<ChapterMeta>(total)
+        var totalChars = 0
+
+        dao.upsertBook(
+            BookEntity(
+                id = id, title = name, author = "", coverPath = null,
+                totalChars = 0, chapterCount = 0, importedAt = now, lastReadAt = now,
+                groupSize = groupSize, firstGroupSize = firstGroupSize,
+            )
+        )
+        try {
+            var idx = 0
+            var title = "未命名"
+            val buf = StringBuilder()
+            java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { reader ->
+                var first = true
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val raw = reader.readLine() ?: break
+                    var line = raw.trim()
+                    if (first) {
+                        line = line.trimStart('\uFEFF')
+                        first = false
+                    }
+                    if (TxtParser.isChapterTitle(line)) {
+                        if (buf.isNotEmpty()) {
+                            totalChars += writeChapter(id, idx, title, buf.toString(), firstGroupSize, groupSize, metas)
+                            idx++
+                            onProgress(idx, total)
+                            buf.setLength(0)
+                        }
+                        title = line
+                    } else if (line.isNotEmpty()) {
+                        if (buf.isNotEmpty()) buf.append('\n')
+                        buf.append(line)
+                    }
+                }
+            }
+            if (buf.isNotEmpty()) {
+                totalChars += writeChapter(id, idx, title, buf.toString(), firstGroupSize, groupSize, metas)
+                idx++
+            }
+            if (metas.isEmpty()) {
+                // 空文件兜底：留一章空「全文」，别造出一本 0 章的书
+                dao.upsertChapters(listOf(ChapterEntity(id, 0, "全文", 0, "", 0)))
+                metas += ChapterMeta(0, "全文", 0, 0)
+            }
+            dao.updateBookStats(id, totalChars, metas.size)
+            onProgress(metas.size, maxOf(total, metas.size))
+            bumpAudioGeneration()
+            return BookMeta(
                 id = id,
-                title = name,
-                author = "",
-                coverPath = null,
-                totalChars = rows.sumOf { it.chars },
-                chapterCount = rows.size,
-                importedAt = now,
-                lastReadAt = now,
+                name = name,
                 groupSize = groupSize,
                 firstGroupSize = firstGroupSize,
-            ),
-            chapters = rows,
+                parserV = TxtParser.PARSER_VERSION,
+                chapters = metas,
+            )
+        } catch (e: Throwable) {
+            // 取消/失败：删掉半本书，别在书架留残书
+            withContext(NonCancellable) { runCatching { dao.deleteBookCascade(id) } }
+            throw e
+        }
+    }
+
+    /** 一章落库 + 元信息入列，返回字数 */
+    private suspend fun writeChapter(
+        bookId: String, idx: Int, title: String, content: String,
+        firstGroupSize: Int, groupSize: Int, metas: MutableList<ChapterMeta>,
+    ): Int {
+        val text = content.trim()
+        if (text.isEmpty()) return 0
+        val planned = plannedGroups(text, firstGroupSize, groupSize)
+        dao.upsertChapters(
+            listOf(ChapterEntity(bookId, idx, title, text.length, text, planned))
         )
-        bumpAudioGeneration()
-        return BookMeta(
-            id = id,
-            name = name,
-            groupSize = groupSize,
-            firstGroupSize = firstGroupSize,
-            parserV = TxtParser.PARSER_VERSION,
-            chapters = metas,
-        )
+        metas += ChapterMeta(idx, title, text.length, planned)
+        return text.length
+    }
+
+    /** 第一遍：只数章节标题，给导入进度一个分母 */
+    private fun countChapters(src: File, charset: Charset): Int {
+        var n = 0
+        java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { r ->
+            while (true) {
+                val line = r.readLine() ?: break
+                if (TxtParser.isChapterTitle(line.trim())) n++
+            }
+        }
+        return n
+    }
+
+    /** 编码探测：BOM → UTF-8，否则用严格解码器采样判断，失败回落 GBK */
+    private fun detectCharset(src: File): Charset {
+        val n = minOf(src.length(), 8192L).toInt()
+        if (n <= 0) return Charsets.UTF_8
+        val head = ByteArray(n)
+        src.inputStream().use { it.read(head) }
+        if (n >= 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte()) {
+            return Charsets.UTF_8
+        }
+        return if (isValidUtf8(head)) Charsets.UTF_8 else Charset.forName("GBK")
+    }
+
+    private fun isValidUtf8(bytes: ByteArray): Boolean {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        // 采样末尾可能截断多字节字符：最多回退 3 字节再试
+        for (cut in 0..minOf(3, bytes.size)) {
+            try {
+                decoder.reset()
+                decoder.decode(ByteBuffer.wrap(bytes, 0, bytes.size - cut))
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
     }
 
     /** 预计组数：和运行时分组规则保持一致（首组小、之后放大） */
@@ -363,24 +443,6 @@ class HearBookRepository(context: Context) {
         return HearChapter(index, title, content)
     }
 
-    private fun readTextWithEncoding(src: File): String {
-        val bytes = src.readBytes()
-        if (bytes.isEmpty()) return ""
-        // UTF-8 BOM
-        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() &&
-            bytes[2] == 0xBF.toByte()
-        ) {
-            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
-        }
-        val utf8 = String(bytes, Charsets.UTF_8)
-        if (utf8.count { it == '\uFFFD' } == 0) return utf8
-        return try {
-            String(bytes, Charset.forName("GBK"))
-        } catch (e: Exception) {
-            HearBookLog.warn("导入", "GBK 解码失败，按 UTF-8 处理：${e.message}")
-            utf8
-        }
-    }
 
     // ---------------- 签名 / 完成标记 ----------------
 

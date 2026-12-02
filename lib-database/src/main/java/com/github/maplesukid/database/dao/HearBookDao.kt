@@ -39,6 +39,10 @@ abstract class HearBookDao {
     @Query("UPDATE book SET lastReadAt = :at WHERE id = :id")
     abstract suspend fun touchBook(id: String, at: Long)
 
+    /** 流式导入收尾：解析完才知道总字数与章数 */
+    @Query("UPDATE book SET totalChars = :chars, chapterCount = :count WHERE id = :id")
+    abstract suspend fun updateBookStats(id: String, chars: Int, count: Int)
+
     @Query("UPDATE book SET title = :title WHERE id = :id")
     abstract suspend fun renameBook(id: String, title: String)
 

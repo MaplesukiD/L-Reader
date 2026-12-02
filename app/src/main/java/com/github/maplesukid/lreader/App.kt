@@ -8,6 +8,9 @@ import android.os.Process
 import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.startActivity
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
@@ -20,6 +23,7 @@ import com.github.maplesukid.compose.widgets.AsyncCircleImageSettings
 import com.github.maplesukid.database.hearbook.HearBookDatabase
 import com.github.maplesukid.lreader.App.Companion.context
 import com.github.maplesukid.lreader.constant.AppConst
+import com.github.maplesukid.lreader.hearbook.HearBookSession
 import com.petterp.floatingx.FloatingX
 import com.petterp.floatingx.compose.enableComposeSupport
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -53,6 +57,13 @@ class App : Application() {
 
         // 一期不兼容旧数据：一次性清掉旧的 systts.db 与文件时代的 hearbook 目录
         HearBookDatabase.cleanupLegacy(this)
+
+        // 退到后台：没开「后台播放」就暂停，别让声音在后台继续
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) {
+                HearBookSession.onAppBackgrounded()
+            }
+        })
 
         AsyncCircleImageSettings.interceptor = AsyncImageInterceptor
 

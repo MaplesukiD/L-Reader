@@ -836,6 +836,15 @@ object HearBookSession {
         }
     }
 
+    /** App 退到后台：没开「后台播放」就暂停，避免声音在后台继续 */
+    fun onAppBackgrounded() {
+        if (!isInited) return
+        if (_bgPlay.value) return
+        if (!_play.value.playing) return
+        pause()
+        _status.value = "已切到后台：后台播放未开启，已暂停"
+    }
+
     /** 后台播放开关：关掉就撤前台服务，通知栏不再保活 */
     fun setBgPlay(on: Boolean) {
         progress?.setBgPlay(on)

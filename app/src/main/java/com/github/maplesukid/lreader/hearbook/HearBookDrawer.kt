@@ -25,7 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
@@ -284,7 +284,7 @@ private fun BottomDrawerBar(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        DrawerButton("目录", Icons.Rounded.List, false, onChapters)
+        DrawerButton("目录", Icons.AutoMirrored.Rounded.List, false, onChapters)
         DrawerButton(
             if (hearMode) "阅读" else "听书",
             Icons.Rounded.Headphones, false, onSwitchMode

@@ -92,6 +92,7 @@ compose-material-icons-extended = { module = "androidx.compose.material:material
 compose-material-icons-core = { module = "androidx.compose.material:material-icons-core" }
 
 lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecyle" }
+lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecyle" }
 lifecycle-viewmodel-ktx = { module = "androidx.lifecycle:lifecycle-viewmodel-ktx", version.ref = "lifecyle" }
 lifecycle-livedata-ktx = { module = "androidx.lifecycle:lifecycle-livedata-ktx", version.ref = "lifecyle" }
 
@@ -153,7 +154,7 @@ kotlin-result = { group = "com.michael-bull.kotlin-result", name = "kotlin-resul
 andorid-base = ["coreKtx", "appcompat"]
 room = ["roomRuntime", "roomKtx"]
 accompanist = ["accompanist-systemuicontroller", "accompanist-nativation-animation", "accompanist-webview", "accompanist-permissions"]
-lifecycle = ["lifecycle-runtime-compose", "lifecycle-viewmodel-ktx", "lifecycle-livedata-ktx"]
+lifecycle = ["lifecycle-runtime-compose", "lifecycle-viewmodel-ktx", "lifecycle-livedata-ktx", "lifecycle-process"]
 compose = [
     "compose-foundation", "compose-ui",
     "activity-compose", "constraintlayout-compose", "navigation-compose",
