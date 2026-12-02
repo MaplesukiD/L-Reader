@@ -69,7 +69,7 @@ class HearBookRepository(context: Context) {
     companion object {
         /** 一期固定单引擎：签名用的引擎标识 */
         const val MODEL_ID = "melo"
-        const val MODEL_VERSION = "stub"
+        const val MODEL_VERSION = "melo-v1"
         const val SAMPLE_RATE = 24000
 
         /** 音频目录变动计数，界面用它判断要不要重新扫描 */
