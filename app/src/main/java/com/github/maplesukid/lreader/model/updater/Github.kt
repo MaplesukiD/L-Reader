@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 
 
 object Github {
-    private const val repo = "jing332/tts-server-android"
+    private const val repo = "MaplesukiD/L-Reader"
 
     fun getActions(repo: String = this.repo): WorkflowRuns {
         val str = Net.get("https://api.github.com/repos/${repo}/actions/runs") {
