@@ -18,7 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.github.maplesukid.lreader.utils.requestBatteryWhitelist
 import com.github.maplesukid.lreader.BuildConfig
 import com.github.maplesukid.lreader.compose.SettingsSubPage
 import com.github.maplesukid.lreader.compose.settings.ThemeSelectionDialog
@@ -211,6 +212,8 @@ fun HearBookSettingsPane(
         NavRow("章节音频", "占用、删除、导出分享") { onOpenSub(SettingsSubPage.AUDIO) }
         NavRow("生成队列", "排队中 / 生成中的章节") { onOpenSub(SettingsSubPage.QUEUE) }
         NavRow("日志", "合成、引擎、播放的错误") { onOpenSub(SettingsSubPage.LOGS) }
+        NavRow("应用设置", "关于、帮助") { onOpenSub(SettingsSubPage.APP) }
+        NavRow("电池优化白名单", "后台听书保活") { context.requestBatteryWhitelist() }
         NavRow("主题", themeName) { themeDialog = true }
 
         // ================= 无二级页面（纯操作，放最底）=================
@@ -289,7 +292,7 @@ private fun SectionRow(title: String, expanded: Boolean, onClick: () -> Unit) {
                 modifier = Modifier.weight(1f)
             )
             Icon(
-                if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+                if (expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 null,
                 Modifier.size(20.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -401,7 +404,7 @@ private fun NavRow(
         }
         if (chevron) {
             Icon(
-                Icons.Filled.KeyboardArrowRight,
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 null,
                 Modifier.size(20.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant

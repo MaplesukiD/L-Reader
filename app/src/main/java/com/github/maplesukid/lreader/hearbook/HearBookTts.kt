@@ -92,8 +92,11 @@ class HearBookTts(context: Context) {
         }
         val chunks = ArrayList<FloatArray>(segments.size)
         var samples = 0
+        var inQuote = false
         for (seg in segments) {
-            val vid = if (dialogVoiceId >= 0 && TxtParser.isDialog(seg)) dialogVoiceId else voiceId
+            val dialog = inQuote || TxtParser.isDialog(seg)
+            inQuote = scanQuote(inQuote, seg)
+            val vid = if (dialogVoiceId >= 0 && dialog) dialogVoiceId else voiceId
             engine.speak(seg, VoiceRef(modelId, vid)) { pcm ->
                 chunks.add(pcm)
                 samples += pcm.size
@@ -116,6 +119,19 @@ class HearBookTts(context: Context) {
     }
 
     /** float PCM -> 16bit 单声道小端 */
+    /** 跨片段的引号状态：长对白被切段后，后半段仍用对白音色 */
+    private fun scanQuote(inside: Boolean, s: String): Boolean {
+        var q = inside
+        for (c in s) {
+            when (c) {
+                '“', '「', '‘' -> q = true
+                '”', '」', '’' -> q = false
+                '"' -> q = !q
+            }
+        }
+        return q
+    }
+
     private fun pcm16(chunks: List<FloatArray>, samples: Int): ByteArray {
         val out = ByteArray(samples * 2)
         var k = 0

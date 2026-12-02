@@ -104,3 +104,6 @@ object MyTools {
     }
 
 }
+
+/** 顶层包装：MyTools 里的成员扩展不能直接 import */
+fun Context.requestBatteryWhitelist() = with(MyTools) { killBattery() }

@@ -263,6 +263,15 @@ object HearBookSession {
 
     // ---------------- 书 ----------------
 
+    /** 朗读选项（跳过括号等）变化：重算签名，旧音频按新规则重新生成 */
+    fun onAudioOptionChanged() {
+        scope.launch {
+            sig = prepareSig()
+            _tasks.value = emptyMap()
+            refreshReady()
+            _status.value = "朗读选项已更新，旧音频会按新规则重新生成"
+        }
+    }
     /** 清空音频文件后，把内存里的"任务/已完成"状态也清掉，避免界面还显示已完成 */
     fun clearAudioState() {
         _tasks.value = emptyMap()
@@ -307,7 +316,7 @@ object HearBookSession {
             _status.value = if (engineReady) {
                 "共 ${meta.chapters.size} 章 · 朗读音色：$voiceLabel"
             } else {
-                "共 ${meta.chapters.size} 章 · 本地引擎将在二期接入，当前只能阅读"
+                "共 ${meta.chapters.size} 章 · 本地引擎不可用（模型加载失败），当前只能阅读"
             }
         }
     }
@@ -453,7 +462,7 @@ object HearBookSession {
             if (!engineReady) {
                 // 不许卡在「合成中」：占位引擎没有可等的音频，直接退回可阅读状态
                 _play.update { it.copy(preparing = false) }
-                _status.value = "本地引擎将在二期接入：先看文字，暂不出声"
+                _status.value = "本地引擎不可用：模型加载失败，暂不出声"
                 return@launch
             }
             val allReady = generatedCount >= ranges.size
@@ -592,7 +601,7 @@ object HearBookSession {
             return
         }
         if (!engineReady) {
-            _status.value = "本地引擎将在二期接入，暂时只能阅读"
+            _status.value = "本地引擎不可用（模型加载失败），暂时只能阅读"
             return
         }
         val ch = curCh
@@ -685,7 +694,7 @@ object HearBookSession {
         val ch = curCh
         if (ch < 0) return
         if (!engineReady) {
-            _status.value = "本地引擎将在二期接入，暂时只能阅读"
+            _status.value = "本地引擎不可用（模型加载失败），暂时只能阅读"
             return
         }
         if (group < playBase) {
@@ -839,7 +848,7 @@ object HearBookSession {
             return
         }
         if (!engineReady) {
-            _status.value = "本地引擎将在二期接入，暂时不能生成音频"
+            _status.value = "本地引擎不可用（模型加载失败），暂时不能生成音频"
             return
         }
         // 批量只生成，绝不自动出声
@@ -995,6 +1004,11 @@ object HearBookSession {
                     )
                     if (metas.isNotEmpty()) r.writeGroups(bid, ch, metas)
                     publishTask(ch, haveAudio, total, TaskState.QUEUED)
+                    // 被更高优先级抢占：把本章按原优先级放回队列，从断点继续；
+                    // 会话重置/切书则不回队（gen 或 bookId 已变）
+                    if (synchronized(lock) { gen == myGen && bookId == bid }) {
+                        request(ch, req.prio, i)
+                    }
                     return
                 }
                 val range = ranges[i]

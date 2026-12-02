@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.FlowPreview::class)
+
 package com.github.maplesukid.lreader.hearbook
 
 import android.Manifest
@@ -57,8 +59,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -548,7 +550,7 @@ fun HearBookScreen(
         )
     }
 
-    // ---------------- 朗读音色（一期只有内置 Melo，不做引擎选择）----------------
+    // ---------------- 朗读音色（Melo / Kokoro，多角色）----------------
     if (showEnginePicker) {
         var vs by remember { mutableStateOf(HearBookSession.voiceState()) }
         val curModel = com.github.maplesukid.tts.local.TtsModels.byId(vs.first)
@@ -716,7 +718,7 @@ private fun ReadingEmptyHint() {
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
-            Icons.Rounded.MenuBook, null,
+            Icons.AutoMirrored.Rounded.MenuBook, null,
             Modifier.size(44.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
         )
@@ -751,7 +753,7 @@ private fun HearTopBar(
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Rounded.KeyboardArrowLeft, contentDescription = "返回")
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "返回")
             }
         }
         Column(Modifier.weight(1f)) {
@@ -844,7 +846,7 @@ private fun ShelfPane(
 
         if (books.isEmpty()) {
             EmptyHint(
-                icon = { Icon(Icons.Rounded.MenuBook, null, Modifier.size(56.dp)) },
+                icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(56.dp)) },
                 title = "书架是空的",
                 subtitle = "点右上角 + 导入一个 txt，自动分章",
                 modifier = Modifier.weight(1f).fillMaxWidth()
@@ -978,7 +980,7 @@ private fun BookCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${book.chapters.size} 章 · 朗读音色 Melo",
+                    "${book.chapters.size} 章 · 朗读音色 ${HearBookSession.voiceLabel}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1912,7 +1914,7 @@ private fun ReaderPane(
             ) {
                 IconButton(onClick = onBack) {
                     Icon(
-                        Icons.Rounded.KeyboardArrowLeft, "返回目录",
+                        Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "返回目录",
                         tint = palette.sub
                     )
                 }
@@ -2313,6 +2315,7 @@ private fun ReaderPane(
             onSkipBrackets = { v ->
                 skipBrackets = v
                 progress.setSkipBrackets(v)
+                HearBookSession.onAudioOptionChanged()
             },
             onPrevChapter = { HearBookSession.prevChapter() },
             onNextChapter = { HearBookSession.nextChapter() },

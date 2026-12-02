@@ -48,9 +48,6 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 
 val LocalNavController = compositionLocalOf<NavHostController> { error("No nav controller") }
 val LocalDrawerState = compositionLocalOf<DrawerState> { error("No drawer state") }
-val LocalUpdateCheckTrigger =
-    staticCompositionLocalOf<MutableState<Boolean>> { mutableStateOf(false) }
-
 fun Context.asAppCompatActivity(): AppCompatActivity {
     return this as? AppCompatActivity ?: error("Context is not an AppCompatActivity")
 }
@@ -72,16 +69,6 @@ class MainActivity : ComposeActivity() {
 
         setContent {
             AppTheme {
-                var showAutoCheckUpdaterDialog by remember { mutableStateOf(false) }
-                val updateCheckTrigger = LocalUpdateCheckTrigger.current
-                if (showAutoCheckUpdaterDialog) {
-                    logger.info { "Check for update" }
-                    AutoUpdateCheckerDialog(updateCheckTrigger.value, fromGithubAction = true) {
-                        showAutoCheckUpdaterDialog = false
-                        updateCheckTrigger.value = false
-                    }
-                }
-
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) { // A13
                     val notificationPermission =
                         rememberPermissionState(permission = Manifest.permission.POST_NOTIFICATIONS)
@@ -92,11 +79,6 @@ class MainActivity : ComposeActivity() {
                     }
                 }
 
-                LaunchedEffect(Unit) {
-                    // 自用改版：默认不自动检查更新，避免启动就弹"检查更新失败"
-                    showAutoCheckUpdaterDialog = false
-                }
-
                 val excludeFromRecent by AppConfig.isExcludeFromRecent
                 LaunchedEffect(excludeFromRecent) {
                     (application.getSystemService(ACTIVITY_SERVICE) as ActivityManager).let { manager ->
@@ -104,10 +86,6 @@ class MainActivity : ComposeActivity() {
                             task?.setExcludeFromRecents(excludeFromRecent)
                         }
                     }
-                }
-
-                LaunchedEffect(updateCheckTrigger.value) {
-                    if (updateCheckTrigger.value) showAutoCheckUpdaterDialog = true
                 }
 
                 MainScreen { finish() }

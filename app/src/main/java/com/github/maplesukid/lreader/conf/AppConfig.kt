@@ -70,11 +70,6 @@ object AppConfig {
     )
 
     // 自用改版：不再连 GitHub 检查更新（仓库已经不是同一个，检查必然失败）
-    val isAutoCheckUpdateEnabled = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "isAutoCheckUpdateEnabled",
-        initialValue = false
-    )
 
     val isExcludeFromRecent = mutableDataSaverStateOf(
         dataSaverInterface = dataSaverPref,
@@ -82,11 +77,6 @@ object AppConfig {
         initialValue = false
     )
 
-    val isEdgeDnsEnabled = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "isEdgeDnsEnabled",
-        initialValue = true
-    )
 
     val testSampleText = mutableDataSaverStateOf(
         dataSaverInterface = dataSaverPref,
@@ -100,11 +90,6 @@ object AppConfig {
         initialValue = 0
     )
 
-    val filePickerMode = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "filePickerMode",
-        initialValue = 0
-    )
 
     val spinnerMaxDropDownCount = mutableDataSaverStateOf(
         dataSaverInterface = dataSaverPref,

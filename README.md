@@ -4,6 +4,9 @@
 
 导入 TXT → 自动分章 → 直接读，或者让它念给你听。
 
+> **首次构建前**先跑 `powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1`：
+> AAR 与两个语音模型共约 300MB，不入库；缺它们能编译，但听书会提示模型加载失败。
+
 ---
 
 ## 功能

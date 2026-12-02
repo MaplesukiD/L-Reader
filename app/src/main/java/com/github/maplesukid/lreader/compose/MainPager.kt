@@ -52,7 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.github.maplesukid.compose.widgets.ControlBottomBarVisibility
 import com.github.maplesukid.compose.widgets.rememberA11TouchEnabled
-import com.github.maplesukid.lreader.compose.settings.SettingsScreen
+import com.github.maplesukid.lreader.compose.settings.OtherSettingsScreen
 import com.github.maplesukid.lreader.hearbook.HearBookAudioScreen
 import com.github.maplesukid.lreader.hearbook.HearBookLogScreen
 import com.github.maplesukid.lreader.hearbook.HearBookQueueScreen
@@ -179,7 +179,7 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
                         SettingsSubPage.LOGS -> HearBookLogScreen()
                         SettingsSubPage.QUEUE -> HearBookQueueScreen()
                         SettingsSubPage.AUDIO -> HearBookAudioScreen()
-                        else -> SettingsScreen()
+                        SettingsSubPage.APP -> Column(Modifier.fillMaxSize()) { OtherSettingsScreen() }
                     }
                 }
                 SubPageBackButton(onBack = { subPage = SettingsSubPage.NONE })
