@@ -27,6 +27,9 @@ object HearBookSession {
 
     enum class TaskState { QUEUED, RUNNING, READY, FAILED }
 
+    /** 播放状态机：播放/暂停/等待音频/空闲只在这里转换 */
+    enum class PlaybackPhase { Idle, Preparing, Playing, Paused, WaitingAudio, Ended }
+
     data class ChapterTask(
         val chapter: Int,
         val done: Int,
@@ -48,8 +51,7 @@ object HearBookSession {
 
     data class PlayState(
         val chapter: Int = -1,
-        val playing: Boolean = false,
-        val preparing: Boolean = false,
+        val phase: PlaybackPhase = PlaybackPhase.Idle,
         val curGroup: Int = 0,
         /** 当前播到第几句（句级高亮用），-1 表示还没定位到句 */
         val curSentence: Int = -1,
@@ -67,7 +69,11 @@ object HearBookSession {
         val groupBaseMs: Int = 0,
         /** 本章已生成音频的总时长 */
         val knownMs: Int = 0,
-    )
+    ) {
+        val playing: Boolean get() = phase == PlaybackPhase.Playing
+        val preparing: Boolean
+            get() = phase == PlaybackPhase.Preparing || phase == PlaybackPhase.WaitingAudio
+    }
 
     private const val PREFETCH_AHEAD = 5
 
@@ -415,7 +421,11 @@ object HearBookSession {
         generatedCount = 0
         pendingSeek = autoPlayGroup?.let { it to autoPlayOffsetMs }
         waitingNext = false
-        _play.value = PlayState(chapter = chapter, preparing = hearOn, playBase = playBase)
+        _play.value = PlayState(
+            chapter = chapter,
+            phase = if (hearOn) PlaybackPhase.Preparing else PlaybackPhase.Paused,
+            playBase = playBase,
+        )
 
         scope.launch {
             val ch = r.readChapter(bookId, chapter) ?: return@launch
@@ -461,7 +471,7 @@ object HearBookSession {
                     player?.seekInGroup(idx, want.second.toLong())
                     player?.play()
                     ensureService()
-                    _play.update { it.copy(preparing = false) }
+                    _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
                 }
             }
 
@@ -471,7 +481,7 @@ object HearBookSession {
             }
             if (!engineReady) {
                 // 不许卡在「合成中」：占位引擎没有可等的音频，直接退回可阅读状态
-                _play.update { it.copy(preparing = false) }
+                _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
                 _status.value = "本地引擎不可用：模型加载失败，暂不出声"
                 return@launch
             }
@@ -629,11 +639,11 @@ object HearBookSession {
             player?.seekInGroup(group - playBase, offsetMs.toLong())
             player?.play()
             ensureService()
-            _play.update { it.copy(playing = true, preparing = false) }
+            _play.update { it.copy(phase = PlaybackPhase.Playing) }
             _status.value = "在播：第 ${group + 1}/${curRanges.size} 组"
         } else {
             pendingSeek = group to offsetMs
-            _play.update { it.copy(preparing = true) }
+            _play.update { it.copy(phase = PlaybackPhase.WaitingAudio) }
             _status.value = "正在生成第 ${group + 1} 组，好了就从这里出声…"
             request(ch, AudioTaskManager.Prio.HIGH, group)
         }
@@ -653,6 +663,9 @@ object HearBookSession {
         pendingSeek = null
         waitingNext = false
         player?.pause()
+        _play.update {
+            it.copy(phase = if (it.chapter >= 0) PlaybackPhase.Paused else PlaybackPhase.Idle)
+        }
     }
 
     // ---------------- 切页断点续播 ----------------
@@ -717,7 +730,7 @@ object HearBookSession {
         }
         if (group >= readyGroups) {
             pendingSeek = group to offsetMs
-            _play.update { it.copy(preparing = true) }
+            _play.update { it.copy(phase = PlaybackPhase.WaitingAudio) }
             request(ch, AudioTaskManager.Prio.HIGH, group)
             return
         }
@@ -747,7 +760,11 @@ object HearBookSession {
         player?.stop()
         // 停止就别在前台挂着了
         appContext?.let { HearBookPlaybackService.stopService(it) }
-        _play.value = PlayState(chapter = curCh, totalGroups = curRanges.size)
+        _play.value = PlayState(
+            chapter = curCh,
+            phase = if (curCh >= 0) PlaybackPhase.Paused else PlaybackPhase.Idle,
+            totalGroups = curRanges.size,
+        )
         _tasks.update { m ->
             m.filterValues { it.state == TaskState.READY }
         }
@@ -1025,7 +1042,7 @@ object HearBookSession {
             } else {
                 // 跳段生成：本章不完整，标记回"未完成"，下次从头补
                 publishTask(ch, haveAudio, total, TaskState.QUEUED)
-                if (ch == curCh) _play.update { it.copy(preparing = false) }
+                if (ch == curCh) _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
                 prefetchFrom(ch)
             }
             HearBookLog.info(
@@ -1039,7 +1056,7 @@ object HearBookSession {
             throw e
         } catch (e: Exception) {
             // 合成失败也要把「合成中」放掉，否则界面会一直转圈等一组永远不会来的音频
-            if (ch == curCh) _play.update { it.copy(preparing = false) }
+            if (ch == curCh) _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
             publishTaskError(ch, e.message ?: "合成失败")
             HearBookLog.error("合成", "第 ${ch + 1} 章失败：${e.message}")
             _status.value = "第 ${ch + 1} 章合成失败：${e.message}"
@@ -1083,14 +1100,14 @@ object HearBookSession {
             player?.seekInGroup(want.first - playBase, want.second.toLong())
             player?.play()
             ensureService()
-            _play.update { it.copy(preparing = false) }
+            _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
             _status.value = "在播：第 ${want.first + 1}/${curRanges.size} 组"
         } else if (waitingNext) {
             waitingNext = false
             player?.seekToGroup(loadedCount - 1)
             player?.play()
             ensureService()
-            _play.update { it.copy(preparing = false) }
+            _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
         }
     }
 
@@ -1104,7 +1121,7 @@ object HearBookSession {
         val bid = bookId
         scope.launch { runCatching { repo?.touchChapter(bid, ch) } }
         if (ch == curCh) {
-            _play.update { it.copy(preparing = false) }
+            _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
             prefetchFrom(ch)
         }
     }
@@ -1127,7 +1144,7 @@ object HearBookSession {
 
         if (readyGroups < total) {
             waitingNext = true
-            _play.update { it.copy(preparing = true) }
+            _play.update { it.copy(phase = PlaybackPhase.WaitingAudio) }
             _status.value = "等后面音频生成…"
             return
         }
@@ -1177,8 +1194,13 @@ object HearBookSession {
             for (i in 0 until minOf(group, durations.size)) base += durations[i]
         }
 
+        val nextPhase = when {
+            playing -> PlaybackPhase.Playing
+            st.phase == PlaybackPhase.Playing -> PlaybackPhase.Paused
+            else -> st.phase
+        }
         val next = st.copy(
-            playing = playing,
+            phase = nextPhase,
             curGroup = group,
             curSentence = sentence,
             groupBaseMs = base,
