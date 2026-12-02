@@ -8,7 +8,7 @@
 > 现已独立演进：交互层重做、数据改 Room、在线 TTS 半边全部移除，只保留本地离线合成。
 > 早期基础设施来自原作者，详见下方[致谢](#致谢)。
 
-- 仓库：<https://github.com/MaplesukiD/tts-server-android>（`compose` 分支）
+- 仓库：<https://github.com/MaplesukiD/L-Reader>
 - 许可证：MIT
 
 ---
