@@ -4,7 +4,6 @@
 
     <property name="LOG_DIR" value="/storage/emulated/0/Android/data/${PACKAGE_NAME}/files/log" />
 
-
     <appender name="logcat" class="ch.qos.logback.classic.android.LogcatAppender">
         <tagEncoder>
             <pattern>%logger{12}</pattern>
@@ -14,7 +13,7 @@
         </encoder>
     </appender>
 
-    <!-- Create a file appender for TRACE-level messages -->
+    <!-- 崩溃日志单独一份，方便直接导出 -->
     <appender name="CrashLog" class="ch.qos.logback.core.FileAppender">
         <file>${LOG_DIR}/crash.log</file>
 
@@ -39,25 +38,9 @@
         </rollingPolicy>
     </appender>
 
-    <appender name="SystemTTS" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <file>${LOG_DIR}/system_tts.log</file>
-        <encoder>
-            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} | %-5level | %msg%n</pattern>
-        </encoder>
-
-        <filter class="com.github.maplesukid.lreader.SysttsFilter" />
-        <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
-            <!-- daily rollover period -->
-            <fileNamePattern>${LOG_DIR}/system_tts_%d.log</fileNamePattern>
-
-            <maxHistory>1</maxHistory>
-        </rollingPolicy>
-    </appender>
-
     <root level="TRACE">
         <appender-ref ref="logcat" />
         <appender-ref ref="CrashLog" />
         <appender-ref ref="Log" />
-        <appender-ref ref="SystemTTS" />
     </root>
 </configuration>

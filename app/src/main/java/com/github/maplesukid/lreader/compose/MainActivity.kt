@@ -38,7 +38,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.github.maplesukid.common.utils.toast
 import com.github.maplesukid.lreader.R
-import com.github.maplesukid.lreader.compose.nav.NavRoutes
 import com.github.maplesukid.lreader.compose.theme.AppTheme
 import com.github.maplesukid.lreader.conf.AppConfig
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
@@ -143,9 +142,9 @@ private fun MainScreen(finish: () -> Unit) {
         val sharedVM: SharedViewModel = viewModel()
         NavHost(
             navController = navController,
-            startDestination = NavRoutes.MainPager.id
+            startDestination = "main"
         ) {
-            composable(NavRoutes.MainPager.id) { MainPager(sharedVM) }
+            composable("main") { MainPager(sharedVM) }
         }
     }
 }

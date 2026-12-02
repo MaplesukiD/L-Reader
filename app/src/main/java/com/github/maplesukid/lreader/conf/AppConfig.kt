@@ -112,10 +112,5 @@ object AppConfig {
         initialValue = 20
     )
 
-    val lastReadHelpDocumentVersion = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "lastReadHelpDocumentVersion",
-        initialValue = 0
-    )
 
 }

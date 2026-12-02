@@ -85,7 +85,7 @@ fun AnimatedContentScope.MainPager(sharedVM: SharedViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 设置页的二级入口：0 无，1 TTS 引擎，2 日志，3 应用设置
+    // 设置页的二级入口：0 无，2 日志，4 生成队列，5 章节音频
     var subPage by remember { mutableStateOf(SettingsSubPage.NONE) }
 
     // 二级页打开时，返回键/侧滑返回 = 回上一级，而不是退出 App

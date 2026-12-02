@@ -16,7 +16,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import com.github.maplesukid.common.utils.clearWebViewData
 import com.github.maplesukid.common.utils.toast
 import com.github.maplesukid.lreader.R
 import com.github.maplesukid.lreader.compose.AboutDialog
@@ -65,15 +64,4 @@ internal fun ColumnScope.OtherSettingsScreen() {
         }
     )
 
-
-    BasePreferenceWidget(
-        onClick = {
-            context.clearWebViewData()
-            context.toast(R.string.clear_cache_ok)
-        },
-        title = { Text(stringResource(R.string.clear_web_data)) },
-        icon = {
-            Icon(Icons.Default.CleaningServices, null)
-        }
-    )
 }

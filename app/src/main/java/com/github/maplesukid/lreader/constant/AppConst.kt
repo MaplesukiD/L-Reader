@@ -20,8 +20,6 @@ object AppConst {
     val externalCacheDir by lazy { checkNotNull(App.context.externalCacheDir) { "externalCacheDir == null" } }
 
 
-    var isSysTtsLogEnabled = true
-    var isServerLogEnabled = false
 
     @OptIn(ExperimentalSerializationApi::class)
     val jsonBuilder by lazy {

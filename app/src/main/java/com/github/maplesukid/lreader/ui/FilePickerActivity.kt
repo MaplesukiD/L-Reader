@@ -331,7 +331,7 @@ class FilePickerActivity : ComposeActivity() {
 
     @Parcelize
     data class RequestSaveFile(
-        val fileName: String = "ttsrv-file.json",
+        val fileName: String = "lreader-file.json",
         val fileMime: String = "text/*",
 
         // 大数据使用Binder传递 这里只是负责临时存取
