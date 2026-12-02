@@ -51,7 +51,7 @@ class CrashHandler(val context: Context) : Thread.UncaughtExceptionHandler {
                 "崩溃详情：\n${e.stackTraceToString()}"
 
         runOnUI {
-            ClipboardUtils.copyText("TTS-Server崩溃日志", log)
+            ClipboardUtils.copyText("L-Reader 崩溃日志", log)
             context.longToast("已将日志复制到剪贴板")
         }
     }
