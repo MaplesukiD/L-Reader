@@ -48,7 +48,7 @@ private fun PreviewAppUpdateDialog() {
 fun AppUpdateActionDialog(onDismissRequest: () -> Unit, result: AppUpdateChecker.ActionResult) {
     val context = LocalContext.current
     fun openDownloadUrl(url: String) {
-        ClipboardUtils.copyText("TTS Server", url)
+        ClipboardUtils.copyText("L-Reader", url)
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
     AppDialog(onDismissRequest = onDismissRequest, title = {
@@ -97,7 +97,7 @@ fun AppUpdateDialog(
 ) {
     val context = LocalContext.current
     fun openDownloadUrl(url: String) {
-        ClipboardUtils.copyText("TTS Server", url)
+        ClipboardUtils.copyText("L-Reader", url)
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
    AppDialog(onDismissRequest = onDismissRequest,

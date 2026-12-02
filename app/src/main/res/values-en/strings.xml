@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">LeanReader</string>
-    <string name="app_name_dev">D·TTS Server</string>
+    <string name="app_name">L-Reader</string>
+    <string name="app_name_dev">L-Reader Dev</string>
     <string name="app_switch">Switch</string>
     <string name="help">Help</string>
     <string name="warning">Warning</string>
@@ -44,11 +44,6 @@
     <string name="label_result">Result: </string>
     <string name="label_audio_sample_rate">Audio sample rate(hz): </string>
     <string name="label_port">Port: </string>
-    <string name="systts_api_edge">Microsoft Edge - Read aloud API</string>
-    <string name="systts_state_idle">TTS Idle</string>
-    <string name="systts_state_synthesizing">TTS synthesizing</string>
-    <string name="systts_service">System TTS Service</string>
-    <string name="systts_split_long_sentences">Split long sentences (Only Chinese)</string>
     <string name="system_not_support_please_manual_set">The system does not support it, please do it manually</string>
     <string name="service_started">Service started</string>
     <string name="service_closed">Service closed</string>
@@ -102,55 +97,20 @@
     <string name="audition_text">Sample text</string>
     <!-- 替换管理 -->
     <string name="replace_rule_manager">Replace rule manager</string>
-    <string name="systts_replace_add_rule">Add replace rule</string>
-    <string name="systts_replace_rule">Replace rule</string>
     <string name="replacement">Replace with</string>
-    <string name="systts_replace_insert_pinyin">Insert pinyin tone</string>
-    <string name="systts_replace_use_regex">Use regular expressions</string>
     <!-- 系统TTS 设置 -->
-    <string name="systts_set_dialogue_min_match_word_count">Set Chinese length for dialogue</string>
-    <string name="systts_set_dialogue_min_info">The number of Chinese characters (including Chinese symbols) in the character\'s dialogue,
-        that is, only when it is greater than or equal to this value, it will be read as a dialogue, otherwise the narration will be used.</string>
     <string name="request_timeout">Request timeout</string>
     <string name="request_timeout_summary">After the waiting time for requesting audio exceeds the set value, the request will be canceled and retried automatically.</string>
-    <string name="systts_http_edit_title">Edit custom TTS</string>
-    <string name="systts_http_request_header">Http Request header</string>
-    <string name="systts_sample_test_text">click the button on the right to test and play</string>
-    <string name="systts_decode_audio">Decode audio</string>
-    <string name="systts_add_ms_tts">Add built-in TTS</string>
-    <string name="systts_add_custom_tts">Add custom TTS</string>
     <string name="off_multi_voice_use_global">Please turn off the multi-voice option to use single-voice model</string>
     <string name="use_dns_lookup_ip">Use DNS to resolve the API IP</string>
     <string name="pref_edge_dns_summary">Instead of the built-in Beijing(China) Microsoft cloud node</string>
     <string name="pref_title_global_edge">Edge API</string>
-    <string name="systts_multi_voice_option">Multi-Voice(aside/dialogue)</string>
-    <string name="systts_use_internal_audio_player">Use built-in player</string>
-    <string name="systts_in_app_play_info_html">&lt;DATA&gt;<![CDATA[        After the option is turned on, the <b>audio player built into the application</b> will be used directly instead of being played by the system TTS component.
-<br>As there is no need for manual decoding and the sampling rate can also be changed during playback, this solution can solve issues with <b>multiple speech sampling rates</b> and <b>some devices webm format</b> playback problems.
-<br><br>However, there are compatibility issues with direct playback:
-<br> - Because the original audio is not sent to the system is TTS component, if the caller of the TTS uses a caching and then playback mechanism, rather than system playback, it will result in an empty audio cache and unexpected playback.
-<br> - Raw format is still not supported and must use system playback.
-<br> - Performance is slightly lower compared to system playback.
-<br> - Due to the internal player having no audio buffer, there will be a delay of several hundred milliseconds between <b>paragraphs</b> and <b>sentences (if long sentence segmentation is enabled)</b> compared to system playback.]]>&lt;/DATA&gt;</string>
-    <string name="systts_help_secondary_locale">Select the secondary language, that is, use this language when reading aloud.</string>
-    <string name="systts_sample_rate">Sample rate（hz）</string>
-    <string name="systts_secondaryLocale">Language secondary（language skill）</string>
-    <string name="systts_voice_data_load_failed">Voice failed to load</string>
-    <string name="systts_help_sample_rate">The system TTS needs to specify the sample rate when starting to play. If [built-in player] is turned on, this option can be ignored.</string>
     <string name="voice_multiple_option">Config can multiple</string>
     <string name="voice_multiple_summary">⚠️The same reading target will no longer be excluded, and a random rotation will be used. (Single voice does not support this function)</string>
     <string name="groups_multiple">Group can multiple</string>
     <string name="groups_multiple_summary">⚠️Checking groups will no longer be mutually exclusive</string>
-    <string name="systts_test_success">Test was successful</string>
-    <string name="systts_test_success_info">Size: %1$s \nSample rate: %2$d \nMime: %3$s</string>
-    <string name="systts_http_test_msg">Audio size：%1$s \nFormat：%2$s \nSample rate：%3$d hz \nContent-Type：%4$s</string>
-    <string name="systts_please_check_multi_voice_option">Please Enable multi-voice</string>
-    <string name="systts_sample_rate_different_in_enabled_list">A different format/sample rate was detected in the enabled configuration,
-        This will cause abnormal pitch (thick or thin sound), please manually change to the same format/sampling rate or turn on the [Use built-in player] option in the upper right corner.</string>
     <string name="group_expanded">Expanded %1$s</string>
     <string name="group_collapsed">Collapsed %1$s</string>
-    <string name="systts_desc_list_count_info">%1$d items in total, ，%2$d items enabled</string>
-    <string name="systts_list_item_desc">Target %1$s，API %2$s，Property：%3$s，Format：%4$s</string>
     <string name="more_options">More options</string>
     <string name="add_group">Add group</string>
     <string name="group">Group</string>
@@ -173,31 +133,19 @@
     <string name="str_import">Import</string>
     <string name="please_choose">Please choose</string>
     <string name="config_import">Configuration import</string>
-    <string name="systts_play_params_description">Rate: %1$s, Volume: %2$s, Pitch: %3$s</string>
-    <string name="systts_ms_express_as_description">%1$s - %2$s | degree: %3$s</string>
     <string name="server_log_service_running">The service is already running, listening address: %1$s</string>
     <string name="server_log_tips">1. Click the Start button
         \n2. Open the webpage and select Configuration
         \n3. Finally, generate a link and import it to the Legado APP
         \n\n⚠️Note: The service needs to run in the background permanently when reading aloud!</string>
-    <string name="systts_log_request_audio">Request audio: %1$s</string>
-    <string name="systts_log_success">Success, size: %1$s, time: %2$s</string>
-    <string name="systts_log_failed">Failed: %1$s</string>
-    <string name="systts_log_audio_empty">Audio is empty: %1$s</string>
-    <string name="systts_log_decode_failed">Decode failed: %1$s</string>
-    <string name="systts_log_canceled">Canceled: %1$s</string>
-    <string name="systts_log_finished_playing">Finished playing: %1$s</string>
-    <string name="systts_log_start_retry">Start the %1$dth retry</string>
     <string name="unlimited">Unlimited</string>
     <string name="file">File</string>
     <string name="select_file">Select the file</string>
     <string name="select_file_hint">Click the button on the right to select the file➡️</string>
-    <string name="systts_group_empty_msg">Click the ➕ button on the right side of the top application bar -> Add TTS, and set the group to which it belongs in the editing interface.</string>
     <string name="new_version_available">New version available：%1$s</string>
     <string name="master_switch">Master switch</string>
     <string name="upload_to_url">Upload to URL</string>
     <string name="upload_failed">Upload failed: %1$s</string>
-    <string name="systts_copied_config">Copied configuration</string>
     <string name="search">Search</string>
     <string name="replace_rule_search">Replace rule - Search</string>
     <string name="drawer_interface">Interface</string>
@@ -217,37 +165,23 @@
     <string name="edit_extra_parameter">Edit extra parameter</string>
     <string name="as_standby">As standby</string>
     <string name="direct_play">Direct play</string>
-    <string name="systts_direct_play_help">Help [direct play]</string>
-    <string name="systts_direct_play_help_msg">When the option is turned on, it will be directly streamed play by its TTS engine;\nWhen the option is turned off, the audio will be transferred through the TTS Server, which will cause some performance loss (cache read and write), but for multi-voice situations, it can be reduced Initialization delay  when switching between voice.</string>
-    <string name="systts_replace_please_on_switch">⚠️Master switch not turned on</string>
     <string name="md_checkbox_checked">Checked</string>
     <string name="md_checkbox_unchecked">Unchecked</string>
     <string name="md_checkbox_indeterminate">Indeterminate</string>
-    <string name="systts_local_test_msg">Direct-Play is off \nSize: %1$d Kib \nSample rate: %2$d</string>
-
-    <string name="systts_local_params_int_must">Must be true or 1, false or 0</string>
     <string name="internal_player">Built-in player settings</string>
     <string name="built_in_player_not_enabled">⚠️[Built-in player] is not enabled</string>
     <string name="please_turn_off_direct_play">⚠️Please turn off the [Direct Play] option</string>
-    <string name="systts_as_standby_help">About [as standby]</string>
-    <string name="systts_standby">Standby</string>
     <string name="decode">decode</string>
-    <string name="systts_log_replace_failed">Failed to execute replace: %1$s</string>
-    <string name="systts_standby_triggered_retry_index">Standby Settings</string>
-    <string name="systts_standby_triggered_retry_index_summary">Standby configuration fires on how many retries? Defaults to 1, i.e. the alternate configuration is used on the first failed retry.</string>
-    <string name="systts_ms_webm_warn_msg">After testing, the actual traffic consumption of webm…-24kbps… is more than three times its audio size, so it is not recommended!</string>
     <string name="search_filter">Filter search</string>
     <string name="follow_system">Follow system</string>
     <string name="app_language_desc">Application language：%1$s</string>
     <string name="app_language_to_follow_tip_msg">If change fail, Please restart application</string>
     <string name="forwarder_sys_fail_audio_file">Synthesis failed: The audio file was not found</string>
-    <string name="systts_engine_init_failed_timeout">Engine initialization failed: Timed out</string>
     <string name="forwarder_systts">TTS forwarder</string>
     <string name="forwarder_sys_running">TTS forwarder is running</string>
     <string name="language">Language</string>
     <string name="plugin_manager">Plugin Manager</string>
     <string name="error">Error</string>
-    <string name="systts_add_plugin_tts">Add plugin TTS</string>
     <string name="debug">Debug</string>
     <string name="plugin_preview_ui">Preview and set it</string>
     <string name="edit_plugin_tts">Edit the plugin TTS</string>
@@ -258,7 +192,6 @@
     <string name="select_plugin">Select the plugin</string>
     <string name="audition">Audition</string>
     <string name="no_plugins">No plugins</string>
-    <string name="systts_interface_preference">System TTS - Interface</string>
     <string name="pref_swap_listen_and_edit_button">Swap audition and edit button positions</string>
     <string name="plugin_bad_format">Version is bad format and must be an integer</string>
     <string name="import_replace_rule">Import replacement rules</string>
@@ -268,7 +201,6 @@
     <string name="save_success">Save successfully</string>
     <string name="failed_timed_out">Timed out：%1$dms</string>
     <string name="builtin_player_settings_tip_msg">When the built-in player is enabled, use the settings here to override the global.</string>
-    <string name="systts_standby_help_msg">As a backup, when a request fails, it will be read aloud using this configuration according to [VoiceOver All Dialog]. \nThat is, standby can be configured separately depending on the read aloud target. Note: The standby configuration does not have the automatic retry function, and the reading will be skipped directly after the first failure, so it is recommended to use the local TTS type as a backup.</string>
     <string name="save_as_file">Save as a file</string>
     <string name="group_move_a11y_msg">Group: moved from %1$d to %2$d</string>
     <string name="list_move_a11y_msg">Moved from %1$d to %2$d</string>
@@ -290,7 +222,6 @@
     <string name="listen_port">Listen Port</string>
     <string name="remote_sync_service_description">The code synchronization service makes it easy to edit and update plugin code on the PC side for debugging purposes. \n⚠️ The settings will take effect after the editor is restarted.</string>
     <string name="learn_more">Learn More</string>
-    <string name="systts_bgm_description">Volume: %1$s</string>
     <string name="total_n_folders">Total %1$s Folders</string>
     <string name="auto_check_update">Auto Check for Updates</string>
     <string name="direct_upload_settings">Direct Link Upload</string>
@@ -300,7 +231,6 @@
     <string name="direct_link_settings">Direct Link Settings</string>
     <string name="set_sample_text_param">Set Text Parameters</string>
     <string name="import_plugin">Import Plugin</string>
-    <string name="systts_drag_tip_msg">Long press the checkbox to drag and drop</string>
     <string name="code_editor">Code Editor</string>
     <string name="check_update_summary">Check for updates when you open the main interface</string>
     <string name="edit_read_rule">Edit Reading Rule</string>
@@ -317,11 +247,8 @@
     <string name="file_picker_mode_builtin">Built-in File Picker</string>
     <string name="file_picker_mode_prompt">Prompt for File Picker</string>
     <string name="no_retries">No Retries</string>
-    <string name="systts_no_custom_tag_config_warn">⚠️No tag configuration, please add configuration or turn off multi-language option!</string>
     <string name="tip">Tip</string>
     <string name="tag">Tag</string>
-    <string name="systts_split_text_tip_msg">When the multi-language option is turned on, the segmentation script in the reading rules is used first; when it is turned off, the built-in segmentation rules are used.</string>
-    <string name="systts_not_found_speech_rule_tag">⚠️Speech rules not found</string>
     <string name="no_files_in_dir">No files in this directory</string>
     <string name="click_play">Click to play</string>
     <string name="app_language_update_warn">Need to force stop the app to fully display the new language!</string>
@@ -330,7 +257,6 @@
     <string name="foreground_service_and_notification">Foreground service and notification</string>
     <string name="grant_permission_all_file_msg">Otherwise, on some systems, it will be unable to read music files, causing playback failure!</string>
     <string name="format_error">Format error</string>
-    <string name="systts_log_text_handle_failed">Text processing failed: %1$s</string>
     <string name="audio_params">Audio Params</string>
     <string name="label_speed">Speed：</string>
     <string name="audio_params_settings">Set Audio Params</string>
@@ -345,7 +271,6 @@
     <string name="invalid_url_msg">Invalid URL：%1$s</string>
     <string name="invalid_path_msg">Invalid Path：%1$s</string>
     <string name="import_file_as">Import file as …</string>
-    <string name="systts_no_speech_target_all">⚠️ Missing {Read Aloud} feature, using default! Please make sure to enable multiple language voice options.</string>
     <string name="stream_audio_mode">Stream audio</string>
     <string name="stream_audio_mode_summary">Enabling streaming playback</string>
     <string name="use_exo_decoder">Use ExoPlayer Decoder</string>
@@ -367,7 +292,6 @@
     <string name="js_file_type_not_recognized">JS file type not recognized</string>
     <string name="spinner_drop_down_max_count">Max number of drop-down content</string>
     <string name="spinner_drop_down_max_count_summary">When the number of items in the dropdown exceeds the set value, it will be displayed in the form of a popup dialog.</string>
-    <string name="systts_plugin_please_set_vars">Please click here to set variables</string>
     <string name="clear_log">Clear Log</string>
     <string name="nav_app_bar_open_drawer_description" tools:ignore="PrivateResource">Open drawer navigation bar</string>
     <string name="import_config_type_not_match_msg">Format error (expected: {%1$s}).\nThe format you entered is {%2$s}, please go to the corresponding management interface for import.</string>
@@ -397,7 +321,6 @@
     <string name="label_speech_rate">Speed: %1$s</string>
     <string name="label_speech_volume">Volume: %1$s</string>
     <string name="label_speech_pitch">Pitch: %1$s</string>
-    <string name="systts_api_edge_okhttp">Microsoft Edge - Java (Stream)</string>
     <string name="confirm">OK</string>
     <string name="dynamic_color_not_support">Dynamic themes require Android 12 and above</string>
     <string name="plugin_tts_get_sample_rate_failed">Failed to get audio sample rate</string>
@@ -437,7 +360,6 @@
     <string name="exclude_from_recent">Exclude From Recent</string>
     <string name="exclude_from_recent_summary">Hide this application in [Recent Tasks].</string>
     <string name="not_support_audition">Auditions are not supported！</string>
-    <string name="systts_log_direct_play">Direct play：%1$s</string>
     <string name="format_code">Format code</string>
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>
@@ -451,7 +373,6 @@
     <string name="use_standby_tts">Use fallback TTS: %1$s</string>
     <string name="reach_retry_limit">Reached retry limit, skipping!</string>
     <string name="migration_data">Migrate data</string>
-    <string name="systts_list_migration_desc">List data needs to be migrated to the new table structure.\nData is invaluable, please manually export the old data to prevent loss.</string>
     <string name="missing_speech_rule">Missing speech rule: %1$s</string>
     <string name="preset">Preset</string>
     <string name="single_voice">Single voice</string>

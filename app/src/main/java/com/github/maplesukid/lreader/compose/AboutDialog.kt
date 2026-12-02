@@ -101,7 +101,7 @@ fun AboutDialog(onDismissRequest: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    "Github - TTS Server",
+                    "Github - L-Reader",
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier

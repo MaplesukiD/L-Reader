@@ -91,7 +91,7 @@ object AppConfig {
     val testSampleText = mutableDataSaverStateOf(
         dataSaverInterface = dataSaverPref,
         key = "testSampleText",
-        initialValue = app.getString(R.string.systts_sample_test_text)
+        initialValue = "这是一段测试文本，用来试听当前音色。"
     )
 
     val fragmentIndex = mutableDataSaverStateOf(
