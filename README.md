@@ -4,13 +4,12 @@
 
 导入 TXT → 自动分章 → 直接读，或者让它念给你听。
 
-> **本项目是二开项目**，基于 [jing332/tts-server-android](https://github.com/jing332/tts-server-android) 的 `compose` 分支。
-> 原项目是一个功能完整的 TTS 服务器 / 插件运行时，本项目在它的基础上重做了阅读与听书的交互层。
-> 上游代码、架构与大量基础设施来自原作者，详见下方[致谢](#致谢)。
+> 本项目最早参考 [jing332/tts-server-android](https://github.com/jing332/tts-server-android)（MIT）起步，
+> 现已独立演进：交互层重做、数据改 Room、在线 TTS 半边全部移除，只保留本地离线合成。
+> 早期基础设施来自原作者，详见下方[致谢](#致谢)。
 
 - 仓库：<https://github.com/MaplesukiD/tts-server-android>（`compose` 分支）
-- 上游：<https://github.com/jing332/tts-server-android>
-- 许可证：MIT（继承上游）
+- 许可证：MIT
 
 ---
 
