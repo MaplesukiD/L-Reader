@@ -494,6 +494,8 @@ object HearBookSession {
                 modelId = ttsModel,
                 voiceId = ttsVoice,
                 dialogVoiceId = dialogVoice,
+                // 真实采样率纳入签名：引擎从 24k 换成 44.1k 时旧音频必须作废
+                sampleRate = t.sampleRate,
                 firstSize = first,
                 restSize = rest,
                 skipBrackets = skip,
@@ -564,7 +566,8 @@ object HearBookSession {
 
         val openGen = reading.beginOpen()
         val bid = bookId
-        player?.reset()
+        // 纯阅读不该动播放器：上一本书还在播时不能因为翻章被静默切断
+        if (hearOn) player?.reset()
         curCh = chapter
         // 没显式指定起点时，听书模式下回到上次听到的组（不自动出声，点播放才响）
         val resumeGroup = autoPlayGroup
@@ -637,17 +640,18 @@ object HearBookSession {
                 .apply { if (cover != null) setArtworkUri(android.net.Uri.fromFile(cover)) }
                 .build()
 
-            // 只把 playBase 起连续存在的组灌进播放列表，前面的组不占位
+            // 只把 playBase 起连续存在的组灌进播放列表，前面的组不占位。
+            // 文件存在性来自 loadChapterAudio 的一次目录扫描，不再逐组 open 读头
             var n = 0
-            while (playBase + n < ranges.size &&
-                r.isAudioFileOk(r.groupFile(bookId, chapter, playBase + n))
-            ) n++
+            while (playBase + n < ranges.size && info.existing.contains(playBase + n)) n++
             loadedCount = n
             for (i in 0 until n) player?.append(r.groupFile(bookId, chapter, playBase + i), curMediaMeta)
             readyGroups = playBase + n
 
-            val saved = progress?.textProgress(bid)
-                ?.takeIf { it.first == chapter }?.second ?: 0
+            val saved = ChapterLoader.sentenceIndexAt(
+                parsed.sentenceStarts,
+                progress?.savedOffset(bid, chapter) ?: 0,
+            )
             reading.setAnchor(bid, chapter, saved)
             _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
             reading.setScreen(ReadingSession.Screen.Reader)
@@ -723,12 +727,13 @@ object HearBookSession {
         }
     }
 
-    /** 阅读位置落盘：统一出口，UI 不直接操作 prefs */
+    /** 阅读位置落盘：统一出口，UI 不直接操作 prefs（偏移取自当前章的分句结果，O(1)） */
     fun saveReadingPosition(chapter: Int, sentence: Int) {
         val bid = bookId
         reading.setAnchor(bid, chapter, sentence)
         if (bid.isEmpty()) return
-        scope.launch { progress?.saveText(bid, chapter, sentence) }
+        val offset = if (chapter == reading.curCh) reading.offsetOfSentence(sentence) else 0
+        scope.launch { progress?.saveText(bid, chapter, sentence, offset) }
     }
 
     /**
@@ -746,14 +751,13 @@ object HearBookSession {
         val gen = reading.beginOpen()
         val bid = bookId
         scope.launch {
-            val saved = progress?.textProgress(bid)
-                ?.takeIf { it.first == chapter }?.second ?: 0
+            val savedOffset = progress?.savedOffset(bid, chapter) ?: 0
             if (bookId != bid || !reading.isCurrentOpen(gen)) return@launch
             reading.openChapterForReading(
                 chapter = chapter,
                 atEnd = atEnd,
                 bookId = bid,
-                savedSentence = saved,
+                savedOffset = savedOffset,
                 gen = gen,
                 loadChapter = { r.readChapter(bid, it) },
                 touch = { r.touchChapter(bid, it) },
@@ -784,10 +788,15 @@ object HearBookSession {
         scope.launch {
             val chapter = r.readChapter(bookId, ch) ?: return@launch
             val parsed = ChapterLoader.parse(chapter.title, chapter.content, firstGroupSize, groupSize)
-            val saved = progress?.textProgress(bookId)
-                ?.takeIf { it.first == ch }?.second ?: 0
+            val saved = ChapterLoader.sentenceIndexAt(
+                parsed.sentenceStarts,
+                progress?.savedOffset(bookId, ch) ?: 0,
+            )
             reading.setAnchor(bookId, ch, saved)
-            reading.setChapterContent(ch, parsed.title, parsed.sentences, parsed.ranges, parsed.paragraphs, parsed.charOffsets)
+            reading.setChapterContent(
+                ch, parsed.title, parsed.sentences, parsed.ranges,
+                parsed.paragraphs, parsed.charOffsets, parsed.sentenceStarts,
+            )
             reading.setRoute(ReadingSession.ReaderRoute.Reading(bookId, ch))
         }
     }
@@ -850,6 +859,9 @@ object HearBookSession {
     fun resume() {
         val ch = curCh
         if (ch < 0) return
+        // 睡眠淡出过程中手动恢复：立刻把音量拉回来，并让淡出循环停手
+        fadeGuard++
+        player?.setVolume(1f)
         val st = _play.value
         // 列表为空（续听点还没生成出来）时别调 play()，否则会无声结束
         if (st.chapter == ch && st.readyGroups > playBase) {
@@ -951,6 +963,9 @@ object HearBookSession {
     // ---------------- 睡眠定时 ----------------
 
     private var sleepJob: Job? = null
+
+    /** 睡眠淡出代号：用户恢复播放或重设定时会让正在跑的淡出立刻作废 */
+    @Volatile private var fadeGuard = 0
     private val _sleepMinutes = MutableStateFlow(0)
 
     /** 剩余定时分钟数，0 = 未开启 */
@@ -960,6 +975,7 @@ object HearBookSession {
     fun setSleepTimer(minutes: Int) {
         sleepJob?.cancel()
         sleepJob = null
+        fadeGuard++
         player?.setVolume(1f)
         if (minutes <= 0) {
             _sleepMinutes.value = 0
@@ -968,6 +984,7 @@ object HearBookSession {
         }
         _sleepMinutes.value = minutes
         _status.value = "睡眠定时：$minutes 分钟后暂停"
+        val myFade = ++fadeGuard
         sleepJob = scope.launch {
             val totalMs = minutes * 60_000L
             // 最后 30 秒逐渐把音量降下来，不要突然掐断
@@ -976,6 +993,8 @@ object HearBookSession {
                 delay(totalMs - fadeMs)
                 val steps = 30
                 for (i in 1..steps) {
+                    // 用户中途恢复播放/重设定时：淡出作废，别再往下压音量
+                    if (fadeGuard != myFade) return@launch
                     player?.setVolume(1f - i.toFloat() / steps)
                     delay(fadeMs / steps)
                 }
@@ -983,6 +1002,7 @@ object HearBookSession {
                 delay(totalMs)
             }
             withContext(Dispatchers.Main) {
+                if (fadeGuard != myFade) return@withContext
                 pause()
                 player?.setVolume(1f)
                 _sleepMinutes.value = 0

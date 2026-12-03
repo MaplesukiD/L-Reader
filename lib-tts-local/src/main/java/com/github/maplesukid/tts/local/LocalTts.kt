@@ -49,6 +49,9 @@ sealed interface TtsError {
 interface LocalTts {
     val state: StateFlow<EngineState>
 
+    /** 引擎当前实际采样率（Hz）；未加载时为 0。WAV 头与时长必须用它，不能信模型目录里的常量 */
+    val sampleRate: Int
+
     /** 加载指定模型；幂等。返回 false = 加载失败（见 [state]）。 */
     suspend fun prepare(modelId: String): Boolean
 

@@ -452,7 +452,6 @@ fun HearBookScreen(
                     ReaderPane(
                         reader = r,
                         play = play,
-                        hint = hint,
                         hearMode = hearMode,
                         bookId = book?.id ?: "",
                         progress = progress,

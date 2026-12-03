@@ -143,9 +143,6 @@ class HearBookPlayer(context: Context) {
         }
     }
 
-    fun itemCount(): Int = player?.mediaItemCount ?: 0
-
-    fun currentGroup(): Int = player?.currentMediaItemIndex ?: 0
 
     /** 停止并释放播放器 */
     fun stop() {

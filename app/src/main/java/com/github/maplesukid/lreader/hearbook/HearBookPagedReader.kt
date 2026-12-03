@@ -106,6 +106,8 @@ fun PagedReader(
     onUserPageTurn: () -> Unit = {},
     /** 双指缩放：返回本次手势的缩放比 */
     onFontZoom: (Float) -> Unit = {},
+    /** 双指松开：调用方在这里落库字号，避免每帧写设置 */
+    onFontZoomEnd: () -> Unit = {},
     /** 章节标题：显示在章首页顶部（空 = 不显示） */
     chapterTitle: String = "",
     /** 本章划线：段落下标 -> 段内绝对字符区间 */
@@ -389,6 +391,10 @@ fun PagedReader(
                             }
                         }
 
+                        if (zooming) {
+                            zooming = false
+                            onFontZoomEnd()
+                        }
                         // 按住超过长按时长 = 长按，交给段落自己的检测器，这里不要再翻页
                         val held = endTime - down.uptimeMillis
                         if (zooming) {

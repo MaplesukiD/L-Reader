@@ -21,6 +21,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -184,7 +185,6 @@ internal fun HearTopBar(
 internal fun ReaderPane(
     reader: HearBookSession.ReaderState,
     play: HearBookSession.PlayState,
-    hint: String,
     hearMode: Boolean,
     bookId: String,
     progress: HearBookProgress,
@@ -204,12 +204,23 @@ internal fun ReaderPane(
     var firstVisiblePara by remember { mutableStateOf(0) }
 
     // 阅读外观（即时生效 + 持久化）
-    val fontSize by settings.fontSize.collectAsState()
+    val committedFont by settings.fontSize.collectAsState()
+    // 捏合期间只改本地字号，松手才落库：
+    // 每帧写设置会触发全章重排 + 清页数表 + 写 SP，手感直接卡死
+    var previewFont by remember { mutableStateOf<Int?>(null) }
+    val fontSize = previewFont ?: committedFont
     // 捏合手势的 Float 累加器：逐帧乘 zoom 后再取整，避免小幅度捏合被取整吞掉
     var fontZoomAccum by remember { mutableStateOf(fontSize.toFloat()) }
-    // 抽屉 ± 按钮改了字号时同步累加器；捏合过程中 fontSize == accum 取整，不会误触发
-    LaunchedEffect(fontSize) {
-        if (fontSize != fontZoomAccum.roundToInt()) fontZoomAccum = fontSize.toFloat()
+    // 抽屉 ± 按钮改了字号时同步累加器；手势进行中不覆盖累加器
+    LaunchedEffect(committedFont) {
+        if (previewFont == null && committedFont != fontZoomAccum.roundToInt()) {
+            fontZoomAccum = committedFont.toFloat()
+        }
+    }
+    fun commitFontZoom() {
+        val v = previewFont ?: return
+        previewFont = null
+        settings.setFontSize(v)
     }
     val lineHeight by settings.lineHeight.collectAsState()
     val paraGap by settings.paraGap.collectAsState()
@@ -268,7 +279,8 @@ internal fun ReaderPane(
     // 分页模式用真实页码，滚动模式用全书估算页码
     var pagerPage by remember { mutableStateOf(1 to 1) }
     var pagerSentence by remember(reader.chapter) { mutableStateOf(0) }
-    val isPaged = readMode >= 1 && !hearMode
+    // 听书不再强制滚动：保留用户选的翻页方式，跟读靠 followPlaying 自动翻页
+    val isPaged = readMode >= 1
     val context = LocalContext.current
 
     // 章内进度：分页模式按页算，滚动模式按句子算
@@ -451,17 +463,21 @@ internal fun ReaderPane(
     }
     // 打开书籍后后台静默分页最前几章填表：不显示任何"计算中"，用户无感
     val densityNow = LocalDensity.current
-    LaunchedEffect(bookId, viewportH, fontIdx, fontPath, fontSize, lineHeight, paraGap) {
+    LaunchedEffect(bookId, reader.chapter, viewportH, fontIdx, fontPath, fontSize, lineHeight, paraGap) {
         if (viewportH <= 0f) return@LaunchedEffect
         val b = bookMeta ?: return@LaunchedEffect
-        val pr = progress
+        // 设置/捏合连续变化时只跑最后一次：否则点一下"＋"就会整章重排好几遍
+        delay(350)
         val w = viewportW
         val h = viewportH
-        val gapPx = with(densityNow) { pr.paraGap().dp.toPx() }
+        val gapPx = with(densityNow) { paraGap.dp.toPx() }
         withContext(Dispatchers.Default) {
-            val head = readerTextStyle(pr.fontSize(), pr.lineHeight(), fontFamily)
+            val head = readerTextStyle(fontSize, lineHeight, fontFamily)
             val body = head.copy(textIndent = TextIndent.None)
-            for (i in 0 until minOf(4, b.chapters.size)) {
+            // 只预排当前章和下一章：页脚估算已经够用，不必每次重排 4 章
+            val from = reader.chapter.coerceIn(0, (b.chapters.size - 1).coerceAtLeast(0))
+            val to = minOf(from + 1, b.chapters.size - 1)
+            for (i in from..to) {
                 if (ChapterPages.has(bookId, i)) continue
                 val ch = HearBookSession.readChapterForPrefetch(bookId, i) ?: continue
                 val (sents, paras) = TxtParser.splitByParagraph(ch.content)
@@ -545,14 +561,27 @@ internal fun ReaderPane(
         }
     }
 
+    // 用户一拖就停 3 秒自动滚动，别和手指抢
+    val userDragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(userDragging) {
+        if (userDragging) lastUserScrollAt = SystemClock.elapsedRealtime()
+    }
     // 自动滚动：纯阅读 + 滚动模式，按倍速匀速下滚（40dp/s 为 1.0 倍基准）
-    LaunchedEffect(autoPage, autoScrollSpeed, isPaged, playingHere) {
-        // 用 isPaged 而不是 readMode：听书时固定滚动，readMode 可能还停在 1/2
+    LaunchedEffect(autoPage, autoScrollSpeed, isPaged, playingHere, reader.chapter) {
         if (!autoPage || playingHere || isPaged) return@LaunchedEffect
         val pxPerSec = with(density) { 40.dp.toPx() } * autoScrollSpeed
         val tick = 50L
         while (true) {
             kotlinx.coroutines.delay(tick)
+            if (SystemClock.elapsedRealtime() - lastUserScrollAt < 3000) continue
+            // 到章尾：自动接下一章，而不是原地空转
+            if (!listState.canScrollForward) {
+                val total = HearBookSession.book.value?.chapters?.size ?: 0
+                if (reader.chapter + 1 < total) {
+                    HearBookSession.openChapterForReading(reader.chapter + 1)
+                }
+                return@LaunchedEffect
+            }
             runCatching { listState.scrollBy(pxPerSec * tick / 1000f) }
         }
     }
@@ -666,8 +695,9 @@ internal fun ReaderPane(
                                 AppSettings.FONT_MIN.toFloat(),
                                 AppSettings.FONT_MAX.toFloat(),
                             )
-                            settings.setFontSize(fontZoomAccum.roundToInt())
+                            previewFont = fontZoomAccum.roundToInt()
                         },
+                        onFontZoomEnd = { commitFontZoom() },
                         // 翻到本章头/尾时切章：直接按「当前正在看的章节」走，
                         // 不依赖播放状态（纯阅读时 curCh 是 -1，调 prevChapter/nextChapter 没反应）
                         onPrevChapter = {
@@ -750,11 +780,13 @@ internal fun ReaderPane(
                                             AppSettings.FONT_MIN.toFloat(),
                                             AppSettings.FONT_MAX.toFloat(),
                                         )
-                                        settings.setFontSize(fontZoomAccum.roundToInt())
+                                        previewFont = fontZoomAccum.roundToInt()
                                         event.changes.forEach { it.consume() }
                                     }
                                 }
                             } while (event.changes.any { it.pressed })
+                            // 松手才落库：捏合结束统一写一次设置
+                            commitFontZoom()
                         }
                     },
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),

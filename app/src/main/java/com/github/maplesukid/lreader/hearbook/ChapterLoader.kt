@@ -14,9 +14,29 @@ data class ChapterContent(
     val ranges: List<IntRange>,
     /** 每组内每句的字数前缀和：offs[0]=0，句级定位用 */
     val charOffsets: List<IntArray>,
+    /** 每句在原文里的起始字符偏移：进度落盘/恢复的唯一依据 */
+    val sentenceStarts: IntArray,
 )
 
 object ChapterLoader {
+
+    /** 字符偏移 -> 句下标：二分找最后一个起点 <= offset，越界夹到首/末句 */
+    fun sentenceIndexAt(starts: IntArray, offset: Int): Int {
+        if (starts.isEmpty()) return 0
+        var lo = 0
+        var hi = starts.size - 1
+        var ans = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (starts[mid] <= offset) {
+                ans = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return ans
+    }
 
     /** 唯一的"分句 + 分组"入口 */
     fun parse(
@@ -27,6 +47,18 @@ object ChapterLoader {
     ): ChapterContent {
         val (sents, paras) = TxtParser.splitByParagraph(content)
         val ranges = TxtParser.groupSentencesAdaptive(sents, firstMax, restMax)
+        // 句首偏移：逐句在原文里向后找，找不到就停在上一句末尾（与旧 charOffsetOf 同算法）
+        val starts = IntArray(sents.size)
+        var pos = 0
+        for (i in sents.indices) {
+            val at = content.indexOf(sents[i], pos)
+            if (at < 0) {
+                starts[i] = pos.coerceIn(0, content.length)
+            } else {
+                starts[i] = at
+                pos = at + sents[i].length
+            }
+        }
         val offs = ranges.map { g ->
             val n = g.last - g.first + 1
             IntArray(n + 1).also { arr ->
@@ -35,6 +67,6 @@ object ChapterLoader {
                 }
             }
         }
-        return ChapterContent(title, sents, paras, ranges, offs)
+        return ChapterContent(title, sents, paras, ranges, offs, starts)
     }
 }

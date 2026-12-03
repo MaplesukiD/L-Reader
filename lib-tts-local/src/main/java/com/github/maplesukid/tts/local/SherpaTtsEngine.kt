@@ -61,6 +61,10 @@ class SherpaTtsEngine(
 
     private var idleJob: Job? = null
 
+    /** sherpa 运行期暴露的真实采样率；Melo 与 Kokoro 并不都是 24k */
+    override val sampleRate: Int
+        get() = tts?.sampleRate() ?: 0
+
     override suspend fun prepare(modelId: String): Boolean = mutex.withLock {
         idleJob?.cancel()
         if (tts != null && loadedModel == modelId) return true

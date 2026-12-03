@@ -8,10 +8,15 @@ data class HearChapter(val index: Int, val title: String, val content: String)
 
 object TxtParser {
     /** 解析规则版本号：修改分章/分句/分组逻辑时 +1，旧音频自动作废 */
-    const val PARSER_VERSION = 2
+    const val PARSER_VERSION = 3
 
+    /**
+     * 章/卷/集/部/篇：后面直接接标题也认。
+     * 回/节：必须是独立分隔（空格/标点/行尾），否则「第三节课」「第一回合」会被误判成章节。
+     */
     private val chapterRegexes = listOf(
-        Regex("""^第[一二三四五六七八九十百千万零〇两0-9\s]+[章回节卷集部篇].*"""),
+        Regex("""^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*"""),
+        Regex("""^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)"""),
         Regex("""^Chapter\s+\d+.*""", RegexOption.IGNORE_CASE),
         Regex("""^(序章|楔子|引子|番外|终章|后记|前言).*""")
     )
@@ -19,7 +24,10 @@ object TxtParser {
 
     fun isChapterTitle(line: String): Boolean {
         val t = line.trim()
-        if (t.isEmpty() || t.length > 40) return false
+        // 标题一般不会太长，但「第12章 关于xx（求月票）」这类也常见，放宽到 60
+        if (t.isEmpty() || t.length > 60) return false
+        // 以句读结尾的多半是正文，不是标题
+        if (t.last() in "。！？；，、!?;,") return false
         return chapterRegexes.any { it.matches(t) }
     }
 

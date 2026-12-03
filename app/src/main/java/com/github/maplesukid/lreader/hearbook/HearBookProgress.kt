@@ -39,11 +39,11 @@ class HearBookProgress(context: Context) {
     // ---------------- 阅读进度 ----------------
 
     /**
-     * 保存阅读位置。参数 [item] 是分句下标（渲染单位），落库前换算成章内字符偏移，
-     * 保证 charOffset 始终是权威定位。
+     * 保存阅读位置。偏移由调用方从当前章的分句结果里直接拿到（O(1)），
+     * 不再每次落盘都重读整章 + 重新分句。
      */
-    suspend fun saveText(bookId: String, chapter: Int, item: Int) {
-        saveTextPos(bookId, chapter, charOffsetOf(bookId, chapter, item), item)
+    suspend fun saveText(bookId: String, chapter: Int, sentence: Int, charOffset: Int) {
+        saveTextPos(bookId, chapter, charOffset, sentence)
     }
 
     /** 权威写入口：charOffset 定位，sentenceIndex 仅缓存 */
@@ -57,26 +57,13 @@ class HearBookProgress(context: Context) {
         )
     }
 
-    /**
-     * 分句下标 -> 章内字符偏移：逐句在原文里向后找位置，找不到就停在上一句末尾。
-     * 只在保存位置时算一次（每次保存一次分句，成本可接受）。
-     */
-    private suspend fun charOffsetOf(bookId: String, chapter: Int, sentence: Int): Int {
-        if (sentence <= 0) return 0
-        val content = dao.chapterContent(bookId, chapter) ?: return 0
-        val sents = TxtParser.splitSentences(content)
-        var pos = 0
-        for (i in 0 until minOf(sentence, sents.size)) {
-            val at = content.indexOf(sents[i], pos)
-            if (at < 0) break
-            pos = at + sents[i].length
-        }
-        return pos.coerceIn(0, content.length)
-    }
-
     /** 阅读位置（章 + 字符偏移）：定位用这个 */
     suspend fun textOffset(bookId: String): Pair<Int, Int>? =
         dao.progress(bookId)?.let { it.chapterIndex to it.charOffset }
+
+    /** 某章的阅读偏移（章内字符）：恢复位置用这个，句号只是渲染缓存 */
+    suspend fun savedOffset(bookId: String, chapter: Int): Int =
+        dao.progress(bookId)?.takeIf { it.chapterIndex == chapter }?.charOffset ?: 0
 
     /** 阅读位置（章 + 分句下标）：分句下标是缓存，允许过期，不用于定位 */
     suspend fun textProgress(bookId: String): Pair<Int, Int>? =

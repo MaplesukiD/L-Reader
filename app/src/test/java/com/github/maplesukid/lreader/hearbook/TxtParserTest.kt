@@ -18,6 +18,24 @@ class TxtParserTest {
     }
 
     @Test
+    fun chapterTitleRejectsProseThatStartsWithNumberWords() {
+        // 「第三节课」「第一回合」是正文，不能当章节
+        assertFalse(TxtParser.isChapterTitle("第三节课我们讲函数的极限。"))
+        assertFalse(TxtParser.isChapterTitle("第一回合结束后，他退到墙角。"))
+        assertFalse(TxtParser.isChapterTitle("第五节的内容明天再讲。"))
+        // 真正的节/回标题仍然认
+        assertTrue(TxtParser.isChapterTitle("第三节 极限"))
+        assertTrue(TxtParser.isChapterTitle("第十回：夜谈"))
+    }
+
+    @Test
+    fun chapterTitleAllowsLongTitlesWithSuffix() {
+        assertTrue(TxtParser.isChapterTitle("第12章 关于某某某的说明（求月票）"))
+        // 但以句读结尾的长句不是标题
+        assertFalse(TxtParser.isChapterTitle("第12章 关于某某某的说明，后面还有一大段正文内容。"))
+    }
+
+    @Test
     fun chapterTitleRejectsBodyText() {
         assertFalse(TxtParser.isChapterTitle(""))
         assertFalse(TxtParser.isChapterTitle("他推开门走了进去。"))

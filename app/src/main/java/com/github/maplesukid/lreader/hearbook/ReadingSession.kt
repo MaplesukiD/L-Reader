@@ -53,6 +53,10 @@ class ReadingSession {
     fun anchorFor(bookId: String, chapter: Int): Int? =
         if (anchorBookId == bookId && anchorChapter == chapter) anchorSentence else null
 
+    /** 句下标 -> 章内字符偏移：落盘用，O(1) */
+    fun offsetOfSentence(sentence: Int): Int =
+        curSentenceStarts.getOrElse(sentence) { 0 }
+
     fun clearAnchor() {
         anchorBookId = ""
         anchorChapter = -1
@@ -86,6 +90,10 @@ class ReadingSession {
     @Volatile
     var curCharOffsets: List<IntArray> = emptyList()
 
+    /** 当前章每句的句首字符偏移：落盘与恢复都靠它，不再每次重读整章 */
+    @Volatile
+    var curSentenceStarts: IntArray = IntArray(0)
+
     @Volatile
     var groupSize: Int = 400
 
@@ -97,7 +105,8 @@ class ReadingSession {
         chapter: Int,
         atEnd: Boolean,
         bookId: String,
-        savedSentence: Int,
+        /** 上次读到的章内字符偏移（权威定位）；0 = 章首 */
+        savedOffset: Int,
         gen: Int,
         loadChapter: suspend (Int) -> HearChapter?,
         touch: suspend (Int) -> Unit,
@@ -113,7 +122,8 @@ class ReadingSession {
             curSentences = parsed.sentences
             curRanges = parsed.ranges
             curParagraphs = parsed.paragraphs
-            setAnchor(bookId, chapter, savedSentence)
+            curSentenceStarts = parsed.sentenceStarts
+            setAnchor(bookId, chapter, ChapterLoader.sentenceIndexAt(parsed.sentenceStarts, savedOffset))
             reader.value = HearBookSession.ReaderState(chapter, ch.title, parsed.sentences, parsed.ranges, parsed.paragraphs, atEnd = atEnd)
             setScreen(Screen.Reader)
             setRoute(ReaderRoute.Reading(bookId, chapter))
@@ -147,12 +157,14 @@ class ReadingSession {
         ranges: List<IntRange>,
         paragraphs: List<IntRange>,
         charOffsets: List<IntArray>,
+        sentenceStarts: IntArray,
     ) {
         curCh = chapter
         curSentences = sentences
         curRanges = ranges
         curParagraphs = paragraphs
         curCharOffsets = charOffsets
+        curSentenceStarts = sentenceStarts
         reader.value = HearBookSession.ReaderState(chapter, title, sentences, ranges, paragraphs)
         openingChapter.value = false
         setScreen(Screen.Reader)

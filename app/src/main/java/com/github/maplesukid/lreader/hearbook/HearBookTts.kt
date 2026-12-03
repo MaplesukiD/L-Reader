@@ -60,7 +60,9 @@ class HearBookTts(context: Context) {
         skipBrackets = skip
     }
 
-    val sampleRate: Int get() = TtsModels.byId(modelId).sampleRate
+    /** 优先用引擎真实采样率；引擎还没加载时才退回模型目录的常量 */
+    val sampleRate: Int
+        get() = engine.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(modelId).sampleRate
 
     val isReady: Boolean get() = engine.state.value == EngineState.Ready
 

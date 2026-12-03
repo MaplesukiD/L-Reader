@@ -77,6 +77,9 @@ data class BookMeta(
 class HearBookRepository(context: Context) {
 
     companion object {
+        /** 导入时每批提交的章数 */
+        private const val IMPORT_BATCH = 100
+
         /** 音频目录变动计数，界面用它判断要不要重新扫描 */
         @Volatile
         var audioGeneration: Int = 0
@@ -297,7 +300,8 @@ class HearBookRepository(context: Context) {
     // ---------------- 导入 / 读章 ----------------
 
     /**
-     * 导入 txt：识别编码 -> 分章 -> 一个事务里写 book + 全部 chapter（正文进 chapter.content）。
+     * 导入 txt：识别编码 -> 分章 -> 分批写 book/chapter（正文进 chapter.content）。
+     * 每 [IMPORT_BATCH] 章提交一次，3000 章不再 3000 次事务；取消由外层删半本书兜底。
      * suspend + 进度回调：大书导入要好几秒，界面能显示进度，用户也能取消。
      */
     suspend fun importTxt(
@@ -325,6 +329,7 @@ class HearBookRepository(context: Context) {
                 groupSize = groupSize, firstGroupSize = firstGroupSize,
             )
         )
+        val pending = ArrayList<ChapterEntity>(IMPORT_BATCH)
         try {
             var idx = 0
             var title = "未命名"
@@ -341,7 +346,9 @@ class HearBookRepository(context: Context) {
                     }
                     if (TxtParser.isChapterTitle(line)) {
                         if (buf.isNotEmpty()) {
-                            totalChars += writeChapter(id, idx, title, buf.toString(), firstGroupSize, groupSize, metas)
+                            totalChars += writeChapter(
+                                id, idx, title, buf.toString(), firstGroupSize, groupSize, metas, pending
+                            )
                             idx++
                             onProgress(idx, total)
                             buf.setLength(0)
@@ -354,9 +361,12 @@ class HearBookRepository(context: Context) {
                 }
             }
             if (buf.isNotEmpty()) {
-                totalChars += writeChapter(id, idx, title, buf.toString(), firstGroupSize, groupSize, metas)
+                totalChars += writeChapter(
+                    id, idx, title, buf.toString(), firstGroupSize, groupSize, metas, pending
+                )
                 idx++
             }
+            flushChapters(pending)
             if (metas.isEmpty()) {
                 // 空文件兜底：留一章空「全文」，别造出一本 0 章的书
                 dao.upsertChapters(listOf(ChapterEntity(id, 0, "全文", 0, "", 0)))
@@ -380,19 +390,27 @@ class HearBookRepository(context: Context) {
         }
     }
 
-    /** 一章落库 + 元信息入列，返回字数 */
+    /** 一章入待写队列（攒满一批再提交），返回字数 */
     private suspend fun writeChapter(
         bookId: String, idx: Int, title: String, content: String,
-        firstGroupSize: Int, groupSize: Int, metas: MutableList<ChapterMeta>,
+        firstGroupSize: Int, groupSize: Int,
+        metas: MutableList<ChapterMeta>,
+        pending: MutableList<ChapterEntity>,
     ): Int {
         val text = content.trim()
         if (text.isEmpty()) return 0
         val planned = plannedGroups(text, firstGroupSize, groupSize)
-        dao.upsertChapters(
-            listOf(ChapterEntity(bookId, idx, title, text.length, text, planned))
-        )
+        pending += ChapterEntity(bookId, idx, title, text.length, text, planned)
         metas += ChapterMeta(idx, title, text.length, planned)
+        if (pending.size >= IMPORT_BATCH) flushChapters(pending)
         return text.length
+    }
+
+    /** 一批章一次性提交，减少事务次数 */
+    private suspend fun flushChapters(pending: MutableList<ChapterEntity>) {
+        if (pending.isEmpty()) return
+        dao.upsertChapters(pending)
+        pending.clear()
     }
 
     /** 第一遍：只数章节标题，给导入进度一个分母 */
@@ -532,6 +550,8 @@ class HearBookRepository(context: Context) {
     data class ChapterAudioInfo(
         val metas: List<GroupMeta>,
         val generated: Int,
+        /** 磁盘上真实存在的组号集合：调用方直接用它算连续可播组，不再逐组 stat */
+        val existing: Set<Int> = emptySet(),
     )
 
     suspend fun loadChapterAudio(bookId: String, chapter: Int, sig: String): ChapterAudioInfo {
@@ -539,11 +559,17 @@ class HearBookRepository(context: Context) {
         if (sig.isEmpty()) return empty
         if (audioSig(bookId, chapter) != sig) return empty
         val metas = readGroups(bookId, chapter) ?: return empty
+        // 一次列目录拿到整章文件，不再逐组 open 读 12 字节头。
+        // WAV 都是先写 .tmp 再 rename，出现的 .wav 必然是完整的
+        val existing = audioDir(bookId, chapter).listFiles()
+            ?.asSequence()
+            ?.filter { it.isFile && it.extension == "wav" }
+            ?.mapNotNull { it.nameWithoutExtension.toIntOrNull() }
+            ?.toHashSet()
+            ?: HashSet()
         var generated = 0
-        for (g in metas.indices) {
-            if (isAudioFileOk(groupFile(bookId, chapter, g))) generated++
-        }
-        return ChapterAudioInfo(metas, generated)
+        for (g in metas.indices) if (existing.contains(g)) generated++
+        return ChapterAudioInfo(metas, generated, existing)
     }
 
     // ---------------- 音频池 ----------------
