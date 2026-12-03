@@ -44,10 +44,6 @@ class App : Application() {
         val context: Context by lazy { instance }
     }
 
-    override fun attachBaseContext(base: Context) {
-        super.attachBaseContext(base.apply { AppLocale.setLocale(base) })
-    }
-
     @SuppressLint("SdCardPath")
     @OptIn(DelicateCoroutinesApi::class, DelicateCoilApi::class)
     override fun onCreate() {

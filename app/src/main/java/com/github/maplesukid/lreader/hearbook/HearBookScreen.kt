@@ -103,11 +103,8 @@ fun HearBookScreen(
 
     val book by HearBookSession.book.collectAsState()
     val reader by HearBookSession.reader.collectAsState()
-    val play by HearBookSession.play.collectAsState()
     // 单一页面路由：加载/返回/分支都看它，不再拼 book==null/reader==null/openingChapter
     val route by HearBookSession.route.collectAsState()
-    val tasks by HearBookSession.tasks.collectAsState()
-    val readySet by HearBookSession.ready.collectAsState()
     val voiceLabel by HearBookSession.voice.collectAsState()
     val status by HearBookSession.status.collectAsState()
 
@@ -376,17 +373,15 @@ fun HearBookScreen(
                 val b = book
                 if (b == null) ReadingEmptyHint()
                 else {
+                    val readySet by HearBookSession.ready.collectAsState()
                     ChapterPane(
                         book = b,
                         engineLabel = voiceLabel.label,
-                        tasks = tasks,
-                        readySet = readySet,
                         hearMode = hearMode,
                         hint = hint,
                         selectMode = selectMode,
                         selected = selected,
                         textProgress = lastReadMap[b.id],
-                        playingChapter = play.chapter,
                         progress = progress,
                         onBack = {
                             if (selectMode) {
@@ -454,7 +449,6 @@ fun HearBookScreen(
                 if (r != null) {
                     ReaderPane(
                         reader = r,
-                        play = play,
                         hearMode = hearMode,
                         bookId = book?.id ?: "",
                         progress = progress,

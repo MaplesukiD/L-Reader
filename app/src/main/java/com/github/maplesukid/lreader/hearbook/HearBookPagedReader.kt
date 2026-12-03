@@ -286,8 +286,8 @@ fun PagedReader(
             }
         }
 
-        // 自动翻页
-        LaunchedEffect(autoPageSec, pages.size) {
+        // 自动翻页：把当前页放进 key，用户手动翻页后重新计时，不再按旧节奏抢着翻
+        LaunchedEffect(autoPageSec, pages.size, pagerState.currentPage) {
             if (autoPageSec <= 0 || pages.isEmpty()) return@LaunchedEffect
             while (true) {
                 delay(autoPageSec * 1000L)

@@ -78,21 +78,22 @@ class ReadingSession {
     @Volatile
     var curCh: Int = -1
 
-    @Volatile
-    var curSentences: List<String> = emptyList()
+    private val _content = MutableStateFlow<ChapterContent?>(null)
 
-    @Volatile
-    var curRanges: List<IntRange> = emptyList()
+    /** 当前章正文（不可变快照）：换章整体替换，不再五个字段各改各的 */
+    val content: StateFlow<ChapterContent?> = _content
 
-    @Volatile
-    var curParagraphs: List<IntRange> = emptyList()
+    fun setContent(chapter: Int, c: ChapterContent?) {
+        curCh = chapter
+        _content.value = c
+    }
 
-    @Volatile
-    var curCharOffsets: List<IntArray> = emptyList()
-
+    val curSentences: List<String> get() = _content.value?.sentences ?: emptyList()
+    val curRanges: List<IntRange> get() = _content.value?.ranges ?: emptyList()
+    val curParagraphs: List<IntRange> get() = _content.value?.paragraphs ?: emptyList()
+    val curCharOffsets: List<IntArray> get() = _content.value?.charOffsets ?: emptyList()
     /** 当前章每句的句首字符偏移：落盘与恢复都靠它，不再每次重读整章 */
-    @Volatile
-    var curSentenceStarts: IntArray = IntArray(0)
+    val curSentenceStarts: IntArray get() = _content.value?.sentenceStarts ?: IntArray(0)
 
     @Volatile
     var groupSize: Int = 400
@@ -118,11 +119,7 @@ class ReadingSession {
             val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
             if (!isCurrentOpen(gen)) return
             touch(chapter)
-            curCh = chapter
-            curSentences = parsed.sentences
-            curRanges = parsed.ranges
-            curParagraphs = parsed.paragraphs
-            curSentenceStarts = parsed.sentenceStarts
+            setContent(chapter, parsed)
             setAnchor(bookId, chapter, ChapterLoader.sentenceIndexAt(parsed.sentenceStarts, savedOffset))
             reader.value = HearBookSession.ReaderState(chapter, ch.title, parsed.sentences, parsed.ranges, parsed.paragraphs, atEnd = atEnd)
             setScreen(Screen.Reader)
@@ -150,32 +147,17 @@ class ReadingSession {
     }
 
     /** 缓存没有分句时，从库里重新解析后重建正文 */
-    fun setChapterContent(
-        chapter: Int,
-        title: String,
-        sentences: List<String>,
-        ranges: List<IntRange>,
-        paragraphs: List<IntRange>,
-        charOffsets: List<IntArray>,
-        sentenceStarts: IntArray,
-    ) {
-        curCh = chapter
-        curSentences = sentences
-        curRanges = ranges
-        curParagraphs = paragraphs
-        curCharOffsets = charOffsets
-        curSentenceStarts = sentenceStarts
-        reader.value = HearBookSession.ReaderState(chapter, title, sentences, ranges, paragraphs)
+    fun setChapterContent(chapter: Int, parsed: ChapterContent) {
+        setContent(chapter, parsed)
+        reader.value = HearBookSession.ReaderState(
+            chapter, parsed.title, parsed.sentences, parsed.ranges, parsed.paragraphs,
+        )
         openingChapter.value = false
         setScreen(Screen.Reader)
     }
 
     /** 换书/关书：清掉章节级状态，书本身由调用方决定是否清 */
     fun resetChapter() {
-        curCh = -1
-        curSentences = emptyList()
-        curRanges = emptyList()
-        curParagraphs = emptyList()
-        curCharOffsets = emptyList()
+        setContent(-1, null)
     }
 }

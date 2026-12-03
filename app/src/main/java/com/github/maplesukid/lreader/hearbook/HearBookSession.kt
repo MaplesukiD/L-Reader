@@ -12,6 +12,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,6 +132,15 @@ object HearBookSession {
     val play: StateFlow<PlayState> = _play
 
     /**
+     * 只暴露"正在播第几章"：目录/书架订阅这个，
+     * 不再让它俩跟着每句播放位置一起重组。
+     */
+    val playingChapter: StateFlow<Int> = _play
+        .map { it.chapter }
+        .distinctUntilChanged()
+        .stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, -1)
+
+    /**
      * 播放位置（组内毫秒）：4 次/秒连续变化。
      * 单独一条流，只有进度条/时间文字订阅它；
      * [_play] 只在组/句/播放态等结构变化时才发射，正文区不再被位置Tick拖累重组。
@@ -172,15 +184,9 @@ object HearBookSession {
     private var curCh: Int
         get() = reading.curCh
         set(value) { reading.curCh = value }
-    private var curSentences: List<String>
-        get() = reading.curSentences
-        set(value) { reading.curSentences = value }
-    private var curRanges: List<IntRange>
-        get() = reading.curRanges
-        set(value) { reading.curRanges = value }
-    private var curParagraphs: List<IntRange>
-        get() = reading.curParagraphs
-        set(value) { reading.curParagraphs = value }
+    private val curSentences: List<String> get() = reading.curSentences
+    private val curRanges: List<IntRange> get() = reading.curRanges
+    private val curParagraphs: List<IntRange> get() = reading.curParagraphs
     @Volatile private var curDurations: List<Int> = emptyList()
     /** 本章锁屏/通知栏元数据：书 · 章，封面走 book/cover.jpg */
     @Volatile private var curMediaMeta: MediaMetadata? = null
@@ -195,9 +201,7 @@ object HearBookSession {
         get() = reading.firstGroupSize
         set(value) { reading.firstGroupSize = value }
     /** 每组内每句的字数前缀和：offs[0]=0，offs[k+1]=offs[k]+第k句字数（句级定位用） */
-    private var curCharOffsets: List<IntArray>
-        get() = reading.curCharOffsets
-        set(value) { reading.curCharOffsets = value }
+    private val curCharOffsets: List<IntArray> get() = reading.curCharOffsets
     @Volatile private var readyGroups: Int = 0
     /** 待定位：(组, 组内偏移毫秒)。合成还没到位时先记下，好了再跳过去 */
     @Volatile private var pendingSeek: Pair<Int, Int>? = null
@@ -622,10 +626,7 @@ object HearBookSession {
             val sents = parsed.sentences
             val paras = parsed.paragraphs
             val ranges = parsed.ranges
-            curSentences = sents
-            curRanges = ranges
-            curParagraphs = paras
-            curCharOffsets = parsed.charOffsets
+            reading.setContent(chapter, parsed)
 
             // 一次读盘拿全（_sig + groups.json + 组文件），不再各自读一遍
             val info = r.loadChapterAudio(bookId, chapter, sig)
@@ -793,10 +794,7 @@ object HearBookSession {
                 progress?.savedOffset(bookId, ch) ?: 0,
             )
             reading.setAnchor(bookId, ch, saved)
-            reading.setChapterContent(
-                ch, parsed.title, parsed.sentences, parsed.ranges,
-                parsed.paragraphs, parsed.charOffsets, parsed.sentenceStarts,
-            )
+            reading.setChapterContent(ch, parsed)
             reading.setRoute(ReadingSession.ReaderRoute.Reading(bookId, ch))
         }
     }

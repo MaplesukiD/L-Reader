@@ -39,9 +39,18 @@ class ReadingSessionTest {
     @Test
     fun resetChapterClearsChapterState() {
         val session = ReadingSession()
-        session.curCh = 7
-        session.curSentences = listOf("a", "b")
-        session.curRanges = listOf(0..1)
+        // 正文统一走不可变快照，不再逐个字段赋值
+        session.setContent(
+            7,
+            ChapterContent(
+                title = "第七章",
+                sentences = listOf("a", "b"),
+                paragraphs = listOf(0..1),
+                ranges = listOf(0..1),
+                charOffsets = listOf(intArrayOf(0, 1)),
+                sentenceStarts = intArrayOf(0, 1),
+            ),
+        )
         session.resetChapter()
 
         assertEquals(-1, session.curCh)

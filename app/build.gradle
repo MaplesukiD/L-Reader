@@ -57,26 +57,7 @@ android {
             arg("room.expandProjection", "true")
         }
 
-        // 读取strings.xml所在文件夹 获得应用支持的语言
-        tasks.register('buildTranslationArray') {
-            def defaultCode = "zh-CN"
-            def foundLocales = new StringBuilder()
-            foundLocales.append("new String[]{")
-
-            fileTree("src/main/res").visit { details ->
-                if (details.file.path.endsWith("strings.xml")) {
-                    def path = details.file.parent.replaceAll('\\\\', "/")
-                    def languageCode = path.tokenize('/').last().replaceAll('values-', '').replaceAll('-r', '-')
-                    languageCode = (languageCode == "values") ? defaultCode : languageCode;
-                    foundLocales.append("\"").append(languageCode).append("\"").append(",")
-                }
-            }
-            foundLocales.append("}")
-            def foundLocalesString = foundLocales.toString().replaceAll(',}', '}')
-            buildConfigField "String[]", "TRANSLATION_ARRAY", foundLocalesString
-        }
-        preBuild.dependsOn buildTranslationArray
-        buildConfigField "long", "BUILD_TIME", buildTime().toString()
+                buildConfigField "long", "BUILD_TIME", buildTime().toString()
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }

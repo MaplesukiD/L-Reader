@@ -1,15 +1,11 @@
 package com.github.maplesukid.lreader.hearbook
 
 import android.content.Context
-import com.github.maplesukid.database.entities.hearbook.AnnotationEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
 import com.github.maplesukid.database.entities.hearbook.AudioProgressEntity
 import com.github.maplesukid.database.hearbook.hdb
 import com.github.maplesukid.tts.local.TtsModels
 import kotlinx.coroutines.flow.first
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
 
 /**
  * 断点记忆 + 阅读/收听统计，全部落 Room：
@@ -33,6 +29,10 @@ class HearBookProgress(context: Context) {
 
     /** 界面设置走 AppSettings 单一来源；这里只做委托，不再直读写 SP */
     private val settings: AppSettings get() = AppSettings.get(appCtx)
+
+    /** 标注与统计各自独立，进度类只保留进度与设置 */
+    private val annotationStore by lazy { AnnotationStore(appCtx) }
+    private val statsStore by lazy { ReadingStatsStore(appCtx) }
 
     private val dao get() = hdb.dao()
 
@@ -136,100 +136,43 @@ class HearBookProgress(context: Context) {
 
     suspend fun lastOpenAt(bookId: String): Long = dao.book(bookId)?.lastReadAt ?: 0L
 
-    // ---------------- 划线（字符级）----------------
+    // ---------------- 划线（字符级，委托 AnnotationStore）----------------
 
     suspend fun annotations(bookId: String): List<HearAnnotation> =
-        dao.annotations(bookId).map { it.toModel() }
+        annotationStore.list(bookId)
 
     /** 某本书的所有划线（DAO 已按章节 + 起点排序，目录页列表用） */
     suspend fun annotationsOf(bookId: String): List<HearAnnotation> = annotations(bookId)
 
     /** 按章查：阅读页只关心当前章 */
     suspend fun annotationsOfChapter(bookId: String, chapter: Int): List<HearAnnotation> =
-        dao.annotationsOfChapter(bookId, chapter).map { it.toModel() }
+        annotationStore.listOfChapter(bookId, chapter)
 
-    /**
-     * 新增一条划线。重叠规则：
-     *  - 新划线**完全包含**旧划线 → 旧的删掉（只保留新的）
-     *  - 只是交叉 → 两条都留（渲染时交叉处按层数换色）
-     */
     suspend fun addAnnotation(bookId: String, an: HearAnnotation) {
-        for (e in dao.annotations(bookId)) {
-            if (an.contains(e.toModel())) dao.deleteAnnotation(e.id)
-        }
-        dao.insertAnnotation(an.toEntity(bookId))
+        annotationStore.add(bookId, an)
     }
 
     suspend fun removeAnnotation(bookId: String, an: HearAnnotation) {
-        for (e in dao.annotations(bookId)) {
-            if (!e.sameSpan(an)) continue
-            dao.deleteAnnotation(e.id)
-        }
+        annotationStore.remove(bookId, an)
     }
 
-    private fun AnnotationEntity.sameSpan(an: HearAnnotation): Boolean =
-        chapterIndex == an.chapter && startSentence == an.startParagraph &&
-            startChar == an.startChar && endSentence == an.endParagraph && endChar == an.endChar
+    // ---------------- 阅读 / 收听统计（委托 ReadingStatsStore）----------------
 
-    /**
-     * 一期 annotation 表存定位 + 摘录 + 样式 + 时间，全部字段都能完整往返。
-     */
-    private fun AnnotationEntity.toModel(): HearAnnotation = HearAnnotation(
-        chapter = chapterIndex,
-        startParagraph = startSentence,
-        startChar = startChar,
-        endParagraph = endSentence,
-        endChar = endChar,
-        text = text,
-        time = createdAt,
-    )
-
-    private fun HearAnnotation.toEntity(bookId: String): AnnotationEntity = AnnotationEntity(
-        bookId = bookId,
-        chapterIndex = chapter,
-        startSentence = startParagraph,
-        startChar = startChar,
-        endSentence = endParagraph,
-        endChar = endChar,
-        text = text,
-        style = 0,
-        createdAt = if (time > 0L) time else System.currentTimeMillis(),
-    )
-
-    // ---------------- 阅读 / 收听统计（按天）----------------
-
-    /** 统计日期键：daily_stats 主键格式 yyyy-MM-dd */
-    private fun dayKey(offset: Int = 0): String {
-        val cal = Calendar.getInstance()
-        cal.add(Calendar.DAY_OF_YEAR, -offset)
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
-    }
-
-    /** 记阅读秒数：daily_stats 只有按天维度，bookId 参数只为调用方兼容保留 */
     suspend fun addReadSeconds(bookId: String, sec: Int) {
-        if (sec <= 0 || bookId.isBlank()) return
-        dao.addDailyStats(dayKey(), read = sec, listen = 0)
+        statsStore.addReadSeconds(bookId, sec)
     }
 
-    /** 记收听秒数 */
     suspend fun addListenSeconds(bookId: String, sec: Int) {
-        if (sec <= 0 || bookId.isBlank()) return
-        dao.addDailyStats(dayKey(), read = 0, listen = sec)
+        statsStore.addListenSeconds(bookId, sec)
     }
 
-    /** 某天全部书的阅读秒数 */
-    suspend fun readSeconds(offset: Int = 0): Int =
-        dao.dailyStats(dayKey(offset))?.readSeconds ?: 0
+    suspend fun readSeconds(offset: Int = 0): Int = statsStore.readSeconds(offset)
 
-    /** 某天全部书的收听秒数 */
-    suspend fun listenSeconds(offset: Int = 0): Int =
-        dao.dailyStats(dayKey(offset))?.listenSeconds ?: 0
+    suspend fun listenSeconds(offset: Int = 0): Int = statsStore.listenSeconds(offset)
 
-    suspend fun weekReadSeconds(): Int =
-        dao.dailyStatsRange(dayKey(6), dayKey(0)).sumOf { it.readSeconds }
+    suspend fun weekReadSeconds(): Int = statsStore.weekReadSeconds()
 
-    suspend fun weekListenSeconds(): Int =
-        dao.dailyStatsRange(dayKey(6), dayKey(0)).sumOf { it.listenSeconds }
+    suspend fun weekListenSeconds(): Int = statsStore.weekListenSeconds()
 
     // ---------------- 设置（仍留 SharedPreferences）----------------
 

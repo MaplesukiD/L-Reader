@@ -33,6 +33,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
@@ -52,14 +53,11 @@ import kotlinx.coroutines.launch
 internal fun ChapterPane(
     book: BookMeta,
     engineLabel: String,
-    tasks: Map<Int, HearBookSession.ChapterTask>,
-    readySet: Set<Int>,
     hearMode: Boolean,
     hint: String,
     selectMode: Boolean,
     selected: Map<Int, Boolean>,
     textProgress: Pair<Int, Int>?,
-    playingChapter: Int,
     progress: HearBookProgress,
     footer: @Composable () -> Unit = {},
     onBack: () -> Unit,
@@ -75,6 +73,11 @@ internal fun ChapterPane(
     onGenerateRest: () -> Unit,
     onStop: () -> Unit,
 ) {
+    // 生成进度与播放章在这里订阅：之前放在 HearBookScreen 顶层，
+    // 每生成一组就整页重组，正文也跟着白跑
+    val tasks by HearBookSession.tasks.collectAsState()
+    val readySet by HearBookSession.ready.collectAsState()
+    val playingChapter by HearBookSession.playingChapter.collectAsState()
     // 划线列表：和目录同级的一个 tab。进页面/切章后异步读库，保证刚画的线也在
     var annotations by remember(book.id) { mutableStateOf(emptyList<HearAnnotation>()) }
     // 每章「已读 %」：和划线一起异步读，组合期不碰数据库

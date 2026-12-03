@@ -184,7 +184,6 @@ internal fun HearTopBar(
 @Composable
 internal fun ReaderPane(
     reader: HearBookSession.ReaderState,
-    play: HearBookSession.PlayState,
     hearMode: Boolean,
     bookId: String,
     progress: HearBookProgress,
@@ -192,6 +191,8 @@ internal fun ReaderPane(
     onSettings: () -> Unit,
     onHearMode: (Boolean) -> Unit,
 ) {
+    // 播放状态只让正文自己订阅：放顶层会跟着每句播放位置重跑整个页面
+    val play by HearBookSession.play.collectAsState()
     val listState = rememberLazyListState()
     // 设置单一来源：各页面不再镜像 remember，设置页改了这里自动跟
     val settingsContext = LocalContext.current
