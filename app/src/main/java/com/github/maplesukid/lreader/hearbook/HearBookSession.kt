@@ -382,7 +382,8 @@ object HearBookSession {
         val t = tts ?: return ""
         val skip = progress?.skipBrackets() ?: true
         t.configure(ttsModel, ttsVoice, dialogVoice, skip)
-        engineReady = t.ensure()
+        // 纯阅读模式不加载语音模型；开听书/播放时再按需加载
+        engineReady = hearOn && t.ensure()
         return HearBookRepository.signature(
             modelId = ttsModel,
             voiceId = ttsVoice,
@@ -502,8 +503,12 @@ object HearBookSession {
                 _status.value = "阅读模式：${ch.title}"
                 return@launch
             }
+            if (!engineReady && hearOn) {
+                // 首次开听书时才加载模型（纯阅读不会走到这里）
+                engineReady = tts?.ensure() == true
+            }
             if (!engineReady) {
-                // 不许卡在「合成中」：占位引擎没有可等的音频，直接退回可阅读状态
+                // 不许卡在「合成中」：引擎不可用就直接退回可阅读状态
                 _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
                 _status.value = "本地引擎不可用：模型加载失败，暂不出声"
                 return@launch
@@ -544,6 +549,12 @@ object HearBookSession {
         lastPoolAt = now
         scope.launch {
             runCatching { r.enforcePool(bid, chapter, chapter + ahead, maxChapters = maxCh) }
+            // 淘汰会删章；同步刷新「已完成」标记，别让界面还显示已生成
+            refreshReady()
+            val readyNow = _ready.value
+            _tasks.update { m ->
+                m.filterValues { it.state != TaskState.READY || it.chapter in readyNow }
+            }
         }
     }
 
@@ -659,9 +670,13 @@ object HearBookSession {
     fun resume() {
         val ch = curCh
         if (ch < 0) return
-        if (_play.value.readyGroups > 0 && _play.value.chapter == ch) {
+        val st = _play.value
+        // 列表为空（续听点还没生成出来）时别调 play()，否则会无声结束
+        if (st.chapter == ch && st.readyGroups > playBase) {
             player?.play()
-        } else playFromGroup(_play.value.curGroup)
+        } else {
+            playFromGroup(st.curGroup.coerceAtLeast(playBase))
+        }
         ensureService()
     }
 

@@ -202,8 +202,9 @@ class HearBookRepository(context: Context) {
 
     /** 书架页用：Room 的 Flow，book/chapter 变动会自动推新列表 */
     fun booksFlow(): Flow<List<BookMeta>> = dao.books().map { rows ->
+        // chapterCount == 0 是导入未完成的残书，不进书架
         val out = ArrayList<BookMeta>(rows.size)
-        for (e in rows) out += toMeta(e)
+        for (e in rows) if (e.chapterCount > 0) out += toMeta(e)
         out
     }
 
@@ -211,7 +212,7 @@ class HearBookRepository(context: Context) {
     suspend fun books(): List<BookMeta> {
         val rows = dao.books().first()
         val out = ArrayList<BookMeta>(rows.size)
-        for (e in rows) out += toMeta(e)
+        for (e in rows) if (e.chapterCount > 0) out += toMeta(e)
         return out
     }
 

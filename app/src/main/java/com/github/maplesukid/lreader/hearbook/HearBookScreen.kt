@@ -211,6 +211,11 @@ fun HearBookScreen(
     var showEnginePicker by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
     val selected = remember { mutableStateMapOf<Int, Boolean>() }
+    // 换书/回书架时清掉多选，避免旧选择带到下一本
+    LaunchedEffect(book?.id) {
+        selectMode = false
+        selected.clear()
+    }
     var renameTarget by remember { mutableStateOf<BookMeta?>(null) }
     var renameText by remember { mutableStateOf("") }
 
