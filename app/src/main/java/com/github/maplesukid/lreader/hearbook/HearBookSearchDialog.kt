@@ -48,8 +48,8 @@ private data class SearchHit(
  * 书内搜索：逐章匹配，点结果直接跳到那一章那一句。
  * 结果上限 200 条，避免大书把内存打爆。
  *
- * 全书搜索第一次会建一份「章节 -> 句子列表」的内存索引（读一遍盘），
- * 之后换关键词只查内存，不再每次输入都重新读盘 + 重新分句。
+ * 全书逐章流式搜索：每次输入都重新读盘 + 分句，只保留前 200 条命中，
+ * 常驻内存只有 200 条结果，大书也不会 OOM。
  */
 @Composable
 fun HearBookSearchDialog(
@@ -68,10 +68,8 @@ fun HearBookSearchDialog(
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var truncated by remember { mutableStateOf(false) }
-    // false = 本章（默认，秒出），true = 全书（首次建索引）
+    // false = 本章（默认，秒出），true = 全书（逐章流式搜，不建全量索引） */
     var searchAll by remember { mutableStateOf(false) }
-    /** 全书索引：本次对话框内只建一次 */
-    var bookIndex by remember { mutableStateOf<Map<Int, List<String>>?>(null) }
 
     LaunchedEffect(query, searchAll) {
         val q = query.trim()
@@ -104,22 +102,23 @@ fun HearBookSearchDialog(
                 return@withContext out to cut
             }
 
-            // 全书：先拿索引（只建一次），再在内存里匹配
-            val index = bookIndex ?: buildBookIndex(book, repo).also { bookIndex = it }
+            // 全书：逐章读盘 → 分句 → 匹配，只保留前 200 条命中，不建全量索引
             for (c in book.chapters) {
+                coroutineContext.ensureActive()
                 if (out.size >= 200) {
                     cut = true
                     break
                 }
-                val sentences = index[c.index] ?: continue
-                for ((i, s) in sentences.withIndex()) {
-                    if (!s.contains(q, ignoreCase = true)) continue
+                val ch = repo.readChapter(book.id, c.index) ?: continue
+                val sentences = TxtParser.splitSentences(ch.content)
+                for ((i, sent) in sentences.withIndex()) {
+                    if (!sent.contains(q, ignoreCase = true)) continue
                     out.add(
                         SearchHit(
                             chapter = c.index,
                             chapterTitle = c.title,
                             sentence = i,
-                            snippet = s.take(80),
+                            snippet = sent.take(80),
                         )
                     )
                     if (out.size >= 200) {
@@ -229,21 +228,4 @@ fun HearBookSearchDialog(
             TextButton(onClick = onDismiss) { Text("关闭") }
         }
     )
-}
-
-/**
- * 建全书索引：章节号 -> 句子列表。只读一遍盘，之后搜索都在内存里进行。
- * 大书（几千章）可能要几秒，期间可取消（协程取消时在下一章边界退出）。
- */
-private suspend fun buildBookIndex(
-    book: BookMeta,
-    repo: HearBookRepository,
-): Map<Int, List<String>> {
-    val map = HashMap<Int, List<String>>(book.chapters.size)
-    for (c in book.chapters) {
-        coroutineContext.ensureActive()
-        val ch = repo.readChapter(book.id, c.index) ?: continue
-        map[c.index] = TxtParser.splitSentences(ch.content)
-    }
-    return map
 }

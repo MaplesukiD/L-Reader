@@ -105,8 +105,8 @@ fun HearBookScreen(
     val book by HearBookSession.book.collectAsState()
     val reader by HearBookSession.reader.collectAsState()
     val play by HearBookSession.play.collectAsState()
-    // 开书直达某章时，别先闪一下目录
-    val openingChapter by HearBookSession.openingChapter.collectAsState()
+    // 单一页面路由：加载/返回/分支都看它，不再拼 book==null/reader==null/openingChapter
+    val route by HearBookSession.route.collectAsState()
     val tasks by HearBookSession.tasks.collectAsState()
     val readySet by HearBookSession.ready.collectAsState()
     val status by HearBookSession.status.collectAsState()
@@ -165,22 +165,15 @@ fun HearBookScreen(
         if (bookScreen == ReadingSession.Screen.Catalog) reloadReads()
     }
 
-    // 离开听书页（切到别的 tab / 退出）立刻停声。
-    // 只有 App 退到后台（组合没销毁）时才继续播，那种情况由通知栏控制。
-    // 阅读页是否真的可见（底栏只有 0=书架 / 2=设置，没有 tab==1）
-    val readerVisible = tab != 2 && book != null && reader != null
-
-    DisposableEffect(readerVisible) {
+    // 切到设置 tab / 离开书架页才停声；正文 → 目录不断播（边听边翻目录）。
+    // App 退到后台由 onAppBackgrounded 处理，通知栏继续播。
+    DisposableEffect(tab, book?.id, reader != null) {
         onDispose {
-            // 从阅读页切走：只暂停并记下"是切页导致的暂停"
-            // 从其他页切走：直接暂停，不需要回来续播
-            if (readerVisible) HearBookSession.pauseForLeave() else HearBookSession.pause()
+            val b = HearBookSession.book.value
+            val r = HearBookSession.reader.value
+            // 书还在但正文关了 = 回到目录：保持播放；其他情况（切 tab/退书架）暂停
+            if (b == null || r != null) HearBookSession.pause()
         }
-    }
-
-    // 回到阅读页：如果上次是切页暂停的，从原位置无缝继续
-    LaunchedEffect(readerVisible) {
-        if (readerVisible) HearBookSession.resumeAfterLeave()
     }
 
     // 回到这个页面时重新扫一遍磁盘，刷新"已生成"标记
@@ -191,8 +184,8 @@ fun HearBookScreen(
     // 返回键：正文 → 目录 → 书架，不退出 App。
     // 只有书架 tab 实例注册：设置 tab 也存活着同一份会话状态，
     // 不判 tab 的话在设置页按返回会误关正在读的书
-    androidx.activity.compose.BackHandler(enabled = tab == 0 && (reader != null || book != null)) {
-        if (reader != null) HearBookSession.closeReader()
+    androidx.activity.compose.BackHandler(enabled = tab == 0 && route != ReadingSession.ReaderRoute.Shelf) {
+        if (route is ReadingSession.ReaderRoute.Reading) HearBookSession.closeReader()
         else HearBookSession.backToShelf()
     }
 
@@ -373,7 +366,7 @@ fun HearBookScreen(
 
             // ---------------- 阅读（目录 / 正文）----------------
             else -> when {
-            reader == null && openingChapter -> {
+            route is ReadingSession.ReaderRoute.Loading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         "正在打开…",
@@ -415,13 +408,19 @@ fun HearBookScreen(
                         onEngineClick = { showEnginePicker = true },
                         onOpenChapter = { ci ->
                             toast = ""
-                            if (hearMode) HearBookSession.openChapter(ci)
-                            else HearBookSession.openChapterForReading(ci)
+                            HearBookSession.open(
+                                ci,
+                                if (hearMode) HearBookSession.OpenIntent.Listen()
+                                else HearBookSession.OpenIntent.Read(),
+                            )
                         },
                         onContinue = { ci ->
                             toast = ""
-                            if (hearMode) HearBookSession.openChapter(ci)
-                            else HearBookSession.openChapterForReading(ci)
+                            HearBookSession.open(
+                                ci,
+                                if (hearMode) HearBookSession.OpenIntent.Listen()
+                                else HearBookSession.OpenIntent.Read(),
+                            )
                         },
                         onLongPressChapter = { ci ->
                             selectMode = true

@@ -191,7 +191,11 @@ internal fun ChapterPane(
                                                 paras.getOrNull(an.startParagraph)?.first ?: 0
                                             } else 0
                                             HearBookSession.saveReadingPosition(an.chapter, firstSentence)
-                                            HearBookSession.openChapter(an.chapter)
+                                            HearBookSession.open(
+                                                an.chapter,
+                                                if (hearMode) HearBookSession.OpenIntent.Listen()
+                                                else HearBookSession.OpenIntent.Read(),
+                                            )
                                         }
                                     }
                             ) {

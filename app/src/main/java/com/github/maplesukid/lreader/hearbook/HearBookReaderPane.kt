@@ -1008,7 +1008,13 @@ internal fun ReaderPane(
                 sheetOpen = false
                 HearBookSession.closeReader()
             },
-            onSeekChapter = { ch -> HearBookSession.openChapter(ch) },
+            onSeekChapter = { ch ->
+                HearBookSession.open(
+                    ch,
+                    if (hearMode) HearBookSession.OpenIntent.Listen()
+                    else HearBookSession.OpenIntent.Read(),
+                )
+            },
             onTogglePlay = { HearBookSession.togglePlayPause() },
             onSleep = { m -> HearBookSession.setSleepTimer(m) },
             onSkipBrackets = { v ->
@@ -1050,7 +1056,11 @@ internal fun ReaderPane(
                             }
                         }
                     } else {
-                        HearBookSession.openChapter(ch)
+                        HearBookSession.open(
+                            ch,
+                            if (hearMode) HearBookSession.OpenIntent.Listen()
+                            else HearBookSession.OpenIntent.Read(),
+                        )
                     }
                 }
             )

@@ -85,6 +85,7 @@ object HearBookSession {
     fun anchorFor(chapter: Int): Int? = reading.anchorFor(bookId, chapter)
 
     val screen: StateFlow<ReadingSession.Screen> = reading.screen
+    val route: StateFlow<ReadingSession.ReaderRoute> = reading.route
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -331,22 +332,30 @@ object HearBookSession {
         // 只改标志，不调用 setHearMode：否则会先给旧书当前章起一次合成
         if (!hearOn) applyHearFlag(true)
         _openingChapter.value = true
+        reading.setRoute(ReadingSession.ReaderRoute.Loading(id))
         openBook(id)
+        val gen = reading.currentOpen()
         scope.launch {
             repeat(60) {
                 if (_book.value?.id == id) {
-                    withContext(Dispatchers.Main) { openChapter(chapter, 0) }
+                    withContext(Dispatchers.Main) { open(chapter, OpenIntent.Listen(0)) }
                     return@launch
                 }
                 delay(100)
             }
-            _openingChapter.value = false
+            // 超时没开成，别把界面卡在"加载中"（只复位自己这一代）
+            if (reading.isCurrentOpen(gen)) {
+                _openingChapter.value = false
+                reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
+            }
         }
     }
 
     fun openBookChapter(id: String, chapter: Int) {
         _openingChapter.value = true
+        reading.setRoute(ReadingSession.ReaderRoute.Loading(id))
         openBook(id)
+        val gen = reading.currentOpen()
         scope.launch {
             repeat(60) {
                 val bk = _book.value
@@ -354,19 +363,20 @@ object HearBookSession {
                     withContext(Dispatchers.Main) {
                         if (chapter !in bk.chapters.indices) {
                             _openingChapter.value = false
-                        } else if (hearOn) {
-                            // null = 读 audio_progress 续听，不要从章首重来
-                            openChapter(chapter)
                         } else {
-                            openChapterForReading(chapter)
+                            // Listen(null) = 读 audio_progress 续播，不要从章首重来
+                            open(chapter, if (hearOn) OpenIntent.Listen() else OpenIntent.Read())
                         }
                     }
                     return@launch
                 }
                 delay(100)
             }
-            // 超时没开成，别把界面卡在"加载中"
-            _openingChapter.value = false
+            // 超时没开成，别把界面卡在"加载中"（只复位自己这一代）
+            if (reading.isCurrentOpen(gen)) {
+                _openingChapter.value = false
+                reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
+            }
         }
     }
 
@@ -374,6 +384,7 @@ object HearBookSession {
         val gen = reading.beginOpen()
         reading.clearAnchor()
         reading.setScreen(ReadingSession.Screen.Catalog)
+        reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
         _tasks.value = emptyMap()
         _play.value = PlayState()
         playBase = 0
@@ -416,6 +427,7 @@ object HearBookSession {
         reading.beginOpen()
         reading.clearAnchor()
         reading.setScreen(ReadingSession.Screen.Shelf)
+        reading.setRoute(ReadingSession.ReaderRoute.Shelf)
         stopAll()
         _tasks.value = emptyMap()
         _play.value = PlayState()
@@ -500,6 +512,20 @@ object HearBookSession {
      * 打开一章：只加载 + 后台生成，绝不出声。
      * @param autoPlayGroup 非空表示从这一组开始（前面的组不生成），好了自动开播
      */
+    /** 开章意图：阅读只换正文，听书走播放器/音频索引。调用方按语义选，不再按 hearOn 散落分支 */
+    sealed interface OpenIntent {
+        data class Read(val atEnd: Boolean = false) : OpenIntent
+        data class Listen(val autoPlayGroup: Int? = null, val offsetMs: Int = 0) : OpenIntent
+    }
+
+    /** 统一开章入口：目录、搜索、划线、抽屉、书架「继续」都走这里 */
+    fun open(chapter: Int, intent: OpenIntent) {
+        when (intent) {
+            is OpenIntent.Read -> openChapterForReading(chapter, intent.atEnd)
+            is OpenIntent.Listen -> openChapter(chapter, intent.autoPlayGroup, intent.offsetMs)
+        }
+    }
+
     fun openChapter(chapter: Int, autoPlayGroup: Int? = null, autoPlayOffsetMs: Int = 0) {
         val r = repo ?: return
         val b = _book.value ?: return
@@ -533,6 +559,7 @@ object HearBookSession {
                 // 失败兜底：读章失败/过期都不能卡在"正在打开"和 Preparing
                 if (!opened && bookId == bid && reading.isCurrentOpen(openGen)) {
                     _openingChapter.value = false
+                    reading.setRoute(ReadingSession.ReaderRoute.Catalog(bid))
                     _play.update {
                         if (it.chapter == chapter && it.phase == PlaybackPhase.Preparing)
                             it.copy(phase = PlaybackPhase.Paused)
@@ -588,6 +615,7 @@ object HearBookSession {
             reading.setAnchor(bid, chapter, saved)
             _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
             reading.setScreen(ReadingSession.Screen.Reader)
+            reading.setRoute(ReadingSession.ReaderRoute.Reading(bid, chapter))
             _openingChapter.value = false
             _play.update { it.copy(
                 chapter = chapter,
@@ -709,6 +737,7 @@ object HearBookSession {
 
     /** 回到目录：保留声音（按需求：切页不连播，但声音不断） */
     fun closeReader() {
+        reading.setRoute(ReadingSession.ReaderRoute.Catalog(reading.bookId))
         reading.closeReader()
         waitingNext = false
         // 关键：清掉"待自动开播"，否则后台补音频到那一组会突然自己响起来
@@ -723,6 +752,7 @@ object HearBookSession {
         if (curSentences.isNotEmpty() && curRanges.isNotEmpty()) {
             val title = _book.value?.chapters?.getOrNull(ch)?.title ?: "第 ${ch + 1} 章"
             reading.showReader(bookId, title)
+            reading.setRoute(ReadingSession.ReaderRoute.Reading(bookId, ch))
             return
         }
         scope.launch {
@@ -733,6 +763,7 @@ object HearBookSession {
                 ?.takeIf { it.first == ch }?.second ?: 0
             reading.setAnchor(bookId, ch, saved)
             reading.setChapterContent(ch, chapter.title, s, g, paras, buildCharOffsets(s, g))
+            reading.setRoute(ReadingSession.ReaderRoute.Reading(bookId, ch))
         }
     }
 
@@ -814,34 +845,6 @@ object HearBookSession {
         }
     }
 
-    // ---------------- 切页断点续播 ----------------
-
-    /** 因为切换 tab 而暂停：记一笔，回到阅读页时自动接着播 */
-    @Volatile
-    private var pausedByLeave = false
-
-    /** 离开阅读页时调用：正在播就暂停，并标记"是切页导致的暂停" */
-    fun pauseForLeave() {
-        if (_play.value.playing) {
-            pausedByLeave = true
-            pause()
-        }
-    }
-
-    /** 回到阅读页时调用：如果上次是切页导致的暂停，就从原位置继续，用户无感 */
-    fun resumeAfterLeave() {
-        if (!pausedByLeave) return
-        pausedByLeave = false
-        val r = _reader.value ?: return
-        if (_play.value.chapter != r.chapter) return
-        if (_play.value.playing) return
-        resume()
-    }
-
-    private fun clearLeavePause() {
-        pausedByLeave = false
-    }
-
     /** 通知栏/锁屏：播放暂停一键切换 */
     fun togglePlayPause() {
         if (_play.value.playing) pause() else resume()
@@ -851,14 +854,14 @@ object HearBookSession {
     fun nextChapter() {
         val ch = curCh
         val b = _book.value ?: return
-        if (ch >= 0 && ch + 1 < b.chapters.size) openChapter(ch + 1, 0)
+        if (ch >= 0 && ch + 1 < b.chapters.size) open(ch + 1, OpenIntent.Listen(0))
     }
 
     /** 通知栏/锁屏：上一章（从头自动开播） */
     fun prevChapter() {
         val ch = curCh
         _book.value ?: return
-        if (ch - 1 >= 0) openChapter(ch - 1, 0)
+        if (ch - 1 >= 0) open(ch - 1, OpenIntent.Listen(0))
     }
 
     /** 组内定位：该组还没合成好就先记下来，好了再从 offsetMs 出声 */
@@ -897,7 +900,6 @@ object HearBookSession {
 
     /** 停止：停声 + 停合成（当前这组做完就退）。保留章节，按播放键可以原地重来 */
     fun stopAll() {
-        clearLeavePause()
         taskQueue.invalidate()
         // 停之前记下当前组：续播要从这里继续，不能回章首
         val pos = _play.value.curGroup.coerceAtLeast(playBase)
@@ -991,7 +993,7 @@ object HearBookSession {
             _status.value = "纯阅读模式"
         } else {
             val ch = curCh
-            if (ch >= 0 && _reader.value != null) openChapter(ch)
+            if (ch >= 0 && _reader.value != null) open(ch, OpenIntent.Listen())
             else _status.value = "听书模式已开"
         }
     }

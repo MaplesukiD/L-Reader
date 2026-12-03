@@ -15,12 +15,29 @@ class ReadingSession {
 
     private val _screen = MutableStateFlow(Screen.Shelf)
 
+    /** 单一页面路由：书架 / 目录 / 加载中 / 正文。不再用 book==null/reader==null/openingChapter 四处拼 */
+    sealed interface ReaderRoute {
+        data object Shelf : ReaderRoute
+        data class Catalog(val bookId: String) : ReaderRoute
+        data class Loading(val bookId: String) : ReaderRoute
+        data class Reading(val bookId: String, val chapter: Int) : ReaderRoute
+    }
+
+    private val _route = MutableStateFlow<ReaderRoute>(ReaderRoute.Shelf)
+    val route: StateFlow<ReaderRoute> = _route
+
+    fun setRoute(r: ReaderRoute) {
+        _route.value = r
+    }
+
     // ---- 开章代次：每次开章/换书+1，异步结果回来先校验，过期就丢弃 ----
     private var openGen = 0
 
     fun beginOpen(): Int = synchronized(this) { ++openGen }
 
     fun isCurrentOpen(gen: Int): Boolean = synchronized(this) { openGen == gen }
+
+    fun currentOpen(): Int = synchronized(this) { openGen }
 
     // ---- 阅读锚点：绑定 bookId，换书后不会读到上一本的位置 ----
     @Volatile private var anchorBookId: String = ""
@@ -100,6 +117,7 @@ class ReadingSession {
             setAnchor(bookId, chapter, savedSentence)
             reader.value = HearBookSession.ReaderState(chapter, ch.title, sents, ranges, paras, atEnd = atEnd)
             setScreen(Screen.Reader)
+            setRoute(ReaderRoute.Reading(bookId, chapter))
         } finally {
             // 只有自己仍是当前代次时才关 loading，别把后一次开章的 loading 关掉
             if (isCurrentOpen(gen)) openingChapter.value = false
