@@ -78,6 +78,7 @@ object HearBookSession {
     private const val PREFETCH_AHEAD = 5
 
     private val lock = Any()
+    private val reading = ReadingSession()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -88,8 +89,8 @@ object HearBookSession {
     /** 应用 Context，启动/停止前台服务用 */
     private var appContext: Context? = null
 
-    private val _book = MutableStateFlow<BookMeta?>(null)
-    val book: StateFlow<BookMeta?> = _book
+    private val _book: MutableStateFlow<BookMeta?> get() = reading.book
+    val book: StateFlow<BookMeta?> = reading.book
 
     // ---------------- 全局开关：单一来源 ----------------
     // UI 一律 collectAsState() 从这里读，不再各自镜像 remember 状态。
@@ -107,12 +108,12 @@ object HearBookSession {
     private val _speed = MutableStateFlow(1f)
     val speed: StateFlow<Float> = _speed
 
-    private val _reader = MutableStateFlow<ReaderState?>(null)
-    val reader: StateFlow<ReaderState?> = _reader
+    private val _reader: MutableStateFlow<ReaderState?> get() = reading.reader
+    val reader: StateFlow<ReaderState?> = reading.reader
 
     /** 正在「开书直达某章」：为 true 时界面别先闪一下目录 */
-    private val _openingChapter = MutableStateFlow(false)
-    val openingChapter: StateFlow<Boolean> = _openingChapter
+    private val _openingChapter: MutableStateFlow<Boolean> get() = reading.openingChapter
+    val openingChapter: StateFlow<Boolean> = reading.openingChapter
 
     private val _play = MutableStateFlow(PlayState())
     val play: StateFlow<PlayState> = _play
@@ -147,16 +148,29 @@ object HearBookSession {
     val status: StateFlow<String> = _status
 
     // 当前书/签名
-    @Volatile private var bookId: String = ""
+    private var bookId: String
+        get() = reading.bookId
+        set(value) { reading.bookId = value }
+
     @Volatile private var sig: String = ""
-    @Volatile private var groupSize: Int = 400
+    private var groupSize: Int
+        get() = reading.groupSize
+        set(value) { reading.groupSize = value }
     @Volatile private var hearOn: Boolean = true
 
     // 当前打开的章
-    @Volatile private var curCh: Int = -1
-    @Volatile private var curSentences: List<String> = emptyList()
-    @Volatile private var curRanges: List<IntRange> = emptyList()
-    @Volatile private var curParagraphs: List<IntRange> = emptyList()
+    private var curCh: Int
+        get() = reading.curCh
+        set(value) { reading.curCh = value }
+    private var curSentences: List<String>
+        get() = reading.curSentences
+        set(value) { reading.curSentences = value }
+    private var curRanges: List<IntRange>
+        get() = reading.curRanges
+        set(value) { reading.curRanges = value }
+    private var curParagraphs: List<IntRange>
+        get() = reading.curParagraphs
+        set(value) { reading.curParagraphs = value }
     @Volatile private var curDurations: List<Int> = emptyList()
     /** 播放列表第 0 项对应的组号（跳段播放时前面的组不进列表） */
     @Volatile private var playBase: Int = 0
@@ -165,9 +179,13 @@ object HearBookSession {
     /** 本章实际已生成的文件数（UI 进度用） */
     @Volatile private var generatedCount: Int = 0
     /** 首组字数：小一点，保证快速起播 */
-    @Volatile private var firstGroupSize: Int = 120
+    private var firstGroupSize: Int
+        get() = reading.firstGroupSize
+        set(value) { reading.firstGroupSize = value }
     /** 每组内每句的字数前缀和：offs[0]=0，offs[k+1]=offs[k]+第k句字数（句级定位用） */
-    @Volatile private var curCharOffsets: List<IntArray> = emptyList()
+    private var curCharOffsets: List<IntArray>
+        get() = reading.curCharOffsets
+        set(value) { reading.curCharOffsets = value }
     @Volatile private var readyGroups: Int = 0
     /** 待定位：(组, 组内偏移毫秒)。合成还没到位时先记下，好了再跳过去 */
     @Volatile private var pendingSeek: Pair<Int, Int>? = null
