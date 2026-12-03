@@ -565,29 +565,19 @@ object HearBookSession {
         val r = repo ?: return
         val b = _book.value ?: return
         if (chapter < 0 || chapter >= b.chapters.size) return
-        _openingChapter.value = true
         scope.launch {
-            val ch = r.readChapter(bookId, chapter)
-            if (ch == null) {
-                _openingChapter.value = false
-                return@launch
-            }
-            val (sents, paras) = TxtParser.splitByParagraph(ch.content)
-            val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
-            r.touchChapter(bookId, chapter)
-            withContext(Dispatchers.Main) {
-                _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras, atEnd = atEnd)
-                reading.setScreen(ReadingSession.Screen.Reader)
-                _openingChapter.value = false
-            }
+            reading.openChapterForReading(
+                chapter = chapter,
+                atEnd = atEnd,
+                loadChapter = { r.readChapter(bookId, it) },
+                touch = { r.touchChapter(bookId, it) },
+            )
         }
     }
 
     /** 回到目录：保留声音（按需求：切页不连播，但声音不断） */
     fun closeReader() {
-        _openingChapter.value = false
-        _reader.value = null
-        reading.setScreen(ReadingSession.Screen.Catalog)
+        reading.closeReader()
         waitingNext = false
         // 关键：清掉"待自动开播"，否则后台补音频到那一组会突然自己响起来
         pendingSeek = null
@@ -598,25 +588,16 @@ object HearBookSession {
         val ch = curCh
         if (ch < 0) return
         val r = repo ?: return
-        val sents = curSentences
-        val ranges = curRanges
-        if (sents.isNotEmpty() && ranges.isNotEmpty()) {
-            reading.setScreen(ReadingSession.Screen.Reader)
+        if (curSentences.isNotEmpty() && curRanges.isNotEmpty()) {
             val title = _book.value?.chapters?.getOrNull(ch)?.title ?: "第 ${ch + 1} 章"
-            _reader.value = ReaderState(ch, title, sents, ranges, curParagraphs)
-            _openingChapter.value = false
+            reading.showReader(title)
             return
         }
         scope.launch {
             val chapter = r.readChapter(bookId, ch) ?: return@launch
             val (s, paras) = TxtParser.splitByParagraph(chapter.content)
             val g = TxtParser.groupSentencesAdaptive(s, firstGroupSize, groupSize)
-            curSentences = s
-            curRanges = g
-            curParagraphs = paras
-            curCharOffsets = buildCharOffsets(s, g)
-            _reader.value = ReaderState(ch, chapter.title, s, g, paras)
-            _openingChapter.value = false
+            reading.setChapterContent(ch, chapter.title, s, g, paras, buildCharOffsets(s, g))
         }
     }
 

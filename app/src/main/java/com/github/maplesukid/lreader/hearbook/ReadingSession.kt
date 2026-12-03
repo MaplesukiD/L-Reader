@@ -48,6 +48,64 @@ class ReadingSession {
     @Volatile
     var firstGroupSize: Int = 120
 
+    /** 只读打开一章：解析分句/分组，不碰播放器 */
+    suspend fun openChapterForReading(
+        chapter: Int,
+        atEnd: Boolean,
+        loadChapter: suspend (Int) -> HearChapter?,
+        touch: suspend (Int) -> Unit,
+    ) {
+        openingChapter.value = true
+        try {
+            val ch = loadChapter(chapter) ?: return
+            val (sents, paras) = TxtParser.splitByParagraph(ch.content)
+            val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
+            touch(chapter)
+            curCh = chapter
+            curSentences = sents
+            curRanges = ranges
+            curParagraphs = paras
+            reader.value = HearBookSession.ReaderState(chapter, ch.title, sents, ranges, paras, atEnd = atEnd)
+            setScreen(Screen.Reader)
+        } finally {
+            openingChapter.value = false
+        }
+    }
+
+    /** 关闭正文回到目录 */
+    fun closeReader() {
+        openingChapter.value = false
+        reader.value = null
+        setScreen(Screen.Catalog)
+    }
+
+    /** 从目录回到正文：复用已解析的分句 */
+    fun showReader(title: String) {
+        if (curCh < 0) return
+        openingChapter.value = false
+        reader.value = HearBookSession.ReaderState(curCh, title, curSentences, curRanges, curParagraphs)
+        setScreen(Screen.Reader)
+    }
+
+    /** 缓存没有分句时，从库里重新解析后重建正文 */
+    fun setChapterContent(
+        chapter: Int,
+        title: String,
+        sentences: List<String>,
+        ranges: List<IntRange>,
+        paragraphs: List<IntRange>,
+        charOffsets: List<IntArray>,
+    ) {
+        curCh = chapter
+        curSentences = sentences
+        curRanges = ranges
+        curParagraphs = paragraphs
+        curCharOffsets = charOffsets
+        reader.value = HearBookSession.ReaderState(chapter, title, sentences, ranges, paragraphs)
+        openingChapter.value = false
+        setScreen(Screen.Reader)
+    }
+
     /** 换书/关书：清掉章节级状态，书本身由调用方决定是否清 */
     fun resetChapter() {
         curCh = -1
