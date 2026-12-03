@@ -51,7 +51,12 @@ data class BookMeta(
     /** 首组字数：小一点，保证 1~2 秒内能起播 */
     val firstGroupSize: Int = 120,
     val parserV: Int = TxtParser.PARSER_VERSION,
+    /**
+     * 章节索引：只有打开的书（readMeta）才带全量；书架列表只带 chapterCount，
+     * 不再一次把全站章节读进内存。
+     */
     val chapters: List<ChapterMeta> = emptyList(),
+    val chapterCount: Int = 0,
 )
 
 /**
@@ -200,18 +205,18 @@ class HearBookRepository(context: Context) {
 
     // ---------------- 书 ----------------
 
-    /** 书架页用：Room 的 Flow，book/chapter 变动会自动推新列表 */
+    /** 书架页用：Room 的 Flow，book 变动会自动推新列表（轻量，不带章节索引） */
     fun booksFlow(): Flow<List<BookMeta>> = dao.books().map { rows ->
         val out = ArrayList<BookMeta>(rows.size)
-        for (e in rows) if (e.isCompleteBook()) out += toMeta(e)
+        for (e in rows) if (e.isCompleteBook()) out += toMeta(e, withChapters = false)
         out
     }
 
-    /** 一次性取快照（导入/删除后刷新用），须在 IO 线程调用 */
+    /** 一次性取快照（导入/删除后刷新用），须在 IO 线程调用（轻量，不带章节索引） */
     suspend fun books(): List<BookMeta> {
         val rows = dao.books().first()
         val out = ArrayList<BookMeta>(rows.size)
-        for (e in rows) if (e.isCompleteBook()) out += toMeta(e)
+        for (e in rows) if (e.isCompleteBook()) out += toMeta(e, withChapters = false)
         return out
     }
 
@@ -220,11 +225,10 @@ class HearBookRepository(context: Context) {
         return toMeta(e)
     }
 
-    private suspend fun toMeta(e: BookEntity): BookMeta {
-        val index = dao.chapterIndex(e.id)
-        val metas = ArrayList<ChapterMeta>(index.size)
-        for (c in index) {
-            metas += ChapterMeta(
+    private suspend fun toMeta(e: BookEntity, withChapters: Boolean = true): BookMeta {
+        val metas = if (!withChapters) emptyList()
+        else dao.chapterIndex(e.id).map { c ->
+            ChapterMeta(
                 index = c.idx,
                 title = c.title,
                 chars = c.chars,
@@ -238,6 +242,7 @@ class HearBookRepository(context: Context) {
             firstGroupSize = e.firstGroupSize,
             parserV = TxtParser.PARSER_VERSION,
             chapters = metas,
+            chapterCount = e.chapterCount,
         )
     }
 
@@ -431,11 +436,8 @@ class HearBookRepository(context: Context) {
     }
 
     /** 预计组数：和运行时分组规则保持一致（首组小、之后放大） */
-    private fun plannedGroups(content: String, firstGroupSize: Int, groupSize: Int): Int {
-        val sents = TxtParser.splitSentences(content)
-        if (sents.isEmpty()) return 0
-        return TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize).size
-    }
+    private fun plannedGroups(content: String, firstGroupSize: Int, groupSize: Int): Int =
+        ChapterLoader.parse("", content, firstGroupSize, groupSize).ranges.size
 
     /** 读一章：标题 + 正文（懒加载，一次只读一章） */
     suspend fun readChapter(bookId: String, index: Int): HearChapter? {

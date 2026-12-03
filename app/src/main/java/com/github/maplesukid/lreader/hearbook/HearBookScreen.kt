@@ -109,6 +109,7 @@ fun HearBookScreen(
     val route by HearBookSession.route.collectAsState()
     val tasks by HearBookSession.tasks.collectAsState()
     val readySet by HearBookSession.ready.collectAsState()
+    val voiceLabel by HearBookSession.voice.collectAsState()
     val status by HearBookSession.status.collectAsState()
 
     val repo = remember { HearBookRepository(context) }
@@ -120,7 +121,8 @@ fun HearBookScreen(
     val hearMode by HearBookSession.hearMode.collectAsState()
     val bgPlay by HearBookSession.bgPlay.collectAsState()
     val bookScreen by HearBookSession.screen.collectAsState()
-    var books by remember { mutableStateOf<List<BookMeta>>(emptyList()) }
+    // 书架列表：Room Flow 推送，book 变动自动刷新，不再手写 reload
+    val books by repo.booksFlow().collectAsState(initial = emptyList())
     /** 书架「继续第 X 章」：reloadBooks 时一次性预取，别在 item 里查库 */
     var lastReadMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
     var toast by remember { mutableStateOf("") }
@@ -139,18 +141,6 @@ fun HearBookScreen(
     var renameTarget by remember { mutableStateOf<BookMeta?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    fun reloadBooks() {
-        scope.launch(Dispatchers.IO) {
-            val list = repo.books()
-            val reads = HashMap<String, Pair<Int, Int>>(list.size)
-            for (b in list) progress.textProgress(b.id)?.let { reads[b.id] = it }
-            withContext(Dispatchers.Main) {
-                books = list
-                lastReadMap = reads
-            }
-        }
-    }
-
     // 只刷阅读进度：回目录时「上次读到」和每章百分比不能是旧快照
     fun reloadReads() {
         scope.launch(Dispatchers.IO) {
@@ -160,7 +150,7 @@ fun HearBookScreen(
         }
     }
 
-    LaunchedEffect(Unit) { reloadBooks() }
+    LaunchedEffect(books) { reloadReads() }
     LaunchedEffect(bookScreen) {
         if (bookScreen == ReadingSession.Screen.Catalog) reloadReads()
     }
@@ -220,7 +210,7 @@ fun HearBookScreen(
                         bmp.recycle()
                     }
                 }
-                withContext(Dispatchers.Main) { reloadBooks() }
+                withContext(Dispatchers.Main) { reloadReads() }
             }
         }
     }
@@ -248,7 +238,7 @@ fun HearBookScreen(
                 HearBookLog.info("导入", "「${meta.name}」${meta.chapters.size} 章")
                 withContext(Dispatchers.Main) {
                     toast = "已导入「${meta.name}」共 ${meta.chapters.size} 章"
-                    reloadBooks()
+                    reloadReads()
                     HearBookSession.openBook(meta.id)
                 }
             } catch (e: CancellationException) {
@@ -302,9 +292,10 @@ fun HearBookScreen(
                     }
                 }
                 ShelfPane(
-                // repo.books() 已经按 book.lastReadAt DESC 排序，不用再在这里重排
+                // repo.booksFlow() 已经按 book.lastReadAt DESC 排序，不用再在这里重排
                 books = books,
                 hint = hint,
+                voiceLabel = voiceLabel.label,
                 importing = importing,
                 onCancelImport = {
                     importJob?.cancel()
@@ -345,7 +336,6 @@ fun HearBookScreen(
                         HearBookSession.quiesceAudioTasks()
                         repo.clearAudio(b.id)
                         withContext(Dispatchers.Main) {
-                            reloadBooks()
                             toast = "已清掉「${b.name}」的音频"
                         }
                     }
@@ -354,9 +344,8 @@ fun HearBookScreen(
                     scope.launch(Dispatchers.IO) {
                         repo.deleteBook(b.id)
                         progress.clearBook(b.id)
-                        val list = repo.books()
                         withContext(Dispatchers.Main) {
-                            books = list
+                            reloadReads()
                             toast = "已删除「${b.name}」"
                         }
                     }
@@ -382,7 +371,7 @@ fun HearBookScreen(
                 else {
                     ChapterPane(
                         book = b,
-                        engineLabel = HearBookSession.voiceLabel,
+                        engineLabel = voiceLabel.label,
                         tasks = tasks,
                         readySet = readySet,
                         hearMode = hearMode,
@@ -400,7 +389,7 @@ fun HearBookScreen(
                             } else {
                                 HearBookSession.backToShelf()
                                 toast = ""
-                                reloadBooks()
+                                reloadReads()
                                 onSwitchTab(0)
                             }
                         },
@@ -630,9 +619,8 @@ fun HearBookScreen(
                     if (name.isNotEmpty()) {
                         scope.launch(Dispatchers.IO) {
                             repo.renameBook(b.id, name)
-                            val list = repo.books()
                             withContext(Dispatchers.Main) {
-                                books = list
+                                // 书架列表由 booksFlow 自动推新，这里只刷新会话里的书名
                                 HearBookSession.refreshBooksOnly()
                             }
                         }

@@ -69,6 +69,7 @@ fun HearBookSettingsPane(
 ) {
     val context = LocalContext.current
     val progress = remember { HearBookProgress(context) }
+    val settings = remember { AppSettings.get(context) }
     val repo = remember { HearBookRepository(context) }
     val scope = rememberCoroutineScope()
 
@@ -91,11 +92,11 @@ fun HearBookSettingsPane(
         }
     }
 
-    var autoNext by remember { mutableStateOf(progress.autoNext()) }
+    val autoNext by settings.autoNext.collectAsState()
     // 倍速读会话单一来源：抽屉里改了这里要跟着变
     val speed by HearBookSession.speed.collectAsState()
-    var prefetch by remember { mutableStateOf(progress.prefetchAhead()) }
-    var pool by remember { mutableStateOf(progress.poolChapters()) }
+    val prefetch by settings.prefetchAhead.collectAsState()
+    val pool by settings.poolChapters.collectAsState()
 
     // 主题名/语言名都涉及文件读取，不能放在 remember 的初始值里（会阻塞首帧），
     // 由 LaunchedEffect 异步取。语言入口已删除（未做 i18n）。
@@ -135,10 +136,7 @@ fun HearBookSettingsPane(
                     title = "自动连播下一章",
                     subtitle = "本章播完自动接下一章",
                     checked = autoNext,
-                    onChange = {
-                        autoNext = it
-                        progress.setAutoNext(it)
-                    },
+                    onChange = { settings.setAutoNext(it) },
                 )
                 SettingsChoice(
                     title = "默认倍速",
@@ -154,20 +152,14 @@ fun HearBookSettingsPane(
                     subtitle = "当前章往后自动补几章音频",
                     options = PREFETCH_OPTIONS.map { "$it 章" },
                     selected = PREFETCH_OPTIONS.indexOfFirst { it == prefetch },
-                    onSelect = { i ->
-                        prefetch = PREFETCH_OPTIONS[i]
-                        progress.setPrefetchAhead(prefetch)
-                    },
+                    onSelect = { i -> settings.setPrefetchAhead(PREFETCH_OPTIONS[i]) },
                 )
                 SettingsChoice(
                     title = "音频池上限",
                     subtitle = "超过后按最久没听的章节淘汰",
                     options = POOL_OPTIONS.map { if (it == 0) "不限" else "$it 章" },
                     selected = POOL_OPTIONS.indexOfFirst { it == pool },
-                    onSelect = { i ->
-                        pool = POOL_OPTIONS[i]
-                        progress.setPoolChapters(pool)
-                    },
+                    onSelect = { i -> settings.setPoolChapters(POOL_OPTIONS[i]) },
                 )
                 Spacer(Modifier.height(8.dp))
 

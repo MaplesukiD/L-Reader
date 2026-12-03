@@ -50,17 +50,13 @@ dependencies {
     api(project(":lib-common"))
 
     api(libs.coil.compose)
-    implementation(libs.bundles.markwon)
-    implementation(libs.bundles.accompanist)
 
     val composeBom = platform(libs.compose.bom)
 //    def composeBom = platform("dev.chrisbanes.compose:compose-bom:2024.01.00-alpha01")
     api(composeBom)
     androidTestApi(composeBom)
     api(libs.bundles.compose)
-    api(libs.bundles.compose.floatingx)
     api(libs.bundles.compose.material3)
-    api(libs.localbroadcast)
 
     androidTestApi("androidx.compose.ui:ui-test-junit4")
     debugApi("androidx.compose.ui:ui-test-manifest")

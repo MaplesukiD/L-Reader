@@ -93,6 +93,7 @@ internal fun ReadingEmptyHint() {
 internal fun ShelfPane(
     books: List<BookMeta>,
     hint: String,
+    voiceLabel: String,
     /** 导入中：(已导入章数, 总章数)；null = 没在导入 */
     importing: Pair<Int, Int>? = null,
     onCancelImport: () -> Unit = {},
@@ -180,6 +181,7 @@ internal fun ShelfPane(
                 itemsIndexed(books, key = { _, b -> b.id }) { _, b ->
                     BookCard(
                         book = b,
+                        voiceLabel = voiceLabel,
                         lastRead = lastReadOf(b.id),
                         coverPath = coverPathOf(b.id),
                         onOpen = { onOpen(b) },
@@ -200,6 +202,7 @@ internal fun ShelfPane(
 @Composable
 internal fun BookCard(
     book: BookMeta,
+    voiceLabel: String,
     lastRead: Pair<Int, Int>?,
     coverPath: String?,
     onOpen: () -> Unit,
@@ -287,7 +290,7 @@ internal fun BookCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${book.chapters.size} 章 · 朗读音色 ${HearBookSession.voiceLabel}",
+                    "${book.chapterCount} 章 · 朗读音色 $voiceLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

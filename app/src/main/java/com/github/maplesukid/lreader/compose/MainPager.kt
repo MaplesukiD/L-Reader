@@ -1,11 +1,6 @@
 package com.github.maplesukid.lreader.compose
 
-import androidx.compose.animation.AnimatedContentScope
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,8 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +40,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.github.maplesukid.compose.widgets.ControlBottomBarVisibility
@@ -61,18 +53,13 @@ import com.github.maplesukid.lreader.conf.AppConfig
 import kotlinx.coroutines.launch
 
 
-@OptIn(ExperimentalMaterial3Api::class)
-val LocalBottomBarBehavior =
-    compositionLocalOf<BottomAppBarScrollBehavior>() { error("LocalBottomBarBehavior not initialized") }
-val LocalOverlayController =
-    compositionLocalOf<OverlayController> { error("LocalOverlayController not initialized") }
 
 @OptIn(
     ExperimentalFoundationApi::class, ExperimentalLayoutApi::class,
     ExperimentalMaterial3Api::class
 )
 @Composable
-fun AnimatedContentScope.MainPager() {
+fun MainPager() {
     // 首页固定为「书架」
     val pagerState =
         rememberPagerState(initialPage = 0) { PagerDestination.routes.size }
@@ -94,49 +81,16 @@ fun AnimatedContentScope.MainPager() {
     }
 
     val a11yTouchEnabled = rememberA11TouchEnabled()
-    // 底栏不再跟随滚动伸缩：只提供一个占位 behavior 给 CompositionLocal，不挂到布局上
+    // 底栏不再跟随滚动伸缩
     val scrollBehavior = BottomAppBarDefaults.exitAlwaysScrollBehavior(canScroll = { false })
     ControlBottomBarVisibility(a11yTouchEnabled, scrollBehavior)
-
-    val overlayController = rememberOverlayController()
 
     // 页面路由：书架 / 目录 / 正文。底栏显隐只看它
     val screen by com.github.maplesukid.lreader.hearbook.HearBookSession.screen
         .collectAsState()
     val hideBottomBar = screen == com.github.maplesukid.lreader.hearbook.ReadingSession.Screen.Reader
 
-    CompositionLocalProvider(
-        LocalBottomBarBehavior provides scrollBehavior,
-        LocalOverlayController provides overlayController,
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            val backgroundColor by animateColorAsState(
-                targetValue = if (overlayController.visible) {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                } else {
-                    Color.Transparent
-                },
-                animationSpec = tween(durationMillis = 600, easing = LinearEasing),
-                label = "background color animation"
-            )
-
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(backgroundColor)
-                    .then(
-                        if (overlayController.visible) {
-                            Modifier.clickable(
-                                interactionSource = null,
-                                indication = null,
-                                onClick = { overlayController.hide() }
-                            )
-                        } else {
-                            Modifier
-                        }
-                    )
-            ) {}
-
+    Box(Modifier.fillMaxSize()) {
             Scaffold(
                 bottomBar = {
                     FixedBottomBar(
@@ -176,16 +130,21 @@ fun AnimatedContentScope.MainPager() {
             // ---------------- 二级页 ----------------
             if (subPage != SettingsSubPage.NONE) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    when (subPage) {
-                        SettingsSubPage.LOGS -> HearBookLogScreen()
-                        SettingsSubPage.QUEUE -> HearBookQueueScreen()
-                        SettingsSubPage.AUDIO -> HearBookAudioScreen()
-                        SettingsSubPage.APP -> Column(Modifier.fillMaxSize()) { OtherSettingsScreen() }
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                    ) {
+                        when (subPage) {
+                            SettingsSubPage.LOGS -> HearBookLogScreen()
+                            SettingsSubPage.QUEUE -> HearBookQueueScreen()
+                            SettingsSubPage.AUDIO -> HearBookAudioScreen()
+                            SettingsSubPage.APP -> OtherSettingsScreen()
+                        }
                     }
                 }
                 SubPageBackButton(onBack = { subPage = SettingsSubPage.NONE })
             }
-        }
     }
 }
 

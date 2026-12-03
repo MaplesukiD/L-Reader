@@ -94,6 +94,7 @@ object HearBookSession {
     private var tts: HearBookTts? = null
     @Suppress("StaticFieldLeak")
     private var player: HearBookPlayer? = null
+    @Suppress("StaticFieldLeak")
     private var progress: HearBookProgress? = null
     /** 应用 Context，启动/停止前台服务用 */
     private var appContext: Context? = null
@@ -230,6 +231,7 @@ object HearBookSession {
         ttsModel = pr.ttsModel()
         ttsVoice = pr.ttsVoice()
         dialogVoice = pr.dialogVoice()
+        _voice.value = VoiceState(ttsModel, ttsVoice, dialogVoice)
 
         // 一次性迁移：老版本默认听书模式开，现在默认纯阅读。
         // 只在首次启动时强制压一次，之后完全听用户的（手动改过就尊重手动值）
@@ -271,11 +273,21 @@ object HearBookSession {
     @Volatile private var ttsVoice: Int = 0
     @Volatile private var dialogVoice: Int = -1
 
+    /** 音色状态：可观察，书架/目录的音色标签直接订阅它，切换后自动刷新 */
+    data class VoiceState(val modelId: String, val voiceId: Int, val dialogVoiceId: Int) {
+        val label: String
+            get() = "${TtsModels.byId(modelId).name} · ${TtsModels.voiceName(modelId, voiceId)}"
+    }
+
+    private val _voice = MutableStateFlow(VoiceState(TtsModels.MELO, 0, -1))
+    val voice: StateFlow<VoiceState> = _voice
+
     val voiceLabel: String
-        get() = "${TtsModels.byId(ttsModel).name} · ${TtsModels.voiceName(ttsModel, ttsVoice)}"
+        get() = _voice.value.label
 
     /** 音色页读当前状态：(modelId, voiceId, dialogVoiceId) */
-    fun voiceState(): Triple<String, Int, Int> = Triple(ttsModel, ttsVoice, dialogVoice)
+    fun voiceState(): Triple<String, Int, Int> =
+        _voice.value.let { Triple(it.modelId, it.voiceId, it.dialogVoiceId) }
 
     /** 换音色：写设置、重算签名，旧音频按新签名重新生成 */
     fun setVoice(model: String, voice: Int, dialog: Int) {
@@ -283,6 +295,7 @@ object HearBookSession {
         ttsModel = model
         ttsVoice = voice
         dialogVoice = dialog
+        _voice.value = VoiceState(model, voice, dialog)
         progress?.setTtsModel(model)
         progress?.setTtsVoice(voice)
         progress?.setDialogVoice(dialog)
@@ -580,13 +593,15 @@ object HearBookSession {
     ) {
             val ch = r.readChapter(bid, chapter) ?: return
             if (bookId != bid || !reading.isCurrentOpen(openGen)) return
-            val (sents, paras) = TxtParser.splitByParagraph(ch.content)
-            val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
+            val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
             if (bookId != bid || !reading.isCurrentOpen(openGen)) return
+            val sents = parsed.sentences
+            val paras = parsed.paragraphs
+            val ranges = parsed.ranges
             curSentences = sents
             curRanges = ranges
             curParagraphs = paras
-            curCharOffsets = buildCharOffsets(sents, ranges)
+            curCharOffsets = parsed.charOffsets
 
             // 一次读盘拿全（_sig + groups.json + 组文件），不再各自读一遍
             val info = r.loadChapterAudio(bookId, chapter, sig)
@@ -662,17 +677,6 @@ object HearBookSession {
             if (allReady) prefetchFrom(chapter)
             enforcePoolLater(chapter)
     }
-
-    /** 组内每句的字数前缀和，句级定位用 */
-    private fun buildCharOffsets(sents: List<String>, ranges: List<IntRange>): List<IntArray> =
-        ranges.map { g ->
-            val n = g.last - g.first + 1
-            val arr = IntArray(n + 1)
-            for (k in 0 until n) {
-                arr[k + 1] = arr[k] + (sents.getOrNull(g.first + k)?.length ?: 0)
-            }
-            arr
-        }
 
     /** 池维护丢到后台，不挡界面；30 秒内最多跑一次（批量生成时避免 O(N²)） */
     private var lastPoolAt = 0L
@@ -757,12 +761,11 @@ object HearBookSession {
         }
         scope.launch {
             val chapter = r.readChapter(bookId, ch) ?: return@launch
-            val (s, paras) = TxtParser.splitByParagraph(chapter.content)
-            val g = TxtParser.groupSentencesAdaptive(s, firstGroupSize, groupSize)
+            val parsed = ChapterLoader.parse(chapter.title, chapter.content, firstGroupSize, groupSize)
             val saved = progress?.textProgress(bookId)
                 ?.takeIf { it.first == ch }?.second ?: 0
             reading.setAnchor(bookId, ch, saved)
-            reading.setChapterContent(ch, chapter.title, s, g, paras, buildCharOffsets(s, g))
+            reading.setChapterContent(ch, parsed.title, parsed.sentences, parsed.ranges, parsed.paragraphs, parsed.charOffsets)
             reading.setRoute(ReadingSession.ReaderRoute.Reading(bookId, ch))
         }
     }
@@ -1096,10 +1099,12 @@ object HearBookSession {
 
         try {
             val chapter = r.readChapter(bid, ch) ?: return
-            val sentences = if (ch == curCh && curSentences.isNotEmpty()) curSentences
-            else TxtParser.splitSentences(chapter.content)
-            val ranges = if (ch == curCh && curRanges.isNotEmpty()) curRanges
-            else TxtParser.groupSentencesAdaptive(sentences, myFirst, mySize)
+            // 当前章复用界面已解析的结果，保证合成组界和显示组界一致；
+            // 后台章走统一入口解析
+            val parsed = if (ch == curCh && curSentences.isNotEmpty() && curRanges.isNotEmpty()) null
+            else ChapterLoader.parse("", chapter.content, myFirst, mySize)
+            val sentences = parsed?.sentences ?: curSentences
+            val ranges = parsed?.ranges ?: curRanges
 
             if (ranges.isEmpty()) {
                 r.markChapterReady(bid, ch, mySig)

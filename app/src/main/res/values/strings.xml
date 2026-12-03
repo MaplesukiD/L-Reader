@@ -13,7 +13,6 @@
     <!-- 替换管理 -->
     <string name="other">其他</string>
     <string name="nav_back">返回</string>
-    <string name="error">错误</string>
     <string name="theme">主题</string>
     <string name="app_help_document">帮助文档</string>
     <string name="theme_default">默认</string>

@@ -106,16 +106,15 @@ class ReadingSession {
         try {
             val ch = loadChapter(chapter) ?: return
             if (!isCurrentOpen(gen)) return
-            val (sents, paras) = TxtParser.splitByParagraph(ch.content)
-            val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
+            val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
             if (!isCurrentOpen(gen)) return
             touch(chapter)
             curCh = chapter
-            curSentences = sents
-            curRanges = ranges
-            curParagraphs = paras
+            curSentences = parsed.sentences
+            curRanges = parsed.ranges
+            curParagraphs = parsed.paragraphs
             setAnchor(bookId, chapter, savedSentence)
-            reader.value = HearBookSession.ReaderState(chapter, ch.title, sents, ranges, paras, atEnd = atEnd)
+            reader.value = HearBookSession.ReaderState(chapter, ch.title, parsed.sentences, parsed.ranges, parsed.paragraphs, atEnd = atEnd)
             setScreen(Screen.Reader)
             setRoute(ReaderRoute.Reading(bookId, chapter))
         } finally {

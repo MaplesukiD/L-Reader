@@ -189,8 +189,6 @@ dependencies {
     implementation(project(":lib-tts-local"))
 
 
-    implementation fileTree(include: ['*.jar', '*.aar'], dir: 'libs')
-    implementation 'androidx.legacy:legacy-support-v4:1.0.0'
 
     implementation(libs.logging)
     implementation(libs.slf4j.api)
@@ -213,13 +211,11 @@ dependencies {
 
     implementation(libs.splitties.systemservices)
     implementation(libs.splitties.appctx)
-    implementation(libs.hutool.crypto)
 
 
     implementation(libs.bundles.media3)
 implementation(libs.media3.session)
 
-    implementation 'me.rosuh:AndroidFilePicker:1.0.1'
 
 
 
@@ -229,6 +225,10 @@ implementation(libs.media3.session)
 
 
     implementation(libs.bundles.lifecycle)
+
+    // lib-compose 不再透传：直连使用方自己声明
+    implementation(libs.bundles.compose.floatingx)
+    implementation(libs.localbroadcast)
 
     def composeBom = platform(libs.compose.bom)
 //    def composeBom = platform("dev.chrisbanes.compose:compose-bom:2024.01.00-alpha01")

@@ -193,6 +193,9 @@ internal fun ReaderPane(
     onHearMode: (Boolean) -> Unit,
 ) {
     val listState = rememberLazyListState()
+    // 设置单一来源：各页面不再镜像 remember，设置页改了这里自动跟
+    val settingsContext = LocalContext.current
+    val settings = remember(settingsContext) { AppSettings.get(settingsContext) }
     var lastUserScrollAt by remember { mutableStateOf(0L) }
     var autoScrolling by remember { mutableStateOf(false) }
     // 列表首个可见段落：只能从 snapshotFlow 拿。
@@ -201,25 +204,25 @@ internal fun ReaderPane(
     var firstVisiblePara by remember { mutableStateOf(0) }
 
     // 阅读外观（即时生效 + 持久化）
-    var fontSize by remember { mutableStateOf(progress.fontSize()) }
+    val fontSize by settings.fontSize.collectAsState()
     // 捏合手势的 Float 累加器：逐帧乘 zoom 后再取整，避免小幅度捏合被取整吞掉
     var fontZoomAccum by remember { mutableStateOf(fontSize.toFloat()) }
     // 抽屉 ± 按钮改了字号时同步累加器；捏合过程中 fontSize == accum 取整，不会误触发
     LaunchedEffect(fontSize) {
         if (fontSize != fontZoomAccum.roundToInt()) fontZoomAccum = fontSize.toFloat()
     }
-    var lineHeight by remember { mutableStateOf(progress.lineHeight()) }
-    var paraGap by remember { mutableStateOf(progress.paraGap()) }
-    var themeIdx by remember { mutableStateOf(progress.readTheme()) }
-    var fontIdx by remember { mutableStateOf(progress.readFont()) }
+    val lineHeight by settings.lineHeight.collectAsState()
+    val paraGap by settings.paraGap.collectAsState()
+    val themeIdx by settings.readTheme.collectAsState()
+    val fontIdx by settings.readFont.collectAsState()
     // 倍速从会话读：抽屉里改了这里要跟着变，不再镜像一份
     val speed by HearBookSession.speed.collectAsState()
-    var readMode by remember { mutableStateOf(progress.readMode()) }
+    val readMode by settings.readMode.collectAsState()
     var showSearch by remember { mutableStateOf(false) }
-    var autoPage by remember { mutableStateOf(progress.autoPage()) }
-    var autoPageSec by remember { mutableStateOf(progress.autoPageSec()) }
-    var autoScrollSpeed by remember { mutableStateOf(progress.autoScrollSpeed()) }
-    var skipBrackets by remember { mutableStateOf(progress.skipBrackets()) }
+    val autoPage by settings.autoPage.collectAsState()
+    val autoPageSec by settings.autoPageSec.collectAsState()
+    val autoScrollSpeed by settings.autoScrollSpeed.collectAsState()
+    val skipBrackets by settings.skipBrackets.collectAsState()
     /** 本书全部标注（书签/划线/笔记），抽屉列表 + 正文着色都读它 */
     var annotations by remember { mutableStateOf(emptyList<HearAnnotation>()) }
     /** 当前章保存到第几句：LaunchedEffect 异步读，组合期不查库 */
@@ -298,7 +301,7 @@ internal fun ReaderPane(
     // 组内播放位置：单独一条流，只有抽屉进度滑块订阅，不触发正文重组
 
     val palette = READ_THEMES[themeIdx.coerceIn(0, READ_THEMES.size - 1)]
-    var fontPath by remember { mutableStateOf(progress.fontPath()) }
+    val fontPath by settings.fontPath.collectAsState()
     // 关键：必须 remember。Typeface.createFromFile 很贵，
     // 而且新 FontFamily 会让分页器的 remember key 每帧变化 → 每帧重排全书
     val fontFamily = remember(fontPath, fontIdx) {
@@ -660,11 +663,10 @@ internal fun ReaderPane(
                         // 双指缩放字号：Float 累加后再取整，<3% 的捏合也不会被吞
                         onFontZoom = { z ->
                             fontZoomAccum = (fontZoomAccum * z).coerceIn(
-                                HearBookProgress.FONT_MIN.toFloat(),
-                                HearBookProgress.FONT_MAX.toFloat(),
+                                AppSettings.FONT_MIN.toFloat(),
+                                AppSettings.FONT_MAX.toFloat(),
                             )
-                            fontSize = fontZoomAccum.roundToInt()
-                            progress.setFontSize(fontSize)
+                            settings.setFontSize(fontZoomAccum.roundToInt())
                         },
                         // 翻到本章头/尾时切章：直接按「当前正在看的章节」走，
                         // 不依赖播放状态（纯阅读时 curCh 是 -1，调 prevChapter/nextChapter 没反应）
@@ -745,11 +747,10 @@ internal fun ReaderPane(
                                     val zoom = event.calculateZoom()
                                     if (zoom != 1f && zoom > 0f) {
                                         fontZoomAccum = (fontZoomAccum * zoom).coerceIn(
-                                            HearBookProgress.FONT_MIN.toFloat(),
-                                            HearBookProgress.FONT_MAX.toFloat(),
+                                            AppSettings.FONT_MIN.toFloat(),
+                                            AppSettings.FONT_MAX.toFloat(),
                                         )
-                                        fontSize = fontZoomAccum.roundToInt()
-                                        progress.setFontSize(fontSize)
+                                        settings.setFontSize(fontZoomAccum.roundToInt())
                                         event.changes.forEach { it.consume() }
                                     }
                                 }
@@ -991,19 +992,19 @@ internal fun ReaderPane(
             play = play,
             positionMs = positionMs,
             onDismiss = { sheetOpen = false },
-            onFontSize = { v -> fontSize = v; progress.setFontSize(v) },
-            onLineHeight = { v -> lineHeight = v; progress.setLineHeight(v) },
+            onFontSize = { v -> settings.setFontSize(v) },
+            onLineHeight = { v -> settings.setLineHeight(v) },
             paraGap = paraGap,
-            onParaGap = { v -> paraGap = v; progress.setParaGap(v) },
-            onTheme = { v -> themeIdx = v; progress.setReadTheme(v) },
-            onFont = { v -> fontIdx = v; progress.setReadFont(v) },
-            onFontPath = { p -> fontPath = p; progress.setFontPath(p) },
-            onReadMode = { v -> readMode = v; progress.setReadMode(v) },
+            onParaGap = { v -> settings.setParaGap(v) },
+            onTheme = { v -> settings.setReadTheme(v) },
+            onFont = { v -> settings.setReadFont(v) },
+            onFontPath = { p -> settings.setFontPath(p) },
+            onReadMode = { v -> settings.setReadMode(v) },
             onHearMode = onHearMode,
             onSpeed = { HearBookSession.setSpeed(it) },
-            onAutoPage = { v -> autoPage = v; progress.setAutoPage(v) },
-            onAutoPageSec = { v -> autoPageSec = v; progress.setAutoPageSec(v) },
-            onAutoScrollSpeed = { v -> autoScrollSpeed = v; progress.setAutoScrollSpeed(v) },
+            onAutoPage = { v -> settings.setAutoPage(v) },
+            onAutoPageSec = { v -> settings.setAutoPageSec(v) },
+            onAutoScrollSpeed = { v -> settings.setAutoScrollSpeed(v) },
             onOpenChapters = {
                 sheetOpen = false
                 HearBookSession.closeReader()
@@ -1018,15 +1019,13 @@ internal fun ReaderPane(
             onTogglePlay = { HearBookSession.togglePlayPause() },
             onSleep = { m -> HearBookSession.setSleepTimer(m) },
             onSkipBrackets = { v ->
-                skipBrackets = v
-                progress.setSkipBrackets(v)
+                settings.setSkipBrackets(v)
                 HearBookSession.onAudioOptionChanged()
             },
             onPrevChapter = { HearBookSession.prevChapter() },
             onNextChapter = { HearBookSession.nextChapter() },
             onNightToggle = {
-                themeIdx = if (themeIdx == 2) 0 else 2
-                progress.setReadTheme(themeIdx)
+                settings.setReadTheme(if (themeIdx == 2) 0 else 2)
             },
             onSeekTo = { group, offset -> HearBookSession.seekTo(group, offset) },
         )

@@ -27,8 +27,12 @@ import java.util.Locale
  */
 class HearBookProgress(context: Context) {
 
-    private val sp = context.applicationContext
+    private val appCtx = context.applicationContext
+    private val sp = appCtx
         .getSharedPreferences("hearbook_progress", Context.MODE_PRIVATE)
+
+    /** 界面设置走 AppSettings 单一来源；这里只做委托，不再直读写 SP */
+    private val settings: AppSettings get() = AppSettings.get(appCtx)
 
     private val dao get() = hdb.dao()
 
@@ -278,107 +282,59 @@ class HearBookProgress(context: Context) {
     }
 
     /** 本章播完自动接下一章 */
-    fun autoNext(): Boolean = sp.getBoolean("auto_next", true)
-
-    fun setAutoNext(on: Boolean) {
-        sp.edit().putBoolean("auto_next", on).apply()
-    }
+    fun autoNext(): Boolean = settings.autoNext.value
+    fun setAutoNext(on: Boolean) { settings.setAutoNext(on) }
 
     /** 当前章之后自动补几章音频（3/5/8/10） */
-    fun prefetchAhead(): Int = sp.getInt("prefetch_ahead", 5)
-
-    fun setPrefetchAhead(v: Int) {
-        sp.edit().putInt("prefetch_ahead", v.coerceIn(0, 50)).apply()
-    }
+    fun prefetchAhead(): Int = settings.prefetchAhead.value
+    fun setPrefetchAhead(v: Int) { settings.setPrefetchAhead(v) }
 
     /** 音频池最多保留几章（0 = 不限） */
-    fun poolChapters(): Int = sp.getInt("pool_chapters", 20)
-
-    fun setPoolChapters(v: Int) {
-        sp.edit().putInt("pool_chapters", v).apply()
-    }
+    fun poolChapters(): Int = settings.poolChapters.value
+    fun setPoolChapters(v: Int) { settings.setPoolChapters(v) }
 
     // ---------------- 阅读外观 ----------------
 
     companion object {
-        /** 字号 sp 范围：唯一来源，抽屉/捏合/落库都用它 */
-        const val FONT_MIN = 14
-        const val FONT_MAX = 30
-        /** 行距 sp 范围：唯一来源 */
-        const val LINE_MIN = 20
-        const val LINE_MAX = 56
+        /** 已迁移到 AppSettings；保留别名，外部统一改用 AppSettings */
+        const val FONT_MIN = AppSettings.FONT_MIN
+        const val FONT_MAX = AppSettings.FONT_MAX
+        const val LINE_MIN = AppSettings.LINE_MIN
+        const val LINE_MAX = AppSettings.LINE_MAX
     }
 
     /** 字号 sp */
-    fun fontSize(): Int = sp.getInt("read_font_size", 18)
-
-    fun setFontSize(v: Int) {
-        sp.edit().putInt("read_font_size", v.coerceIn(FONT_MIN, FONT_MAX)).apply()
-    }
+    fun fontSize(): Int = settings.fontSize.value
+    fun setFontSize(v: Int) { settings.setFontSize(v) }
 
     /** 行距 sp */
-    fun lineHeight(): Int = sp.getInt("read_line_height", 31)
-
+    fun lineHeight(): Int = settings.lineHeight.value
     /** 段间距（dp），阅读/听书共用 */
-    fun paraGap(): Int = sp.getInt("para_gap", 18).coerceIn(0, 40)
+    fun paraGap(): Int = settings.paraGap.value
+    fun setParaGap(v: Int) { settings.setParaGap(v) }
 
-    fun setParaGap(v: Int) {
-        sp.edit().putInt("para_gap", v.coerceIn(0, 40)).apply()
-    }
-
-    fun setLineHeight(v: Int) {
-        sp.edit().putInt("read_line_height", v.coerceIn(LINE_MIN, LINE_MAX)).apply()
-    }
+    fun setLineHeight(v: Int) { settings.setLineHeight(v) }
 
     /** 主题：0 纸白 1 护眼米黄 2 夜间 */
-    fun readTheme(): Int = sp.getInt("read_theme", 0)
-
-    fun setReadTheme(v: Int) {
-        sp.edit().putInt("read_theme", v.coerceIn(0, 2)).apply()
-    }
+    fun readTheme(): Int = settings.readTheme.value
+    fun setReadTheme(v: Int) { settings.setReadTheme(v) }
 
     /** 字体：0 系统默认 1 衬线 2 等宽 */
-    fun readFont(): Int = sp.getInt("read_font", 0)
-
-    fun setReadFont(v: Int) {
-        sp.edit().putInt("read_font", v.coerceIn(0, 2)).apply()
-    }
+    fun readFont(): Int = settings.readFont.value
+    fun setReadFont(v: Int) { settings.setReadFont(v) }
 
     /** 自定义字体：系统字体路径，空 = 用上面的内置字体 */
-    fun fontPath(): String = sp.getString("read_font_path", "") ?: ""
-
-    fun setFontPath(path: String) {
-        sp.edit().putString("read_font_path", path).apply()
-    }
+    fun fontPath(): String = settings.fontPath.value
+    fun setFontPath(path: String) { settings.setFontPath(path) }
 
     /**
      * 翻页方式（一个维度）：
      * 0 滚动　1 覆盖　2 平移　3 无动画
      * （仿真卷页已移除）
      */
-    fun readMode(): Int {
-        if (!sp.getBoolean("read_mode_v3", false)) {
-            val old = sp.getInt("read_mode", 0)
-            // 老编号：0滚动 1仿真 2覆盖 3平移 4无动画
-            val migrated = when (old) {
-                1 -> 2      // 仿真已删除 → 退回平移
-                2 -> 1      // 覆盖
-                3 -> 2      // 平移
-                4 -> 3      // 无动画
-                else -> old
-            }
-            sp.edit()
-                .putInt("read_mode", migrated)
-                .putBoolean("read_mode_v3", true)
-                .apply()
-            return migrated.coerceIn(0, 3)
-        }
-        return sp.getInt("read_mode", 0).coerceIn(0, 3)
-    }
+    fun readMode(): Int = settings.readMode.value
 
-    fun setReadMode(v: Int) {
-        sp.edit().putInt("read_mode", v.coerceIn(0, 3)).apply()
-    }
+    fun setReadMode(v: Int) { settings.setReadMode(v) }
 
     /** 书架滚动位置 */
     fun shelfScroll(): Int = sp.getInt("shelf_scroll", 0)
@@ -388,32 +344,20 @@ class HearBookProgress(context: Context) {
     }
 
     /** 自动翻页 */
-    fun autoPage(): Boolean = sp.getBoolean("auto_page", false)
-
-    fun setAutoPage(on: Boolean) {
-        sp.edit().putBoolean("auto_page", on).apply()
-    }
+    fun autoPage(): Boolean = settings.autoPage.value
+    fun setAutoPage(on: Boolean) { settings.setAutoPage(on) }
 
     /** 自动翻页间隔（秒）——翻页模式用 */
-    fun autoPageSec(): Int = sp.getInt("auto_page_sec", 30)
-
-    fun setAutoPageSec(v: Int) {
-        sp.edit().putInt("auto_page_sec", v.coerceIn(5, 300)).apply()
-    }
+    fun autoPageSec(): Int = settings.autoPageSec.value
+    fun setAutoPageSec(v: Int) { settings.setAutoPageSec(v) }
 
     /** 自动滚动倍速（滚动模式用）：0.5 ~ 2.0 */
-    fun autoScrollSpeed(): Float = sp.getFloat("auto_scroll_speed", 1f)
-
-    fun setAutoScrollSpeed(v: Float) {
-        sp.edit().putFloat("auto_scroll_speed", v.coerceIn(0.25f, 3f)).apply()
-    }
+    fun autoScrollSpeed(): Float = settings.autoScrollSpeed.value
+    fun setAutoScrollSpeed(v: Float) { settings.setAutoScrollSpeed(v) }
 
     /** 朗读时跳过括号里的注释内容 */
-    fun skipBrackets(): Boolean = sp.getBoolean("skip_brackets", true)
-
-    fun setSkipBrackets(on: Boolean) {
-        sp.edit().putBoolean("skip_brackets", on).apply()
-    }
+    fun skipBrackets(): Boolean = settings.skipBrackets.value
+    fun setSkipBrackets(on: Boolean) { settings.setSkipBrackets(on) }
 
     // ---------------- 朗读音色 ----------------
 
