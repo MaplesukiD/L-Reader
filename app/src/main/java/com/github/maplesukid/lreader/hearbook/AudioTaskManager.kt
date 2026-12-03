@@ -73,6 +73,9 @@ class AudioTaskManager(
 
     fun generation(): Int = synchronized(lock) { generation }
 
+    /** 测试/外部重新拉起 worker（生产代码由 request 自动 kick） */
+    internal fun poke() = kick()
+
     fun contains(chapter: Int): Boolean = synchronized(lock) { pending.containsKey(chapter) }
 
     /** 当前正在合成的章不是 [chapter]（用户主动开章时用来抢占） */

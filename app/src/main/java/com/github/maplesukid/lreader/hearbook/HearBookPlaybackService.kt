@@ -3,7 +3,9 @@ package com.github.maplesukid.lreader.hearbook
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import androidx.annotation.OptIn
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -23,6 +25,7 @@ import com.google.common.util.concurrent.ListenableFuture
  *   - 屏蔽了「上一首 / 下一首音频片段」（ExoPlayer 里那是"下一组几百字"，
  *     对用户没意义）
  */
+@OptIn(UnstableApi::class)
 class HearBookPlaybackService : MediaSessionService() {
 
     companion object {

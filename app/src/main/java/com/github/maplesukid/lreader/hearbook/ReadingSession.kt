@@ -14,6 +14,33 @@ class ReadingSession {
     enum class Screen { Shelf, Catalog, Reader }
 
     private val _screen = MutableStateFlow(Screen.Shelf)
+
+    // ---- 开章代次：每次开章/换书+1，异步结果回来先校验，过期就丢弃 ----
+    private var openGen = 0
+
+    fun beginOpen(): Int = synchronized(this) { ++openGen }
+
+    fun isCurrentOpen(gen: Int): Boolean = synchronized(this) { openGen == gen }
+
+    // ---- 阅读锚点：绑定 bookId，换书后不会读到上一本的位置 ----
+    @Volatile private var anchorBookId: String = ""
+    @Volatile private var anchorChapter: Int = -1
+    @Volatile private var anchorSentence: Int = 0
+
+    fun setAnchor(bookId: String, chapter: Int, sentence: Int) {
+        anchorBookId = bookId
+        anchorChapter = chapter
+        anchorSentence = sentence
+    }
+
+    fun anchorFor(bookId: String, chapter: Int): Int? =
+        if (anchorBookId == bookId && anchorChapter == chapter) anchorSentence else null
+
+    fun clearAnchor() {
+        anchorBookId = ""
+        anchorChapter = -1
+        anchorSentence = 0
+    }
     val screen: StateFlow<Screen> = _screen
 
     fun setScreen(s: Screen) {
@@ -52,23 +79,30 @@ class ReadingSession {
     suspend fun openChapterForReading(
         chapter: Int,
         atEnd: Boolean,
+        bookId: String,
+        savedSentence: Int,
+        gen: Int,
         loadChapter: suspend (Int) -> HearChapter?,
         touch: suspend (Int) -> Unit,
     ) {
         openingChapter.value = true
         try {
             val ch = loadChapter(chapter) ?: return
+            if (!isCurrentOpen(gen)) return
             val (sents, paras) = TxtParser.splitByParagraph(ch.content)
             val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
+            if (!isCurrentOpen(gen)) return
             touch(chapter)
             curCh = chapter
             curSentences = sents
             curRanges = ranges
             curParagraphs = paras
+            setAnchor(bookId, chapter, savedSentence)
             reader.value = HearBookSession.ReaderState(chapter, ch.title, sents, ranges, paras, atEnd = atEnd)
             setScreen(Screen.Reader)
         } finally {
-            openingChapter.value = false
+            // 只有自己仍是当前代次时才关 loading，别把后一次开章的 loading 关掉
+            if (isCurrentOpen(gen)) openingChapter.value = false
         }
     }
 

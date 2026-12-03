@@ -289,7 +289,6 @@ internal fun ReaderPane(
     }
     val sleepNow = HearBookSession.sleepMinutes.collectAsState()
     // 组内播放位置：单独一条流，只有抽屉进度滑块订阅，不触发正文重组
-    val positionMs by HearBookSession.positionMs.collectAsState()
 
     val palette = READ_THEMES[themeIdx.coerceIn(0, READ_THEMES.size - 1)]
     var fontPath by remember { mutableStateOf(progress.fontPath()) }
@@ -521,7 +520,7 @@ internal fun ReaderPane(
     }
 
     // 屏幕常亮：看书时常亮，听书时正常灭屏（省电）
-    val hostActivity = LocalContext.current as? android.app.Activity
+    val hostActivity = androidx.activity.compose.LocalActivity.current
     DisposableEffect(hearMode) {
         val keepOn = !hearMode
         if (keepOn) {
@@ -954,6 +953,8 @@ internal fun ReaderPane(
     }
 
     if (sheetOpen) {
+        // 播放位置只在抽屉打开时订阅：正文不为 4Hz 位置刷新买单
+        val positionMs by HearBookSession.positionMs.collectAsState()
         ReaderDrawer(
             hearMode = hearMode,
             readMode = readMode,

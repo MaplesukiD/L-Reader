@@ -81,11 +81,8 @@ object HearBookSession {
     private val lock = Any()
     private val reading = ReadingSession()
 
-    /** 阅读锚点内存副本：开章/翻页/跳转先写这里，正文首帧不再回到章首 */
-    @Volatile private var anchorChapter = -1
-    @Volatile private var anchorSentence = 0
-
-    fun anchorFor(chapter: Int): Int? = if (anchorChapter == chapter) anchorSentence else null
+    /** 阅读锚点：绑定 bookId，换书后不会读到上一本的位置 */
+    fun anchorFor(chapter: Int): Int? = reading.anchorFor(bookId, chapter)
 
     val screen: StateFlow<ReadingSession.Screen> = reading.screen
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -341,6 +338,8 @@ object HearBookSession {
     }
 
     fun openBook(id: String) {        stopAll()
+        reading.beginOpen()
+        reading.clearAnchor()
         reading.setScreen(ReadingSession.Screen.Catalog)
         _tasks.value = emptyMap()
         _play.value = PlayState()
@@ -371,6 +370,8 @@ object HearBookSession {
 
     fun backToShelf() {
         _openingChapter.value = false
+        reading.beginOpen()
+        reading.clearAnchor()
         reading.setScreen(ReadingSession.Screen.Shelf)
         stopAll()
         _tasks.value = emptyMap()
@@ -448,6 +449,8 @@ object HearBookSession {
         val b = _book.value ?: return
         if (chapter < 0 || chapter >= b.chapters.size) return
 
+        val openGen = reading.beginOpen()
+        val bid = bookId
         player?.reset()
         curCh = chapter
         // 没显式指定起点时，听书模式下回到上次听到的组（不自动出声，点播放才响）
@@ -466,11 +469,11 @@ object HearBookSession {
         )
 
         scope.launch {
-            val ch = r.readChapter(bookId, chapter) ?: return@launch
-            if (curCh != chapter) return@launch
+            val ch = r.readChapter(bid, chapter) ?: return@launch
+            if (bookId != bid || !reading.isCurrentOpen(openGen)) return@launch
             val (sents, paras) = TxtParser.splitByParagraph(ch.content)
             val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
-            if (curCh != chapter) return@launch
+            if (bookId != bid || !reading.isCurrentOpen(openGen)) return@launch
             curSentences = sents
             curRanges = ranges
             curParagraphs = paras
@@ -498,10 +501,9 @@ object HearBookSession {
             for (i in 0 until n) player?.append(r.groupFile(bookId, chapter, playBase + i), curMediaMeta)
             readyGroups = playBase + n
 
-            val saved = progress?.textProgress(bookId)
+            val saved = progress?.textProgress(bid)
                 ?.takeIf { it.first == chapter }?.second ?: 0
-            anchorChapter = chapter
-            anchorSentence = saved
+            reading.setAnchor(bid, chapter, saved)
             _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
             reading.setScreen(ReadingSession.Screen.Reader)
             _openingChapter.value = false
@@ -588,9 +590,8 @@ object HearBookSession {
 
     /** 阅读位置落盘：统一出口，UI 不直接操作 prefs */
     fun saveReadingPosition(chapter: Int, sentence: Int) {
-        anchorChapter = chapter
-        anchorSentence = sentence
         val bid = bookId
+        reading.setAnchor(bid, chapter, sentence)
         if (bid.isEmpty()) return
         scope.launch { progress?.saveText(bid, chapter, sentence) }
     }
@@ -607,16 +608,20 @@ object HearBookSession {
         val r = repo ?: return
         val b = _book.value ?: return
         if (chapter < 0 || chapter >= b.chapters.size) return
+        val gen = reading.beginOpen()
+        val bid = bookId
         scope.launch {
-            val saved = progress?.textProgress(bookId)
+            val saved = progress?.textProgress(bid)
                 ?.takeIf { it.first == chapter }?.second ?: 0
-            anchorChapter = chapter
-            anchorSentence = saved
+            if (bookId != bid || !reading.isCurrentOpen(gen)) return@launch
             reading.openChapterForReading(
                 chapter = chapter,
                 atEnd = atEnd,
-                loadChapter = { r.readChapter(bookId, it) },
-                touch = { r.touchChapter(bookId, it) },
+                bookId = bid,
+                savedSentence = saved,
+                gen = gen,
+                loadChapter = { r.readChapter(bid, it) },
+                touch = { r.touchChapter(bid, it) },
             )
         }
     }
@@ -822,6 +827,8 @@ object HearBookSession {
         _play.value = PlayState(
             chapter = curCh,
             phase = if (curCh >= 0) PlaybackPhase.Paused else PlaybackPhase.Idle,
+            // playBase 必须跟内部字段一致：抽屉进度按对外状态算，续播按字段算
+            playBase = playBase,
             curGroup = pos,
             totalGroups = curRanges.size,
         )
@@ -1005,7 +1012,7 @@ object HearBookSession {
 
             if (ranges.isEmpty()) {
                 r.markChapterReady(bid, ch, mySig)
-                markReady(ch)
+                markReady(ch, myGen, bid, mySig)
                 return
             }
             val total = ranges.size
@@ -1021,7 +1028,7 @@ object HearBookSession {
             val saved = if (restarted) null else r.readGroups(bid, ch)
 
             if (saved != null && saved.size == total && r.isChapterReady(bid, ch, mySig)) {
-                markReady(ch)
+                markReady(ch, myGen, bid, mySig)
                 return
             }
 
@@ -1103,7 +1110,7 @@ object HearBookSession {
             if (allDone) {
                 r.markChapterReady(bid, ch, mySig)
                 publishTask(ch, total, total, TaskState.READY)
-                markReady(ch)
+                markReady(ch, myGen, bid, mySig)
             } else {
                 // 跳段生成：本章不完整，标记回"未完成"，下次从头补
                 publishTask(ch, haveAudio, total, TaskState.QUEUED)
@@ -1178,7 +1185,10 @@ object HearBookSession {
         }
     }
 
-    private fun markReady(ch: Int) {
+    private fun markReady(ch: Int, expectGen: Int, expectBook: String, expectSig: String) {
+        // 任务已作废就不再写完成集合，避免清缓存/切书后残留
+        if (taskQueue.generation() != expectGen) return
+        synchronized(lock) { if (bookId != expectBook || sig != expectSig) return }
         _ready.update { it + ch }
         val total = _tasks.value[ch]?.total ?: 0
         publishTask(ch, total, total, TaskState.READY)

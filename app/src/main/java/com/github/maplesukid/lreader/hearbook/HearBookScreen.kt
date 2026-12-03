@@ -178,7 +178,7 @@ fun HearBookScreen(
     onSwitchTab: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
-    remember { HearBookSession.init(context) }
+    LaunchedEffect(context) { HearBookSession.init(context) }
 
     val book by HearBookSession.book.collectAsState()
     val reader by HearBookSession.reader.collectAsState()
@@ -492,11 +492,13 @@ fun HearBookScreen(
                         onEngineClick = { showEnginePicker = true },
                         onOpenChapter = { ci ->
                             toast = ""
-                            HearBookSession.openChapter(ci)
+                            if (hearMode) HearBookSession.openChapter(ci)
+                            else HearBookSession.openChapterForReading(ci)
                         },
                         onContinue = { ci ->
                             toast = ""
-                            HearBookSession.openChapter(ci)
+                            if (hearMode) HearBookSession.openChapter(ci)
+                            else HearBookSession.openChapterForReading(ci)
                         },
                         onLongPressChapter = { ci ->
                             selectMode = true
