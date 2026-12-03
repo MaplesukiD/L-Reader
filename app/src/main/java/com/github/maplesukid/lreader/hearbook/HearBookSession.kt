@@ -329,6 +329,7 @@ object HearBookSession {
 
     fun openBook(id: String) {        stopAll()
         reading.setScreen(ReadingSession.Screen.Catalog)
+        _tasks.value = emptyMap()
         _play.value = PlayState()
         playBase = 0
         loadedCount = 0
@@ -359,6 +360,7 @@ object HearBookSession {
         _openingChapter.value = false
         reading.setScreen(ReadingSession.Screen.Shelf)
         stopAll()
+        _tasks.value = emptyMap()
         _play.value = PlayState()
         playBase = 0
         loadedCount = 0
