@@ -46,7 +46,7 @@
             android:name=".hearbook.HearBookPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback"
-            tools:ignore="Instantiatable">
+            tools:ignore="ExportedService,Instantiatable">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>

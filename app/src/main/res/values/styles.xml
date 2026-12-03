@@ -10,13 +10,4 @@
         <item name="android:windowTranslucentNavigation">true</item>
     </style>
 
-    <style name="tabSelectedTextStyle">
-        <item name="android:textStyle">bold</item>
-    </style>
-
-    <style name="TranslucentTheme" parent="Theme.LReader">
-        <item name="android:windowIsTranslucent">true</item>
-    </style>
-
-
-</resources>
+    </resources>

@@ -270,7 +270,7 @@ fun HearBookSettingsPane(
 }
 
 private fun fmtBytes(b: Long): String =
-    if (b <= 0) "0 MB" else String.format("%.1f MB", b / 1024f / 1024f)
+    if (b <= 0) "0 MB" else String.format(java.util.Locale.ROOT, "%.1f MB", b / 1024f / 1024f)
 
 // =====================================================================
 // 小部件

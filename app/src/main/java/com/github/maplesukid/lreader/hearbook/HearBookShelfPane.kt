@@ -443,10 +443,10 @@ internal fun EmptyHint(
     icon: @Composable () -> Unit,
     title: String,
     subtitle: String,
-    modifier: Modifier = Modifier.fillMaxSize(),
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier,
+        modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

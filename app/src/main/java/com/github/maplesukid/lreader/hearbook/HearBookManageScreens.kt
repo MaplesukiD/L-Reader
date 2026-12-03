@@ -104,7 +104,7 @@ private data class AudioItem(
 )
 
 private fun fmtSize(b: Long): String =
-    if (b <= 0) "0 MB" else String.format("%.1f MB", b / 1024f / 1024f)
+    if (b <= 0) "0 MB" else String.format(java.util.Locale.ROOT, "%.1f MB", b / 1024f / 1024f)
 
 /** 扫描缓存：音频没变动（audioGeneration 没变）就直接复用，避免每次进页面遍历上万文件 */
 private var audioCacheGen = -1

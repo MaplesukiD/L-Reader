@@ -88,8 +88,10 @@ object HearBookSession {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    @Suppress("StaticFieldLeak")
     private var repo: HearBookRepository? = null
     private var tts: HearBookTts? = null
+    @Suppress("StaticFieldLeak")
     private var player: HearBookPlayer? = null
     private var progress: HearBookProgress? = null
     /** 应用 Context，启动/停止前台服务用 */
