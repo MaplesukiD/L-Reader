@@ -1,0 +1,1094 @@
+@file:OptIn(kotlinx.coroutines.FlowPreview::class)
+
+package com.github.maplesukid.lreader.hearbook
+
+import android.Manifest
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.em
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.abs
+
+@Composable
+internal fun HearTopBar(
+    title: String,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = if (onBack != null) 4.dp else 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onBack != null) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "返回")
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        actions()
+    }
+}
+
+// =====================================================================
+// 书架
+// =====================================================================
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+internal fun ReaderPane(
+    reader: HearBookSession.ReaderState,
+    play: HearBookSession.PlayState,
+    hint: String,
+    hearMode: Boolean,
+    bookId: String,
+    progress: HearBookProgress,
+    onBack: () -> Unit,
+    onSettings: () -> Unit,
+    onHearMode: (Boolean) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    var lastUserScrollAt by remember { mutableStateOf(0L) }
+    var autoScrolling by remember { mutableStateOf(false) }
+    // 列表首个可见段落：只能从 snapshotFlow 拿。
+    // 原来在组合期直接读 listState.firstVisibleItemIndex，
+    // 等于让整个阅读页订阅了滚动状态 → 每滚动一帧重组一次整页
+    var firstVisiblePara by remember { mutableStateOf(0) }
+
+    // 阅读外观（即时生效 + 持久化）
+    var fontSize by remember { mutableStateOf(progress.fontSize()) }
+    var lineHeight by remember { mutableStateOf(progress.lineHeight()) }
+    var paraGap by remember { mutableStateOf(progress.paraGap()) }
+    var themeIdx by remember { mutableStateOf(progress.readTheme()) }
+    var fontIdx by remember { mutableStateOf(progress.readFont()) }
+    // 倍速从会话读：抽屉里改了这里要跟着变，不再镜像一份
+    val speed by HearBookSession.speed.collectAsState()
+    var readMode by remember { mutableStateOf(progress.readMode()) }
+    var showSearch by remember { mutableStateOf(false) }
+    var autoPage by remember { mutableStateOf(progress.autoPage()) }
+    var autoPageSec by remember { mutableStateOf(progress.autoPageSec()) }
+    var autoScrollSpeed by remember { mutableStateOf(progress.autoScrollSpeed()) }
+    var skipBrackets by remember { mutableStateOf(progress.skipBrackets()) }
+    /** 本书全部标注（书签/划线/笔记），抽屉列表 + 正文着色都读它 */
+    var annotations by remember { mutableStateOf(emptyList<HearAnnotation>()) }
+    /** 当前章保存到第几句：LaunchedEffect 异步读，组合期不查库 */
+    var savedSentence by remember(bookId, reader.chapter) { mutableStateOf(0) }
+    var jumpTick by remember(reader.chapter) { mutableStateOf(0) }
+    val paneScope = rememberCoroutineScope()
+
+    // ===== 选区：长按选一句，拖两端手柄精确到字 =====
+    var selStart by remember { mutableStateOf<TextPos?>(null) }
+    var selEnd by remember { mutableStateOf<TextPos?>(null) }
+    val selectionActive = selStart != null && selEnd != null
+    // 可见文本块注册表：段落下标 -> (root 坐标, 布局, 块首绝对偏移)。
+    // 手柄定位和拖动命中都靠它
+    val blockLayouts = remember { mutableStateMapOf<Int, BlockLayout>() }
+
+    fun clearSelection() {
+        selStart = null
+        selEnd = null
+    }
+
+    // 切章/切书后选区失效
+    LaunchedEffect(reader.chapter, bookId) {
+        clearSelection()
+        annotations = progress.annotationsOf(bookId)
+    }
+
+    // ===== 阅读进度：第几章 / 全书百分比 / 约剩多久 =====
+    val bookMeta = HearBookSession.book.collectAsState().value
+    val totalChapters = bookMeta?.chapters?.size ?: 0
+    val sentenceCount = reader.sentences.size.coerceAtLeast(1)
+    val posInChapter = when {
+        play.chapter == reader.chapter && play.curSentence >= 0 -> play.curSentence
+        else -> {
+            val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+            else listOf(0 until reader.sentences.size)
+            ps.getOrNull(firstVisiblePara)?.first ?: 0
+        }
+    }.coerceIn(0, sentenceCount - 1)
+    // 分页模式用真实页码，滚动模式用全书估算页码
+    var pagerPage by remember { mutableStateOf(1 to 1) }
+    var pagerSentence by remember(reader.chapter) { mutableStateOf(0) }
+    val isPaged = readMode >= 1 && !hearMode
+    val context = LocalContext.current
+
+    // 章内进度：分页模式按页算，滚动模式按句子算
+    val withinChapter = if (isPaged) {
+        (pagerPage.first.toFloat() / pagerPage.second.coerceAtLeast(1)).coerceIn(0f, 1f)
+    } else {
+        (posInChapter + 1f) / sentenceCount
+    }
+    val bookPct = if (totalChapters > 0)
+        (((reader.chapter + withinChapter) / totalChapters) * 100).toInt().coerceIn(0, 100) else 0
+
+    // 页脚：整本 TXT 的估算页码（随字号变化）
+    val totalChars = remember(bookMeta) { bookMeta?.chapters?.sumOf { it.chars } ?: 0 }
+    val readChars = remember(bookMeta, reader.chapter, withinChapter) {
+        val before = bookMeta?.chapters?.take(reader.chapter)?.sumOf { it.chars } ?: 0
+        val curLen = bookMeta?.chapters?.getOrNull(reader.chapter)?.chars ?: 0
+        before + (withinChapter * curLen).toInt()
+    }
+    val charsPerPage = (fontSize * 24).coerceAtLeast(240)
+    val curPage = (readChars / charsPerPage) + 1
+    val totalPage = ((totalChars + charsPerPage - 1) / charsPerPage).coerceAtLeast(curPage)
+
+    // 上拉抽屉
+    var sheetOpen by remember { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val chapterTitles = remember(bookMeta) {
+        bookMeta?.chapters?.map { it.title } ?: emptyList()
+    }
+    val sleepNow = HearBookSession.sleepMinutes.collectAsState()
+    // 组内播放位置：单独一条流，只有抽屉进度滑块订阅，不触发正文重组
+    val positionMs by HearBookSession.positionMs.collectAsState()
+
+    val palette = READ_THEMES[themeIdx.coerceIn(0, READ_THEMES.size - 1)]
+    var fontPath by remember { mutableStateOf(progress.fontPath()) }
+    // 关键：必须 remember。Typeface.createFromFile 很贵，
+    // 而且新 FontFamily 会让分页器的 remember key 每帧变化 → 每帧重排全书
+    val fontFamily = remember(fontPath, fontIdx) {
+        HearBookFonts.family(fontPath)
+            ?: READ_FONTS[fontIdx.coerceIn(0, READ_FONTS.size - 1)].second
+    }
+
+    // 把正在朗读的句子滚到屏幕中央：一次动画到位（先滚到顶部再回补会来回抽搐）
+    var lastCentered by remember { mutableStateOf(-1) }
+    val density = LocalDensity.current
+    val centerOnSentence: suspend (Int) -> Unit = { index ->
+        if (index != lastCentered) {
+            lastCentered = index
+            runCatching {
+                autoScrolling = true
+                val vh = listState.layoutInfo.let { it.viewportEndOffset - it.viewportStartOffset }
+                if (vh > 0) {
+                    val itemH = with(density) { lineHeight.sp.toPx() + 12.dp.toPx() }.toInt()
+                    val offset = -((vh - itemH) / 2).coerceAtLeast(0)
+                    listState.animateScrollToItem(index, offset)
+                } else {
+                    listState.animateScrollToItem(index)
+                }
+            }
+            autoScrolling = false
+        }
+    }
+
+    // 进章定位
+    LaunchedEffect(reader.chapter) {
+        val saved = progress.textProgress(bookId)
+            ?.takeIf { it.first == reader.chapter }?.second ?: 0
+        savedSentence = saved
+        pagerSentence = saved
+        val target = saved.coerceIn(0, (reader.sentences.size - 1).coerceAtLeast(0))
+        runCatching {
+            autoScrolling = true
+            val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+            else listOf(0 until reader.sentences.size)
+            val pi = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
+            listState.scrollToItem(pi)
+        }
+        autoScrolling = false
+        lastCentered = -1
+    }
+
+    // 切换阅读方式（滚动 ⇄ 分页 ↔ 听书）时，把位置带到当前那一句
+    LaunchedEffect(isPaged) {
+        val target = when {
+            play.chapter == reader.chapter && play.curSentence >= 0 -> play.curSentence
+            pagerSentence > 0 -> pagerSentence
+            else -> progress.textProgress(bookId)
+                ?.takeIf { it.first == reader.chapter }?.second ?: return@LaunchedEffect
+        }
+        val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+        else listOf(0 until reader.sentences.size)
+        val pi = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
+        runCatching { listState.scrollToItem(pi) }
+    }
+
+    // 章内阅读百分比落盘（目录里显示「已读 x%」）
+    LaunchedEffect(reader.chapter, bookId) {
+        snapshotFlow { (withinChapter * 100).toInt() }
+            .debounce(800)
+            .collect { pct -> progress.saveChapterPercent(bookId, reader.chapter, pct) }
+    }
+
+    // 阅读 / 收听时长统计（已抽到 HearBookReadingStats.kt）
+    ReadingStatsTracker(bookId)
+
+    // 滚动状态只走 snapshotFlow：进度换算成"当前段落号"这一个状态，
+    // 整页不再订阅滚动本身（否则每帧重组）
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { firstVisiblePara = it }
+    }
+
+    // 听书跟读（分页模式自动翻页）：开播 4 秒后才允许自动翻页，
+    // 用户一手动翻页/滚动就关掉，避免用户往回翻页查看时被朗读进度拽回去
+    var followOk by remember { mutableStateOf(false) }
+
+    // 滚动/翻页后，旧段落的布局注册就是脏数据（root 坐标还是滚走前的位置），
+    // 长按命中会按 y 坐标找到已滚走的段落 → 选区/划线整体偏移。
+    // 这里在滚动/翻页时清掉，可见内容会通过 onGloballyPositioned/onTextLayout 重新注册
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { blockLayouts.clear() }
+    }
+    LaunchedEffect(pagerPage.first) {
+        blockLayouts.clear()
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling && !autoScrolling) {
+                lastUserScrollAt = SystemClock.elapsedRealtime()
+                followOk = false
+            }
+        }
+    }
+
+    // 阅读进度落盘：滚动模式看列表，分页模式看当前页首句
+    LaunchedEffect(reader.chapter, bookId, isPaged) {
+        if (isPaged) {
+            snapshotFlow { pagerSentence }
+                .drop(1)   // 丢掉首帧，避免覆盖已保存的位置
+                .debounce(500)
+                .collect { s -> HearBookSession.saveReadingPosition(reader.chapter, s) }
+        } else {
+            snapshotFlow { listState.firstVisibleItemIndex }
+                .debounce(700)
+                .collect { item ->
+                    val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+                    else listOf(0 until reader.sentences.size)
+                    HearBookSession.saveReadingPosition(reader.chapter, ps.getOrNull(item)?.first ?: 0)
+                }
+        }
+    }
+
+    val playingHere = play.chapter == reader.chapter && play.playing
+    val curSentence = if (play.chapter == reader.chapter) play.curSentence else -1
+    val curGroupRange = if (play.chapter == reader.chapter) reader.groups.getOrNull(play.curGroup) else null
+
+    // ===== 流式页数：分页测量器 / 视口 / 章页数表 =====
+    val measurer = rememberTextMeasurer()
+    var viewportW by remember { mutableStateOf(0f) }
+    var viewportH by remember { mutableStateOf(0f) }
+    val pageCountTick by HearBookSession.pageCountTick.collectAsState()
+    // 本章页数入表 + 通知页脚刷新
+    val onChapterPageCount: (Int) -> Unit = { count ->
+        if (count > 0) {
+            ChapterPages.put(bookId, reader.chapter, count)
+            HearBookSession.bumpPageCount()
+        }
+    }
+    // 打开书籍后后台静默分页最前几章填表：不显示任何"计算中"，用户无感
+    val densityNow = LocalDensity.current
+    LaunchedEffect(bookId, viewportH, fontIdx, fontPath, fontSize, lineHeight, paraGap) {
+        if (viewportH <= 0f) return@LaunchedEffect
+        val b = bookMeta ?: return@LaunchedEffect
+        val pr = progress
+        val w = viewportW
+        val h = viewportH
+        val gapPx = with(densityNow) { pr.paraGap().dp.toPx() }
+        withContext(Dispatchers.Default) {
+            val head = readerTextStyle(pr.fontSize(), pr.lineHeight(), fontFamily)
+            val body = head.copy(textIndent = TextIndent.None)
+            for (i in 0 until minOf(4, b.chapters.size)) {
+                if (ChapterPages.has(bookId, i)) continue
+                val ch = HearBookSession.readChapterForPrefetch(bookId, i) ?: continue
+                val (sents, paras) = TxtParser.splitByParagraph(ch.content)
+                val pages = paginate(
+                    sentences = sents, paras = paras, measurer = measurer,
+                    styleHead = head, styleBody = body,
+                    widthPx = w, heightPx = h, blockGapPx = gapPx,
+                )
+                ChapterPages.put(bookId, i, pages.size)
+                HearBookSession.bumpPageCount()
+            }
+        }
+    }
+    // 排版参数变化 → 页数表作废（下次翻章/进章自然重算，同样是流式）
+    LaunchedEffect(fontSize, lineHeight, paraGap, fontIdx, fontPath, readMode) {
+        ChapterPages.clear(bookId)
+        HearBookSession.bumpPageCount()
+    }
+    // 页头标题：把「第X章」编号和章节名拆开，中间空一格
+    val headerTitle = remember(reader.title) { splitChapterTitle(reader.title) }
+    // 页脚：已读页数 / 全书总页数（未读部分按平均每页字数估算，越读越准）
+    val footerPages = remember(bookMeta, reader.chapter, pagerPage, pagerSentence, firstVisiblePara, pageCountTick) {
+        val b = bookMeta
+        if (b == null || b.chapters.isEmpty()) 0 to 0
+        else {
+            val curPages = ChapterPages.pagesOf(bookId)[reader.chapter]
+                ?: ChapterPages.pagesBetween(bookId, b.chapters, reader.chapter, reader.chapter)
+            val before = ChapterPages.pagesBetween(bookId, b.chapters, 0, reader.chapter - 1)
+            val inChapter = if (isPaged) {
+                pagerPage.first.coerceIn(1, curPages.coerceAtLeast(1))
+            } else {
+                // 滚动模式按当前段落比例折算
+                val total = reader.sentences.size.coerceAtLeast(1)
+                val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+                else listOf(0 until reader.sentences.size)
+                val sent = ps.getOrNull(firstVisiblePara)?.first ?: 0
+                ((sent.toFloat() / total) * curPages).toInt().coerceIn(0, curPages)
+            }
+            val total = ChapterPages.pagesBetween(bookId, b.chapters, 0, b.chapters.size - 1)
+            (before + inChapter) to total
+        }
+    }
+
+    // 跟读开关跟着播放状态走：开始播 4 秒后才允许自动翻页（刚开播别抢用户的滚动）
+    LaunchedEffect(playingHere) {
+        followOk = false
+        if (playingHere) {
+            delay(4000)
+            followOk = true
+        }
+    }
+
+    LaunchedEffect(play.curGroup, play.curSentence, playingHere) {
+        if (!playingHere) return@LaunchedEffect
+        if (SystemClock.elapsedRealtime() - lastUserScrollAt < 4000) return@LaunchedEffect
+        val target = when {
+            curSentence >= 0 -> curSentence
+            curGroupRange != null -> curGroupRange.first
+            else -> return@LaunchedEffect
+        }
+        // 句子 → 所在段落，滚动定位按段落来
+        val paraList = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+        else listOf(0 until reader.sentences.size)
+        val paraIdx = TxtParser.paragraphIndexOf(paraList, target).let { if (it < 0) 0 else it }
+        centerOnSentence(paraIdx)
+    }
+
+    // 屏幕常亮：看书时常亮，听书时正常灭屏（省电）
+    val hostActivity = LocalContext.current as? android.app.Activity
+    DisposableEffect(hearMode) {
+        val keepOn = !hearMode
+        if (keepOn) {
+            hostActivity?.window?.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
+        }
+        onDispose {
+            if (keepOn) hostActivity?.window?.clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
+        }
+    }
+
+    // 自动滚动：纯阅读 + 滚动模式，按倍速匀速下滚（40dp/s 为 1.0 倍基准）
+    LaunchedEffect(autoPage, autoScrollSpeed, isPaged, playingHere) {
+        // 用 isPaged 而不是 readMode：听书时固定滚动，readMode 可能还停在 1/2
+        if (!autoPage || playingHere || isPaged) return@LaunchedEffect
+        val pxPerSec = with(density) { 40.dp.toPx() } * autoScrollSpeed
+        val tick = 50L
+        while (true) {
+            kotlinx.coroutines.delay(tick)
+            runCatching { listState.scrollBy(pxPerSec * tick / 1000f) }
+        }
+    }
+
+    // 段落：优先用解析时保留的段落边界，没有就整章一段
+    val paras = remember(reader.chapter, reader.paragraphs, reader.sentences) {
+        if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+        else if (reader.sentences.isNotEmpty()) listOf(0 until reader.sentences.size)
+        else emptyList()
+    }
+
+    // 本章划线 → 段落下标 → 段内字符区间。
+    // 和选区用同一个 posRangesInParas 计算，保证“选中的”和“划出来的”永远一致。
+    // 每条线带一个「重叠层数」：与几条别的线重叠，就整条换色 + 下移几像素
+    val annotSegmentsByPara = remember(annotations, reader.chapter, paras, reader.sentences) {
+        val m = HashMap<Int, MutableList<Triple<Int, Int, Int>>>()
+        annotations.forEach { a ->
+            if (a.chapter != reader.chapter) return@forEach
+            val depth = overlapDepth(a, annotations)
+            posRangesInParas(a.start, a.end, paras, reader.sentences).forEach { (pi, r) ->
+                m.getOrPut(pi) { mutableListOf() }.add(Triple(r.first, r.last, depth))
+            }
+        }
+        m
+    }
+    // 选区 -> 段落下标 -> 段内绝对字符区间（同一函数，同一条路径）
+    val selPartsByPara = remember(selStart, selEnd, paras, reader.sentences) {
+        val s = selStart
+        val e = selEnd
+        if (s == null || e == null) emptyMap()
+        else posRangesInParas(s, e, paras, reader.sentences)
+            .groupBy({ it.first }, { it.second })
+    }
+    // 选区底色：固定肉色（主题色 16% 透明度在纸白背景上淡到看不见）
+    val selSpanStyle = androidx.compose.ui.text.SpanStyle(
+        background = androidx.compose.ui.graphics.Color(0x66FFAB91)
+    )
+
+    fun paraOfSentence(s: Int): Int =
+        TxtParser.paragraphIndexOf(paras, s).let { if (it < 0) 0 else it }
+
+    fun firstSentenceOfPara(p: Int): Int = paras.getOrNull(p)?.first ?: 0
+
+    Box(Modifier.fillMaxSize().background(palette.bg)) {
+        Column(Modifier.fillMaxSize()) {
+            // 顶部工具栏：常驻显示，和正文之间留出间距
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "返回目录",
+                        tint = palette.sub
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    // 页头只留章节名（编号与名字之间空一格），进度信息看页脚
+                    Text(
+                        headerTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { showSearch = true }) {
+                    Icon(Icons.Rounded.Search, "书内搜索", tint = palette.sub)
+                }
+            }
+
+            val showPager = isPaged
+            if (showPager) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    // 换章必须重建分页器：否则页码会停在上一章的页数上，
+                    // 新章页数更少时就越界 → 空白/半屏无字
+                    androidx.compose.runtime.key(reader.chapter, jumpTick) {
+                        PagedReader(
+                        chapter = reader.chapter,
+                        sentences = reader.sentences,
+                        paragraphs = reader.paragraphs,
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        fontFamily = fontFamily,
+                        textColor = palette.text,
+                        paletteBg = palette.bg,
+                        highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        playingHere = playingHere,
+                        curSentence = curSentence,
+                        initialSentence = savedSentence,
+                        autoPageSec = if (autoPage) autoPageSec else 0,
+                        pageMode = readMode,
+                        paraGap = paraGap,
+                        // 是否停在章尾随 ReaderState 传来，不再读可写全局变量
+                        startAtEnd = reader.atEnd,
+                        onCenterTap = { sheetOpen = true },
+                        onLongPress = { paraIdx, absChar ->
+                            // 长按 = 从按下那个字开始选（两端手柄出现，可拖）
+                            selStart = TextPos(paraIdx, absChar)
+                            selEnd = TextPos(paraIdx, absChar)
+                        },
+                        // 听书跟读：朗读翻出当前页时自动翻页；用户手动翻页后暂停跟读
+                        followPlaying = playingHere && followOk,
+                        onUserPageTurn = { followOk = false },
+                        // 双指缩放字号：和滚动模式一致的手势
+                        onFontZoom = { z ->
+                            fontSize = (fontSize * z).toInt().coerceIn(14, 30)
+                            progress.setFontSize(fontSize)
+                        },
+                        // 翻到本章头/尾时切章：直接按「当前正在看的章节」走，
+                        // 不依赖播放状态（纯阅读时 curCh 是 -1，调 prevChapter/nextChapter 没反应）
+                        onPrevChapter = {
+                            if (reader.chapter > 0) {
+                                // 切上一章：看它的结尾，不是开头
+                                HearBookSession.openChapterForReading(
+                                    reader.chapter - 1,
+                                    atEnd = true
+                                )
+                            } else {
+                                android.widget.Toast.makeText(
+                                    context, "已经是全书开头了",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        onNextChapter = {
+                            val total = HearBookSession.book.value?.chapters?.size ?: 0
+                            if (reader.chapter + 1 < total) {
+                                HearBookSession.openChapterForReading(reader.chapter + 1)
+                            } else {
+                                android.widget.Toast.makeText(
+                                    context, "已经是全书最后一章了",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        onPageInfo = { c, t, sent ->
+                            pagerPage = c to t
+                            pagerSentence = sent
+                        },
+                        // 章首页顶部显示章节标题
+                        chapterTitle = headerTitle,
+                        // 划线/选区：字符级区间 + 布局注册（手柄定位用）
+                        annotSegmentsByPara = annotSegmentsByPara,
+                        selPartsByPara = selPartsByPara,
+                        selStyle = selSpanStyle,
+                        onBlockLayout = { pi, block ->
+                            blockLayouts[pi] = block
+                        },
+                        // 本章页数入表（流式页数统计）
+                        onPageCount = onChapterPageCount,
+                        // 测量器与视口：上层创建，后台预分页其他章要用
+                        measurer = measurer,
+                        onViewport = { w, h ->
+                            viewportW = w
+                            viewportH = h
+                        },
+                    )
+                    }
+                }
+            } else {
+                // 滚动（听书）模式：章节标题常驻在正文上方，切章后更新
+                Text(
+                    headerTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 双指缩放字号：只在两指时吞事件，单指滚动不受影响
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.size >= 2) {
+                                    val zoom = event.calculateZoom()
+                                    if (zoom != 1f && zoom > 0f) {
+                                        fontSize = (fontSize * zoom).toInt().coerceIn(14, 30)
+                                        progress.setFontSize(fontSize)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    },
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
+                // 段间距必须和分页模式一致（分页是每段 .padding(vertical = 9.dp) = 18dp），
+                // 否则切换阅读/听书时正文密度会突然变化，看起来像被"压缩"了
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                itemsIndexed(paras) { pi, range ->
+                    // 把整段拼成一条富文本，当前朗读句在段内高亮
+                    // 颜色先在组合期读出来：buildAnnotatedString 的 lambda 不是 @Composable，
+                    // 在里面读 MaterialTheme 会报 "Composable invocations can only happen..."
+                    val hlActive = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    // 高亮 key 只跟"本段内的当前句"走：
+                    // 原来 key 用全局 curSentence，每换一句所有可见段落都重建富文本
+                    val hlInPara = when {
+                        !playingHere -> -1
+                        curSentence in range -> curSentence
+                        // 句还没定位到时按组高亮（整组一个 key 就够）
+                        curSentence < 0 && curGroupRange != null &&
+                                range.first <= curGroupRange.last && range.last >= curGroupRange.first ->
+                            Int.MIN_VALUE
+                        else -> -1
+                    }
+                    // 本段的选区区间（用于 remember key）。划线不走底色，只画波浪线
+                    val selRanges = selPartsByPara[pi] ?: emptyList()
+                    val annotSegments = annotSegmentsByPara[pi] ?: emptyList()
+                    // 滚动模式一个 item 就是整段，段内绝对偏移从 0 起
+                    val paraAbsBase = 0
+                    val paraText = remember(
+                        pi, reader.chapter, range, hlInPara, hlActive,
+                        selRanges
+                    ) {
+                        buildAnnotatedString {
+                            var abs = paraAbsBase
+                            for (si in range) {
+                                val s = reader.sentences.getOrNull(si) ?: continue
+                                val active = playingHere && (si == curSentence ||
+                                        (curSentence < 0 && curGroupRange != null && si in curGroupRange))
+                                if (active) {
+                                    withStyle(SpanStyle(background = hlActive)) { append(s) }
+                                } else {
+                                    // 选区高亮按绝对字符区间精确到字；划线走波浪线，不着色
+                                    appendMarked(
+                                        piece = s,
+                                        absStart = abs,
+                                        selection = selRanges,
+                                        annotations = emptyList(),
+                                        selectionStyle = selSpanStyle,
+                                        annotationStyle = SpanStyle(),
+                                    )
+                                }
+                                abs += s.length
+                            }
+                        }
+                    }
+                    var layout by remember(pi, reader.chapter) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                    var rootPos by remember(pi) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+
+                    Text(
+                        text = paraText,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = (paraGap / 2).dp)
+                            .onGloballyPositioned { coords ->
+                                rootPos = coords.positionInRoot()
+                                // 注册进布局表：手柄定位/拖动命中要用
+                                layout?.let { blockLayouts[pi] = BlockLayout(rootPos, it, paraAbsBase) }
+                            }
+                            // 划线：波浪下划线（按覆盖层数换色，重叠处自动变色）
+                            .drawBehind {
+                                val lr = layout
+                                if (lr != null && annotSegments.isNotEmpty()) {
+                                    drawWavyUnderlines(lr, annotSegments)
+                                }
+                            }
+                            .pointerInput(range.first, range.last, hearMode, readMode) {
+                                detectTapGestures(
+                                    onTap = { pos ->
+                                        // 中间区域单击调抽屉（阅读 / 听书都一样）。
+                                        // 有选区时最上层的选区浮层会吞掉点击，到不了这里
+                                        val frac =
+                                            if (size.width > 0) pos.x / size.width else 0.5f
+                                        // 左 30% / 中 40% / 右 30%，和分页模式保持一致
+                                        if (frac > 0.30f && frac < 0.70f) {
+                                            sheetOpen = true
+                                        }
+                                    },
+                                    onLongPress = { pos ->
+                                        // 几何计算全部防御：拿不到位置就算了，绝不能崩
+                                        runCatching {
+                                            val lr = layout ?: return@runCatching
+                                            // 段内字符偏移即选区位置（滚动模式一块就是整段）
+                                            val abs = lr.getOffsetForPosition(pos)
+                                                .coerceIn(0, lr.getLineEnd(lr.lineCount - 1))
+                                            selStart = TextPos(pi, abs)
+                                            selEnd = TextPos(pi, abs)
+                                        }
+                                    }
+                                )
+                            },
+                        style = readerTextStyle(fontSize, lineHeight, fontFamily),
+                        color = palette.text,
+                        onTextLayout = { lr ->
+                            layout = lr
+                            blockLayouts[pi] = BlockLayout(rootPos, lr, paraAbsBase)
+                        },
+                    )
+                }
+            }
+                // 底部渐变：正文在页脚处自然淡出，不硬切
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(32.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, palette.bg)
+                            )
+                        )
+                )
+            }
+            }
+
+            // 页脚：左下 已读页数/全书总页数，右下 时间 + 电量
+            ReaderFooter(
+                pageText = "${footerPages.first}/${footerPages.second}",
+                color = palette.text,
+            )
+        }
+
+        // ===== 选区浮层 + 操作条 =====
+        // 浮层在最上层且消费所有点击/拖动：选中状态下不会误触发翻页或呼出抽屉
+        val s0 = selStart
+        val e0 = selEnd
+        if (s0 != null && e0 != null) {
+            val selText = remember(s0, e0, paras, reader.sentences) {
+                val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
+                val sb = StringBuilder()
+                for (pi in lo.paragraph..hi.paragraph) {
+                    val text = paras.getOrNull(pi)
+                        ?.joinToString("") { reader.sentences.getOrNull(it) ?: "" }
+                        ?: continue
+                    val from = if (pi == lo.paragraph) lo.char.coerceIn(0, text.length) else 0
+                    val to = if (pi == hi.paragraph) hi.char.coerceIn(0, text.length) else text.length
+                    if (to > from) sb.append(text, from, to)
+                }
+                sb.toString()
+            }
+            SelectionLayer(
+                layouts = blockLayouts,
+                paras = paras,
+                sentences = reader.sentences,
+                selStart = s0,
+                selEnd = e0,
+                handleColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopStart),
+                onDragHandle = { isStart, pos ->
+                    val curS = selStart
+                    val curE = selEnd
+                    if (curS != null && curE != null) {
+                        if (isStart) {
+                            // 左手柄不许越过右手柄：越界就交换（拖着走）
+                            if (pos <= curE) selStart = pos else { selStart = curE; selEnd = pos }
+                        } else {
+                            if (pos >= curS) selEnd = pos else { selEnd = curS; selStart = pos }
+                        }
+                    }
+                },
+                // 点正文/空白 = 取消选区（调整范围只能靠拖手柄）
+                onDismiss = { clearSelection() },
+            )
+            SelectionActionBar(
+                charCount = selText.length,
+                hearMode = hearMode,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                onUnderline = {
+                    val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
+                    val an = HearAnnotation(
+                        chapter = reader.chapter,
+                        startParagraph = lo.paragraph, startChar = lo.char,
+                        endParagraph = hi.paragraph, endChar = hi.char,
+                        text = reader.sentences.getOrNull(
+                            paras.getOrNull(lo.paragraph)?.first ?: 0
+                        ) ?: "",
+                        time = System.currentTimeMillis(),
+                    )
+                    // 划了多少、存在哪：反馈划线位置不对时，直接对照这条日志
+                    HearBookLog.info(
+                        "标注",
+                        "划线 第${reader.chapter + 1}章 " +
+                                "段${lo.paragraph} 字${lo.char} → 段${hi.paragraph} 字${hi.char}" +
+                                "（共${selText.length}字）"
+                    )
+                    paneScope.launch {
+                        progress.addAnnotation(bookId, an)
+                        annotations = progress.annotationsOf(bookId)
+                    }
+                    clearSelection()
+                },
+                onCopy = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(selText))
+                    clearSelection()
+                },
+                onPlayFrom = {
+                    // 从选区起点所在的第一句开始播
+                    val si = paras.getOrNull(s0.paragraph)?.first ?: 0
+                    HearBookSession.playFromSentence(si)
+                    clearSelection()
+                },
+                onCancel = { clearSelection() },
+            )
+        }
+    }
+
+    if (sheetOpen) {
+        ReaderDrawer(
+            hearMode = hearMode,
+            readMode = readMode,
+            nightMode = themeIdx == 2,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            themeIdx = themeIdx,
+            fontIdx = fontIdx,
+            fontPath = fontPath,
+            speed = speed,
+            autoPage = autoPage,
+            autoPageSec = autoPageSec,
+            autoScrollSpeed = autoScrollSpeed,
+            skipBrackets = skipBrackets,
+            chapter = reader.chapter,
+            chapterTitles = chapterTitles,
+            playing = play.playing,
+            sleepMinutes = sleepNow.value,
+            play = play,
+            positionMs = positionMs,
+            onDismiss = { sheetOpen = false },
+            onFontSize = { v -> fontSize = v; progress.setFontSize(v) },
+            onLineHeight = { v -> lineHeight = v; progress.setLineHeight(v) },
+            paraGap = paraGap,
+            onParaGap = { v -> paraGap = v; progress.setParaGap(v) },
+            onTheme = { v -> themeIdx = v; progress.setReadTheme(v) },
+            onFont = { v -> fontIdx = v; progress.setReadFont(v) },
+            onFontPath = { p -> fontPath = p; progress.setFontPath(p) },
+            onReadMode = { v -> readMode = v; progress.setReadMode(v) },
+            onHearMode = onHearMode,
+            onSpeed = { HearBookSession.setSpeed(it) },
+            onAutoPage = { v -> autoPage = v; progress.setAutoPage(v) },
+            onAutoPageSec = { v -> autoPageSec = v; progress.setAutoPageSec(v) },
+            onAutoScrollSpeed = { v -> autoScrollSpeed = v; progress.setAutoScrollSpeed(v) },
+            onOpenChapters = {
+                sheetOpen = false
+                HearBookSession.closeReader()
+            },
+            onSeekChapter = { ch -> HearBookSession.openChapter(ch) },
+            onTogglePlay = { HearBookSession.togglePlayPause() },
+            onSleep = { m -> HearBookSession.setSleepTimer(m) },
+            onSkipBrackets = { v ->
+                skipBrackets = v
+                progress.setSkipBrackets(v)
+                HearBookSession.onAudioOptionChanged()
+            },
+            onPrevChapter = { HearBookSession.prevChapter() },
+            onNextChapter = { HearBookSession.nextChapter() },
+            onNightToggle = {
+                themeIdx = if (themeIdx == 2) 0 else 2
+                progress.setReadTheme(themeIdx)
+            },
+            onSeekTo = { group, offset -> HearBookSession.seekTo(group, offset) },
+        )
+    }
+
+    if (showSearch) {
+        val bk = bookMeta   // 用组合里已经 collectAsState 好的，别再读 StateFlow.value
+        if (bk != null) {
+            HearBookSearchDialog(
+                book = bk,
+                chapter = reader.chapter,
+                chapterSentences = reader.sentences,
+                onDismiss = { showSearch = false },
+                onJump = { ch, sent ->
+                    HearBookSession.saveReadingPosition(ch, sent)
+                    if (ch == reader.chapter) {
+                        if (isPaged) {
+                            // 分页模式：用新起点重建分页器，落到包含该句的那一页
+                            savedSentence = sent
+                            jumpTick++
+                        } else {
+                            // 滚动模式：列表项是「段」不是「句」，要先把句号映射到段号
+                            val para = reader.paragraphs.indexOfFirst { sent in it }.coerceAtLeast(0)
+                            paneScope.launch {
+                                runCatching { listState.scrollToItem(para) }
+                            }
+                        }
+                    } else {
+                        HearBookSession.openChapter(ch)
+                    }
+                }
+            )
+        }
+    }
+}
+
+/** 选区操作条：划线 / 复制 / 从此播 / 取消 */
+@Composable
+internal fun SelectionActionBar(
+    charCount: Int,
+    hearMode: Boolean,
+    modifier: Modifier = Modifier,
+    onUnderline: () -> Unit,
+    onCopy: () -> Unit,
+    onPlayFrom: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                "已选 $charCount 字（拖两端手柄可调整）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SelAction("划线", onUnderline)
+                SelAction("复制", onCopy)
+                if (hearMode) SelAction("从此播", onPlayFrom)
+                SelAction("取消", onCancel)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SelAction(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
+}
+
+/** 「第909章第九场」→「第909章 第九场」：编号和章节名之间空一格 */
+internal fun splitChapterTitle(title: String): String {
+    val t = title.trim()
+    if (t.isEmpty()) return t
+    val m = CHAPTER_NO_PREFIX.find(t) ?: return t
+    val name = m.groupValues[2].trim()
+    return if (name.isEmpty()) m.groupValues[1] else "${m.groupValues[1]} $name"
+}
+
+internal val CHAPTER_NO_PREFIX =
+    Regex("""^(第\s*[0-9一二三四五六七八九十百千万零〇两]+\s*[章回节卷集部篇])\s*(.+)$""")
+
