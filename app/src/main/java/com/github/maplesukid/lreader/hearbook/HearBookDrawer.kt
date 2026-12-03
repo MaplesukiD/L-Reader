@@ -381,14 +381,14 @@ private fun SettingsLayer(
         // 字号 / 行距
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("字号", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(46.dp))
-            StepChip("−") { onFontSize((fontSize - 1).coerceIn(12, 32)) }
+            StepChip("−") { onFontSize((fontSize - 1).coerceIn(HearBookProgress.FONT_MIN, HearBookProgress.FONT_MAX)) }
             Text("$fontSize", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp))
-            StepChip("＋") { onFontSize((fontSize + 1).coerceIn(12, 32)) }
+            StepChip("＋") { onFontSize((fontSize + 1).coerceIn(HearBookProgress.FONT_MIN, HearBookProgress.FONT_MAX)) }
             Spacer(Modifier.width(16.dp))
             Text("行距", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(46.dp))
-            StepChip("−") { onLineHeight((lineHeight - 1).coerceIn(18, 60)) }
+            StepChip("−") { onLineHeight((lineHeight - 1).coerceIn(HearBookProgress.LINE_MIN, HearBookProgress.LINE_MAX)) }
             Text("$lineHeight", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp))
-            StepChip("＋") { onLineHeight((lineHeight + 1).coerceIn(18, 60)) }
+            StepChip("＋") { onLineHeight((lineHeight + 1).coerceIn(HearBookProgress.LINE_MIN, HearBookProgress.LINE_MAX)) }
         }
 
         // 段间距：阅读（分页）和听书（滚动）共用同一个值
@@ -556,9 +556,16 @@ private fun DrawerPlayerBlock(
         val total = play.totalGroups
         // 有可播内容才显示进度滑块：已播 = 之前组的时长 + 组内位置
         if (total > 0 && play.readyGroups > 0) {
+            // 拖动只更新本地值，松手才 seek，避免 60 次/秒打爆播放器
+            var dragGroup by remember { mutableStateOf<Float?>(null) }
             Slider(
-                value = play.curGroup.coerceIn(0, total - 1).toFloat(),
-                onValueChange = { onSeekTo(it.toInt(), 0) },
+                value = (dragGroup ?: play.curGroup.toFloat())
+                    .coerceIn(0f, (total - 1).coerceAtLeast(1).toFloat()),
+                onValueChange = { dragGroup = it },
+                onValueChangeFinished = {
+                    dragGroup?.let { onSeekTo(it.toInt(), 0) }
+                    dragGroup = null
+                },
                 valueRange = 0f..(total - 1).coerceAtLeast(1).toFloat(),
                 steps = (total - 2).coerceAtLeast(0),
                 modifier = Modifier.fillMaxWidth().height(24.dp),

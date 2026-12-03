@@ -555,17 +555,18 @@ class HearBookRepository(context: Context) {
     private data class PoolEntry(val ch: Int, val touch: Long, val size: Long)
 
     private suspend fun poolEntries(bookId: String): List<PoolEntry> {
-        val count = dao.chapterCount(bookId)
-        if (count <= 0) return emptyList()
-        val out = ArrayList<PoolEntry>(count)
-        for (ch in 0 until count) {
-            val row = dao.audioChapter(bookId, ch) ?: continue
-            val dir = audioDir(bookId, ch)
+        // 两次聚合查询拿整本索引，不再按章 N+1 轮询
+        val touches = dao.audioChapterTouches(bookId)
+        if (touches.isEmpty()) return emptyList()
+        val bytesByChapter = dao.audioGroupBytes(bookId).associate { it.idx to it.bytes }
+        val out = ArrayList<PoolEntry>(touches.size)
+        for (t in touches) {
+            val dir = audioDir(bookId, t.idx)
             if (!dir.isDirectory) continue
             // bytes 以库内索引为准；个别历史目录没写 bytes 时退回磁盘统计
-            val dbBytes = dao.chapterAudioBytes(bookId, ch)
+            val dbBytes = bytesByChapter[t.idx] ?: 0L
             val size = if (dbBytes > 0) dbBytes else dirBytes(dir)
-            out += PoolEntry(ch, if (row.updatedAt > 0) row.updatedAt else dir.lastModified(), size)
+            out += PoolEntry(t.idx, if (t.updatedAt > 0) t.updatedAt else dir.lastModified(), size)
         }
         return out
     }
@@ -606,8 +607,9 @@ class HearBookRepository(context: Context) {
     }
 
     private suspend fun clearAudioRows(bookId: String) {
-        val count = dao.chapterCount(bookId)
-        for (i in 0 until count) resetChapterAudioRows(bookId, i)
+        // 按 bookId 批量删，不再按章循环
+        dao.deleteAudioGroupsOfBook(bookId)
+        dao.deleteAudioChaptersOfBook(bookId)
     }
 
     suspend fun clearChapterAudio(bookId: String, chapter: Int) {

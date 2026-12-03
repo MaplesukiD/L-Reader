@@ -300,11 +300,20 @@ class HearBookProgress(context: Context) {
 
     // ---------------- 阅读外观 ----------------
 
-    /** 字号 sp，14~30 */
+    companion object {
+        /** 字号 sp 范围：唯一来源，抽屉/捏合/落库都用它 */
+        const val FONT_MIN = 14
+        const val FONT_MAX = 30
+        /** 行距 sp 范围：唯一来源 */
+        const val LINE_MIN = 20
+        const val LINE_MAX = 56
+    }
+
+    /** 字号 sp */
     fun fontSize(): Int = sp.getInt("read_font_size", 18)
 
     fun setFontSize(v: Int) {
-        sp.edit().putInt("read_font_size", v.coerceIn(14, 30)).apply()
+        sp.edit().putInt("read_font_size", v.coerceIn(FONT_MIN, FONT_MAX)).apply()
     }
 
     /** 行距 sp */
@@ -318,7 +327,7 @@ class HearBookProgress(context: Context) {
     }
 
     fun setLineHeight(v: Int) {
-        sp.edit().putInt("read_line_height", v.coerceIn(20, 56)).apply()
+        sp.edit().putInt("read_line_height", v.coerceIn(LINE_MIN, LINE_MAX)).apply()
     }
 
     /** 主题：0 纸白 1 护眼米黄 2 夜间 */

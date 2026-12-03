@@ -349,9 +349,17 @@ object HearBookSession {
         openBook(id)
         scope.launch {
             repeat(60) {
-                if (_book.value?.id == id) {
+                val bk = _book.value
+                if (bk?.id == id) {
                     withContext(Dispatchers.Main) {
-                        if (hearOn) openChapter(chapter, 0) else openChapterForReading(chapter)
+                        if (chapter !in bk.chapters.indices) {
+                            _openingChapter.value = false
+                        } else if (hearOn) {
+                            // null = 读 audio_progress 续听，不要从章首重来
+                            openChapter(chapter)
+                        } else {
+                            openChapterForReading(chapter)
+                        }
                     }
                     return@launch
                 }
@@ -517,11 +525,37 @@ object HearBookSession {
         )
 
         scope.launch {
-            val ch = r.readChapter(bid, chapter) ?: return@launch
-            if (bookId != bid || !reading.isCurrentOpen(openGen)) return@launch
+            var opened = false
+            try {
+                openChapterInternal(r, b, bid, chapter, openGen)
+                opened = true
+            } finally {
+                // 失败兜底：读章失败/过期都不能卡在"正在打开"和 Preparing
+                if (!opened && bookId == bid && reading.isCurrentOpen(openGen)) {
+                    _openingChapter.value = false
+                    _play.update {
+                        if (it.chapter == chapter && it.phase == PlaybackPhase.Preparing)
+                            it.copy(phase = PlaybackPhase.Paused)
+                        else it
+                    }
+                }
+            }
+        }
+    }
+
+    /** openChapter 的异步体：成功走完才算打开，抛异常/早退都由调用方 finally 复位 */
+    private suspend fun openChapterInternal(
+        r: HearBookRepository,
+        b: BookMeta,
+        bid: String,
+        chapter: Int,
+        openGen: Int,
+    ) {
+            val ch = r.readChapter(bid, chapter) ?: return
+            if (bookId != bid || !reading.isCurrentOpen(openGen)) return
             val (sents, paras) = TxtParser.splitByParagraph(ch.content)
             val ranges = TxtParser.groupSentencesAdaptive(sents, firstGroupSize, groupSize)
-            if (bookId != bid || !reading.isCurrentOpen(openGen)) return@launch
+            if (bookId != bid || !reading.isCurrentOpen(openGen)) return
             curSentences = sents
             curRanges = ranges
             curParagraphs = paras
@@ -577,7 +611,7 @@ object HearBookSession {
 
             if (!hearOn) {
                 _status.value = "阅读模式：${ch.title}"
-                return@launch
+                return
             }
             if (!engineReady && hearOn) {
                 // 首次开听书时才加载模型（纯阅读不会走到这里）
@@ -587,7 +621,7 @@ object HearBookSession {
                 // 不许卡在「合成中」：引擎不可用就直接退回可阅读状态
                 _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
                 _status.value = "本地引擎不可用：模型加载失败，暂不出声"
-                return@launch
+                return
             }
             val allReady = generatedCount >= ranges.size
             _status.value = if (allReady) "「${ch.title}」音频已备好（${ranges.size} 组），点播放"
@@ -599,7 +633,6 @@ object HearBookSession {
             request(chapter, AudioTaskManager.Prio.HIGH, playBase)
             if (allReady) prefetchFrom(chapter)
             enforcePoolLater(chapter)
-        }
     }
 
     /** 组内每句的字数前缀和，句级定位用 */

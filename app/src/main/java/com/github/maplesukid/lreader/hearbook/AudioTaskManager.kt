@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -24,6 +26,8 @@ class AudioTaskManager(
     data class Req(val prio: Prio, val startFrom: Int)
 
     private val lock = Any()
+    /** 保证同一时刻只有一个 runChapter；invalidate 后旧 worker 不会和新 worker 并发 */
+    private val runMutex = Mutex()
     private val pending = LinkedHashMap<Int, Req>()
     private var runningChapter = -1
     private var runningPrio: Prio? = null
@@ -144,7 +148,8 @@ class AudioTaskManager(
                 } else n
             } ?: return
             try {
-                onRun(next.first, next.second)
+                // 单飞：旧 worker 卡在 native 合成时，新 worker 必须等它退出
+                runMutex.withLock { onRun(next.first, next.second) }
             } catch (e: CancellationException) {
                 synchronized(lock) { workerJob = null }
                 throw e

@@ -36,14 +36,15 @@ fun ReadingStatsTracker(bookId: String) {
     var lastTick by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
 
     val playState by HearBookSession.play.collectAsState()
-    val playing = playState.playing
+    // 结算函数会被 15s 循环和 lifecycle 长期持有，必须读最新值而不是首次组合的闭包
+    val playingNow = androidx.compose.runtime.rememberUpdatedState(playState.playing)
 
     fun settle() {
         val now = SystemClock.elapsedRealtime()
         val dt = ((now - lastTick) / 1000).toInt()
         lastTick = now
         if (dt <= 0) return
-        val listening = playing
+        val listening = playingNow.value
         val reading = screenActive
         scope.launch {
             if (listening) progress.addListenSeconds(bookId, dt)
@@ -83,5 +84,5 @@ fun ReadingStatsTracker(bookId: String) {
     }
 
     // 播放 ↔ 暂停切换时立刻结算，避免阅读时间和收听时间混算
-    LaunchedEffect(playing) { settle() }
+    LaunchedEffect(playState.playing) { settle() }
 }

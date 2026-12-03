@@ -53,7 +53,7 @@ abstract class HearBookDatabase : RoomDatabase() {
                 context.applicationContext,
                 HearBookDatabase::class.java,
                 DB_NAME,
-            ).allowMainThreadQueries()
+            )
                 // 自用项目、无历史用户：版本升级直接重建，不做迁移
                 .fallbackToDestructiveMigration()
                 .build().also { instance = it }

@@ -132,6 +132,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 internal fun HearTopBar(
@@ -201,6 +202,12 @@ internal fun ReaderPane(
 
     // 阅读外观（即时生效 + 持久化）
     var fontSize by remember { mutableStateOf(progress.fontSize()) }
+    // 捏合手势的 Float 累加器：逐帧乘 zoom 后再取整，避免小幅度捏合被取整吞掉
+    var fontZoomAccum by remember { mutableStateOf(fontSize.toFloat()) }
+    // 抽屉 ± 按钮改了字号时同步累加器；捏合过程中 fontSize == accum 取整，不会误触发
+    LaunchedEffect(fontSize) {
+        if (fontSize != fontZoomAccum.roundToInt()) fontZoomAccum = fontSize.toFloat()
+    }
     var lineHeight by remember { mutableStateOf(progress.lineHeight()) }
     var paraGap by remember { mutableStateOf(progress.paraGap()) }
     var themeIdx by remember { mutableStateOf(progress.readTheme()) }
@@ -650,9 +657,13 @@ internal fun ReaderPane(
                         // 听书跟读：朗读翻出当前页时自动翻页；用户手动翻页后暂停跟读
                         followPlaying = playingHere && followOk,
                         onUserPageTurn = { followOk = false },
-                        // 双指缩放字号：和滚动模式一致的手势
+                        // 双指缩放字号：Float 累加后再取整，<3% 的捏合也不会被吞
                         onFontZoom = { z ->
-                            fontSize = (fontSize * z).toInt().coerceIn(14, 30)
+                            fontZoomAccum = (fontZoomAccum * z).coerceIn(
+                                HearBookProgress.FONT_MIN.toFloat(),
+                                HearBookProgress.FONT_MAX.toFloat(),
+                            )
+                            fontSize = fontZoomAccum.roundToInt()
                             progress.setFontSize(fontSize)
                         },
                         // 翻到本章头/尾时切章：直接按「当前正在看的章节」走，
@@ -733,7 +744,11 @@ internal fun ReaderPane(
                                 if (event.changes.size >= 2) {
                                     val zoom = event.calculateZoom()
                                     if (zoom != 1f && zoom > 0f) {
-                                        fontSize = (fontSize * zoom).toInt().coerceIn(14, 30)
+                                        fontZoomAccum = (fontZoomAccum * zoom).coerceIn(
+                                            HearBookProgress.FONT_MIN.toFloat(),
+                                            HearBookProgress.FONT_MAX.toFloat(),
+                                        )
+                                        fontSize = fontZoomAccum.roundToInt()
                                         progress.setFontSize(fontSize)
                                         event.changes.forEach { it.consume() }
                                     }

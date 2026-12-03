@@ -279,6 +279,9 @@ internal fun SelectionLayer(
     val touchRadius = with(density) { 30.dp.toPx() }
     val startAnchor = anchorOf(selStart, layouts, paras, sentences)
     val endAnchor = anchorOf(selEnd, layouts, paras, sentences)
+    // 手势协程 key 是 Unit，必须通过 updatedState 读最新手柄位置，否则拖一次后命中判定失效
+    val startAnchorNow = androidx.compose.runtime.rememberUpdatedState(startAnchor)
+    val endAnchorNow = androidx.compose.runtime.rememberUpdatedState(endAnchor)
 
     Canvas(
         modifier
@@ -291,11 +294,13 @@ internal fun SelectionLayer(
                     down.consume()
                     // 按下时判断抓的是哪个手柄（用按下那一刻的选区）
                     var which = -1
-                    if (startAnchor != null &&
-                        (down.position - startAnchor).getDistance() < touchRadius
+                    val sAnchor = startAnchorNow.value
+                    val eAnchor = endAnchorNow.value
+                    if (sAnchor != null &&
+                        (down.position - sAnchor).getDistance() < touchRadius
                     ) which = 0
-                    else if (endAnchor != null &&
-                        (down.position - endAnchor).getDistance() < touchRadius
+                    else if (eAnchor != null &&
+                        (down.position - eAnchor).getDistance() < touchRadius
                     ) which = 1
 
                     while (true) {
