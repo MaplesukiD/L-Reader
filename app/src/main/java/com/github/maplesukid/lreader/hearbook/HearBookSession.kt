@@ -128,8 +128,10 @@ object HearBookSession {
     private val _openingChapter: MutableStateFlow<Boolean> get() = reading.openingChapter
     val openingChapter: StateFlow<Boolean> = reading.openingChapter
 
-    private val _play = MutableStateFlow(PlayState())
-    val play: StateFlow<PlayState> = _play
+    /** 播放状态与播放器相关的可变字段集中在这里，Session 只做代理 */
+    private val playback = PlaybackController()
+    private val _play get() = playback.state
+    val play: StateFlow<PlayState> = playback.play
 
     /**
      * 只暴露"正在播第几章"：目录/书架订阅这个，
@@ -187,25 +189,41 @@ object HearBookSession {
     private val curSentences: List<String> get() = reading.curSentences
     private val curRanges: List<IntRange> get() = reading.curRanges
     private val curParagraphs: List<IntRange> get() = reading.curParagraphs
-    @Volatile private var curDurations: List<Int> = emptyList()
+    private var curDurations: List<Int>
+        get() = playback.durations
+        set(value) { playback.durations = value }
     /** 本章锁屏/通知栏元数据：书 · 章，封面走 book/cover.jpg */
-    @Volatile private var curMediaMeta: MediaMetadata? = null
+    private var curMediaMeta: MediaMetadata?
+        get() = playback.mediaMeta
+        set(value) { playback.mediaMeta = value }
     /** 播放列表第 0 项对应的组号（跳段播放时前面的组不进列表） */
-    @Volatile private var playBase: Int = 0
+    private var playBase: Int
+        get() = playback.base
+        set(value) { playback.base = value }
     /** 播放列表里从 playBase 起连续可播的组数 */
-    @Volatile private var loadedCount: Int = 0
+    private var loadedCount: Int
+        get() = playback.loaded
+        set(value) { playback.loaded = value }
     /** 本章实际已生成的文件数（UI 进度用） */
-    @Volatile private var generatedCount: Int = 0
+    private var generatedCount: Int
+        get() = playback.generated
+        set(value) { playback.generated = value }
     /** 首组字数：小一点，保证快速起播 */
     private var firstGroupSize: Int
         get() = reading.firstGroupSize
         set(value) { reading.firstGroupSize = value }
     /** 每组内每句的字数前缀和：offs[0]=0，offs[k+1]=offs[k]+第k句字数（句级定位用） */
     private val curCharOffsets: List<IntArray> get() = reading.curCharOffsets
-    @Volatile private var readyGroups: Int = 0
+    private var readyGroups: Int
+        get() = playback.ready
+        set(value) { playback.ready = value }
     /** 待定位：(组, 组内偏移毫秒)。合成还没到位时先记下，好了再跳过去 */
-    @Volatile private var pendingSeek: Pair<Int, Int>? = null
-    @Volatile private var waitingNext: Boolean = false
+    private var pendingSeek: Pair<Int, Int>?
+        get() = playback.pendingSeek
+        set(value) { playback.pendingSeek = value }
+    private var waitingNext: Boolean
+        get() = playback.waitingNext
+        set(value) { playback.waitingNext = value }
 
     // 任务队列：排队/优先级/取消由 AudioTaskManager 负责
     private val taskQueue = AudioTaskManager(
