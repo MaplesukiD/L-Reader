@@ -17,7 +17,6 @@ coroutines = "1.10.1"
 serializationJson = "1.7.3"
 material3 = "1.4.0-alpha09"
 
-webkit = "1.12.1"
 accompanist = "0.33.0-alpha"
 composeBom = "2025.02.00"
 lifecyle = "2.8.7"
@@ -27,7 +26,6 @@ navigationCompose = "2.8.8"
 dataSaver = "v1.1.5"
 
 okio = "3.6.0"
-ktor-server = "3.0.3"
 coil = "3.1.0"
 apache-commons-text = "1.13.0"
 
@@ -69,10 +67,7 @@ kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-c
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
 accompanist-systemuicontroller = { module = "com.google.accompanist:accompanist-systemuicontroller", version.ref = "accompanist" }
-accompanist-nativation-animation = { module = "com.google.accompanist:accompanist-navigation-animation", version.ref = "accompanist" }
-accompanist-webview = { module = "com.google.accompanist:accompanist-webview", version.ref = "accompanist" }
 accompanist-permissions = { module = "com.google.accompanist:accompanist-permissions", version.ref = "accompanist" }
-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 
 markwon-core = { module = "io.noties.markwon:core", version.ref = "markwon" }
 markwon-image = { module = "io.noties.markwon:image", version.ref = "markwon" }
@@ -109,12 +104,6 @@ about-compose = { module = "com.mikepenz:aboutlibraries-compose", version.ref = 
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 
 okio = { module = "com.squareup.okio:okio", version.ref = "okio" }
-ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktor-server" }
-ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor-server" }
-ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negotiation", version.ref = "ktor-server" }
-ktor-server-serialization-json = { module = "io.ktor:ktor-serialization-kotlinx-json", version.ref = "ktor-server" }
-ktor-server-cors = { module = "io.ktor:ktor-server-cors", version.ref = "ktor-server" }
-ktor-server-status-pages = { module = "io.ktor:ktor-server-status-pages", version.ref = "ktor-server" }
 apache-commons-text = { group = 'org.apache.commons', name = "commons-text", version.ref = "apache-commons-text" }
 
 floatingx = { module = "io.github.petterpx:floatingx", version.ref = "floatingx" }
@@ -152,7 +141,7 @@ kotlin-result = { group = "com.michael-bull.kotlin-result", name = "kotlin-resul
 [bundles]
 andorid-base = ["coreKtx", "appcompat"]
 room = ["roomRuntime", "roomKtx"]
-accompanist = ["accompanist-systemuicontroller", "accompanist-nativation-animation", "accompanist-webview", "accompanist-permissions"]
+accompanist = ["accompanist-systemuicontroller", "accompanist-permissions"]
 lifecycle = ["lifecycle-runtime-compose", "lifecycle-viewmodel-ktx", "lifecycle-livedata-ktx", "lifecycle-process"]
 compose = [
     "compose-foundation", "compose-ui",
@@ -162,7 +151,6 @@ compose = [
 compose-floatingx = ["floatingx", "floatingx-compsoe"]
 compose-material3 = ["compose-material-icons-core", "compose-material-icons-extended", "compose-material3-winsize", "compose-material3-core"]
 about = ["about", "about-compose"]
-ktor = ["ktor-server-netty", "ktor-server-core", "ktor-server-content-negotiation", "ktor-server-serialization-json", "ktor-server-cors", "ktor-server-status-pages"]
 
 codeEditor = ["code-editor", "code-editor-textmate"]
 markwon = ["markwon-core", "markwon-image", "markwon-linkify", "android-svg"]

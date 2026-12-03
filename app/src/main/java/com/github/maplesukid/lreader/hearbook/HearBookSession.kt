@@ -328,7 +328,8 @@ object HearBookSession {
      * 直接打开听书模式再开章，避免纯阅读状态下点播放却跳正文。
      */
     fun playBookChapter(id: String, chapter: Int) {
-        if (!hearOn) setHearMode(true)
+        // 只改标志，不调用 setHearMode：否则会先给旧书当前章起一次合成
+        if (!hearOn) applyHearFlag(true)
         _openingChapter.value = true
         openBook(id)
         scope.launch {
@@ -381,7 +382,7 @@ object HearBookSession {
             // 两次挂起（读收听进度、准备签名）都放在写回之前，签名用传参不与全局字段竞争
             val ap = progress?.audioProgress(id)
             val newFirst = if (meta.firstGroupSize > 0) meta.firstGroupSize else 120
-            val newSig = prepareSig(first = newFirst, rest = meta.groupSize)
+            val sigState = prepareSigState(first = newFirst, rest = meta.groupSize)
             if (!reading.isCurrentOpen(gen) || bookId != id) return@launch
 
             // 最后一次校验之后只做非挂起写回
@@ -389,7 +390,8 @@ object HearBookSession {
             firstGroupSize = newFirst
             savedAudioChapter = ap?.first ?: -1
             savedAudioGroup = ap?.second ?: 0
-            sig = newSig
+            sig = sigState.sig
+            engineReady = sigState.engineReady
             _book.value = meta
             curCh = -1
             refreshReady()
@@ -427,20 +429,33 @@ object HearBookSession {
     }
 
     /** 一期单模型：签名只看组大小 / 括号策略 / 解析版本，与书无关 */
-    private suspend fun prepareSig(first: Int = firstGroupSize, rest: Int = groupSize): String {
-        val t = tts ?: return ""
+    private data class SigState(val sig: String, val engineReady: Boolean)
+
+    /** 只算签名与引擎状态，不写全局字段（由调用方在校验后写入） */
+    private suspend fun prepareSigState(first: Int = firstGroupSize, rest: Int = groupSize): SigState {
+        val t = tts ?: return SigState("", false)
         val skip = progress?.skipBrackets() ?: true
         t.configure(ttsModel, ttsVoice, dialogVoice, skip)
         // 纯阅读模式不加载语音模型；开听书/播放时再按需加载
-        engineReady = hearOn && t.ensure()
-        return HearBookRepository.signature(
-            modelId = ttsModel,
-            voiceId = ttsVoice,
-            dialogVoiceId = dialogVoice,
-            firstSize = first,
-            restSize = rest,
-            skipBrackets = skip,
+        val ready = hearOn && t.ensure()
+        return SigState(
+            sig = HearBookRepository.signature(
+                modelId = ttsModel,
+                voiceId = ttsVoice,
+                dialogVoiceId = dialogVoice,
+                firstSize = first,
+                restSize = rest,
+                skipBrackets = skip,
+            ),
+            engineReady = ready,
         )
+    }
+
+    /** 需要立即生效的调用方（改音色/朗读选项）用这个 */
+    private suspend fun prepareSig(first: Int = firstGroupSize, rest: Int = groupSize): String {
+        val st = prepareSigState(first, rest)
+        engineReady = st.engineReady
+        return st.sig
     }
 
     /** refreshReady 结果缓存：签名和音频版本都没变就不重新读盘 */
@@ -929,10 +944,15 @@ object HearBookSession {
         _status.value = "已停止所有声音"
     }
 
-    fun setHearMode(on: Boolean) {
+    /** 只改听书标志并落盘，不触发开章 */
+    private fun applyHearFlag(on: Boolean) {
         hearOn = on
         _hearMode.value = on
         progress?.setHearMode(on)
+    }
+
+    fun setHearMode(on: Boolean) {
+        applyHearFlag(on)
         if (!on) {
             stopAll()
             _status.value = "纯阅读模式"

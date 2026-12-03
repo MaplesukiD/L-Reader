@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- values-night 有同名覆盖，base 必须保留声明，否则夜间配置会找不到默认值 -->
-    <color name="colorIconTint">@android:color/black</color>
-    <color name="colorText">@android:color/black</color>
+    <color name="colorIconTint" tools:ignore="UnusedResources">@android:color/black</color>
+    <color name="colorText" tools:ignore="UnusedResources">@android:color/black</color>
 </resources>
