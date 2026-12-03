@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.BottomAppBarDefaults
@@ -25,6 +24,7 @@ import androidx.compose.material3.BottomAppBarScrollBehavior
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -130,20 +130,34 @@ fun MainPager() {
             // ---------------- 二级页 ----------------
             if (subPage != SettingsSubPage.NONE) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                    ) {
-                        when (subPage) {
-                            SettingsSubPage.LOGS -> HearBookLogScreen()
-                            SettingsSubPage.QUEUE -> HearBookQueueScreen()
-                            SettingsSubPage.AUDIO -> HearBookAudioScreen()
-                            SettingsSubPage.APP -> OtherSettingsScreen()
+                    Column(Modifier.fillMaxSize()) {
+                        // 返回键占独立一行，不再浮动叠在页面标题上
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { subPage = SettingsSubPage.NONE }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            when (subPage) {
+                                SettingsSubPage.LOGS -> HearBookLogScreen()
+                                SettingsSubPage.QUEUE -> HearBookQueueScreen()
+                                SettingsSubPage.AUDIO -> HearBookAudioScreen()
+                                // OtherSettingsScreen 是 ColumnScope 扩展
+                                SettingsSubPage.APP -> Column { OtherSettingsScreen() }
+                            }
                         }
                     }
                 }
-                SubPageBackButton(onBack = { subPage = SettingsSubPage.NONE })
             }
     }
 }
@@ -198,23 +212,3 @@ private fun FixedBottomBar(
     }
 }
 
-/** 二级页左上角的返回按钮（叠在上面，避免和页面自带标题栏打架） */
-@Composable
-private fun SubPageBackButton(onBack: () -> Unit) {
-    Surface(
-        modifier = Modifier
-            .statusBarsPadding()
-            .padding(8.dp),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
-        onClick = onBack,
-    ) {
-        Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "返回",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}

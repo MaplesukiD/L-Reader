@@ -439,6 +439,10 @@ class HearBookRepository(context: Context) {
     private fun plannedGroups(content: String, firstGroupSize: Int, groupSize: Int): Int =
         ChapterLoader.parse("", content, firstGroupSize, groupSize).ranges.size
 
+    /** 只取章节标题：扫盘/列表用，不读正文 */
+    suspend fun chapterTitle(bookId: String, index: Int): String? =
+        dao.chapterTitle(bookId, index)
+
     /** 读一章：标题 + 正文（懒加载，一次只读一章） */
     suspend fun readChapter(bookId: String, index: Int): HearChapter? {
         val content = dao.chapterContent(bookId, index) ?: return null

@@ -129,7 +129,8 @@ private suspend fun scanAllAudio(repo: HearBookRepository): List<AudioItem> {
                     bookId = m.id,
                     bookName = m.name,
                     chapter = ch,
-                    title = m.chapters.getOrNull(ch)?.title ?: "第 ${ch + 1} 章",
+                    // books() 是轻量列表（不带章节索引），标题走单章查询
+                    title = repo.chapterTitle(m.id, ch) ?: "第 ${ch + 1} 章",
                     count = files.size,
                     bytes = files.sumOf { it.length() },
                 )

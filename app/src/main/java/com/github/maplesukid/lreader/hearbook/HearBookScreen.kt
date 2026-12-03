@@ -32,7 +32,6 @@ import androidx.compose.material3.TextField
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateMapOf
@@ -121,8 +120,10 @@ fun HearBookScreen(
     val hearMode by HearBookSession.hearMode.collectAsState()
     val bgPlay by HearBookSession.bgPlay.collectAsState()
     val bookScreen by HearBookSession.screen.collectAsState()
-    // 书架列表：Room Flow 推送，book 变动自动刷新，不再手写 reload
-    val books by repo.booksFlow().collectAsState(initial = emptyList())
+    // 书架列表：Room Flow 推送，book 变动自动刷新，不再手写 reload。
+    // 必须 remember：在组合里直接调 booksFlow() 每次重组都是新 Flow，订阅重启会重查整张表
+    val booksFlow = remember(repo) { repo.booksFlow() }
+    val books by booksFlow.collectAsState(initial = emptyList())
     /** 书架「继续第 X 章」：reloadBooks 时一次性预取，别在 item 里查库 */
     var lastReadMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
     var toast by remember { mutableStateOf("") }
@@ -155,15 +156,18 @@ fun HearBookScreen(
         if (bookScreen == ReadingSession.Screen.Catalog) reloadReads()
     }
 
-    // 切到设置 tab / 离开书架页才停声；正文 → 目录不断播（边听边翻目录）。
+    // 切到设置 tab / 离开这本书才停声；正文 ↔ 目录不断播（边听边翻目录）。
     // App 退到后台由 onAppBackgrounded 处理，通知栏继续播。
-    DisposableEffect(tab, book?.id, reader != null) {
-        onDispose {
-            val b = HearBookSession.book.value
-            val r = HearBookSession.reader.value
-            // 书还在但正文关了 = 回到目录：保持播放；其他情况（切 tab/退书架）暂停
-            if (b == null || r != null) HearBookSession.pause()
-        }
+    // 用上一帧的值判断方向：把 reader 放进 key 的话，"目录 → 正文"那一刻也会 dispose，
+    // 此时读到的已经是"正文已打开"，会被误判成离开而立刻暂停。
+    var lastTab by remember { mutableStateOf(tab) }
+    var lastBookId by remember { mutableStateOf(book?.id) }
+    LaunchedEffect(tab, book?.id) {
+        val toSettings = tab == 2 && lastTab != 2
+        val leftBook = lastBookId != null && book?.id == null
+        if (toSettings || leftBook) HearBookSession.pause()
+        lastTab = tab
+        lastBookId = book?.id
     }
 
     // 回到这个页面时重新扫一遍磁盘，刷新"已生成"标记
