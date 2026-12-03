@@ -755,129 +755,25 @@ fun grayTheme(
  * 主题颜色状态管理
  */
 @Composable
-fun themeAnimation(targetTheme: ColorScheme): ColorScheme {
-    //动画时长
-    val durationMillis = 600
-    //插值器
-    val animationSpec = TweenSpec<Color>(durationMillis = durationMillis, easing = FastOutLinearInEasing)
 
-    val primary by animateColorAsState(
-        targetValue = targetTheme.primary, animationSpec, label = "primary"
+/**
+ * 由 surface / onSurface 派生 M3 容器色。
+ *
+ * 之前 29 个容器角色全部没配，底栏/菜单/抽屉吃的是 Material 基线的偏紫灰，
+ * 和主题不同色相。这里统一派生，所有主题一起生效。
+ */
+fun ColorScheme.derivedContainers(): ColorScheme {
+    fun Color.mix(other: Color, fraction: Float): Color = Color(
+        red = red + (other.red - red) * fraction,
+        green = green + (other.green - green) * fraction,
+        blue = blue + (other.blue - blue) * fraction,
+        alpha = 1f,
     )
-    val onPrimary by animateColorAsState(
-        targetValue = targetTheme.onPrimary, animationSpec, label = "onPrimary"
-    )
-    val primaryContainer by animateColorAsState(
-        targetValue = targetTheme.primaryContainer, animationSpec, label = "primaryContainer"
-    )
-    val onPrimaryContainer by animateColorAsState(
-        targetValue = targetTheme.onPrimaryContainer, animationSpec, label = "onPrimaryContainer"
-    )
-    val secondary by animateColorAsState(
-        targetValue = targetTheme.secondary, animationSpec, label = "secondary"
-    )
-    val onSecondary by animateColorAsState(
-        targetValue = targetTheme.onSecondary, animationSpec, label = "onSecondary"
-    )
-    val secondaryContainer by animateColorAsState(
-        targetValue = targetTheme.secondaryContainer, animationSpec, label = "secondaryContainer"
-    )
-    val onSecondaryContainer by animateColorAsState(
-        targetValue = targetTheme.onSecondaryContainer, animationSpec, label = "onSecondaryContainer"
-    )
-    val tertiary by animateColorAsState(
-        targetValue = targetTheme.tertiary, animationSpec, label = "tertiary"
-    )
-    val onTertiary by animateColorAsState(
-        targetValue = targetTheme.onTertiary, animationSpec, label = "onTertiary"
-    )
-    val tertiaryContainer by animateColorAsState(
-        targetValue = targetTheme.tertiaryContainer, animationSpec, label = "tertiaryContainer"
-    )
-    val onTertiaryContainer by animateColorAsState(
-        targetValue = targetTheme.onTertiaryContainer, animationSpec, label = "onTertiaryContainer"
-    )
-    val error by animateColorAsState(
-        targetValue = targetTheme.error, animationSpec, label = "error"
-    )
-    val errorContainer by animateColorAsState(
-        targetValue = targetTheme.errorContainer, animationSpec, label = "errorContainer"
-    )
-    val onError by animateColorAsState(
-        targetValue = targetTheme.onError, animationSpec, label = "onError"
-    )
-    val onErrorContainer by animateColorAsState(
-        targetValue = targetTheme.onErrorContainer, animationSpec, label = "onErrorContainer"
-    )
-    val background by animateColorAsState(
-        targetValue = targetTheme.background, animationSpec, label = "background"
-    )
-    val onBackground by animateColorAsState(
-        targetValue = targetTheme.onBackground, animationSpec, label = "onBackground"
-    )
-    val outline by animateColorAsState(
-        targetValue = targetTheme.outline, animationSpec, label = "outline"
-    )
-    val inverseOnSurface by animateColorAsState(
-        targetValue = targetTheme.inverseOnSurface, animationSpec, label = "inverseOnSurface"
-    )
-    val inverseSurface by animateColorAsState(
-        targetValue = targetTheme.inverseSurface, animationSpec, label = "inverseSurface"
-    )
-    val inversePrimary by animateColorAsState(
-        targetValue = targetTheme.inversePrimary, animationSpec, label = "inversePrimary"
-    )
-    val surfaceTint by animateColorAsState(
-        targetValue = targetTheme.surfaceTint, animationSpec, label = "surfaceTint"
-    )
-    val outlineVariant by animateColorAsState(
-        targetValue = targetTheme.outlineVariant, animationSpec, label = "outlineVariant"
-    )
-    val scrim by animateColorAsState(
-        targetValue = targetTheme.scrim, animationSpec, label = "scrim"
-    )
-    val surface by animateColorAsState(
-        targetValue = targetTheme.surface, animationSpec, label = "surface"
-    )
-    val onSurface by animateColorAsState(
-        targetValue = targetTheme.onSurface, animationSpec, label = "onSurface"
-    )
-    val surfaceVariant by animateColorAsState(
-        targetValue = targetTheme.surfaceVariant, animationSpec, label = "surfaceVariant"
-    )
-    val onSurfaceVariant by animateColorAsState(
-        targetValue = targetTheme.onSurfaceVariant, animationSpec, label = "onSurfaceVariant"
-    )
-
-    return targetTheme.copy(
-        primary = primary,
-        onPrimary = onPrimary,
-        primaryContainer = primaryContainer,
-        onPrimaryContainer = onPrimaryContainer,
-        secondary = secondary,
-        onSecondary = onSecondary,
-        secondaryContainer = secondaryContainer,
-        onSecondaryContainer = onSecondaryContainer,
-        tertiary = tertiary,
-        onTertiary = onTertiary,
-        tertiaryContainer = tertiaryContainer,
-        onTertiaryContainer = onTertiaryContainer,
-        error = error,
-        errorContainer = errorContainer,
-        onError = onError,
-        onErrorContainer = onErrorContainer,
-        background = background,
-        onBackground = onBackground,
-        outline = outline,
-        inverseOnSurface = inverseOnSurface,
-        inverseSurface = inverseSurface,
-        inversePrimary = inversePrimary,
-        surfaceTint = surfaceTint,
-        outlineVariant = outlineVariant,
-        scrim = scrim,
-        surface = surface,
-        onSurface = onSurface,
-        surfaceVariant = surfaceVariant,
-        onSurfaceVariant = onSurfaceVariant,
+    return copy(
+        surfaceContainerLowest = surface,
+        surfaceContainerLow = surface.mix(onSurface, 0.03f),
+        surfaceContainer = surface.mix(onSurface, 0.05f),
+        surfaceContainerHigh = surface.mix(onSurface, 0.08f),
+        surfaceContainerHighest = surface.mix(onSurface, 0.11f),
     )
 }

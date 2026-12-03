@@ -36,11 +36,19 @@ object AppLocale {
         FileUtils.saveFile(file, lang.toByteArray())
     }
 
+    /**
+     * 应用语言。
+     *
+     * 只有用户显式保存过语言时才钉死；没有保存值就交回系统：
+     * 显式 setApplicationLocales(系统语言) 会让 App 在系统切换语言后不跟随，
+     * 直到冷启动重算。
+     */
     fun setLocale(context: Context, locale: Locale = getLocaleFromFile(context)) {
+        val saved = getLocaleCodeFromFile(context)
         val resources = context.resources
         val metrics = resources.displayMetrics
         val configuration = resources.configuration
-        val newLocale = getLocaleFromFile(context)
+        val newLocale = if (saved.isEmpty()) getSystemLocale() else locale
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             configuration.setLocale(newLocale)
             val localeList = LocaleList(newLocale)
@@ -50,9 +58,11 @@ object AppLocale {
             Locale.setDefault(newLocale)
             configuration.setLocale(newLocale)
         }
-
         resources.updateConfiguration(configuration, metrics)
-        AppCompatDelegate.setApplicationLocales(LocaleListCompat.create(locale))
+        AppCompatDelegate.setApplicationLocales(
+            if (saved.isEmpty()) LocaleListCompat.getEmptyLocaleList()
+            else LocaleListCompat.forLanguageTags(saved)
+        )
     }
 
     /**

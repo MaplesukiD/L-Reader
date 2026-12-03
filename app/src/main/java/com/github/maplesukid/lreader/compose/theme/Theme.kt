@@ -7,8 +7,6 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -37,34 +35,17 @@ fun appTheme(
         AppTheme.GRAY -> grayTheme(darkTheme)
     }
 
-//全局主题状态
-private val themeTypeState: MutableState<AppTheme> by lazy(mode = LazyThreadSafetyMode.SYNCHRONIZED) {
-    mutableStateOf(AppTheme.DEFAULT)
-}
-
-@Composable
-private fun InitTheme() {
-    val theme = try {
-        AppConfig.theme.value
-    } catch (e: Exception) {
-        e.printStackTrace()
-        AppTheme.DEFAULT
-    }
-    setAppTheme(themeType = theme)
-}
-
 /**
- * 设置主题
+ * 设置主题：AppConfig 是唯一来源（DataSaver 落盘），不再维护镜像状态
  */
 fun setAppTheme(themeType: AppTheme) {
-    themeTypeState.value = themeType
     AppConfig.theme.value = themeType
 }
 
 /**
  * 获取当前主题
  */
-fun getAppTheme(): AppTheme = themeTypeState.value
+fun getAppTheme(): AppTheme = AppConfig.theme.value
 
 /**
  * 根Context
@@ -76,15 +57,15 @@ fun AppTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    //初始化主题
-    InitTheme()
-
-    //获取当前主题
-    val targetTheme = appTheme(themeType = themeTypeState.value)
+    // AppConfig 的值变化会直接触发重组，不再每帧回写
+    val theme = AppConfig.theme.value
+    val targetTheme = appTheme(themeType = theme)
     val activity = LocalView.current.context as ComponentActivity
 
     MaterialTheme(
-        colorScheme = themeAnimation(targetTheme = targetTheme),
+        // 不再做 29 个颜色的逐帧动画：切主题瞬时生效，
+        // 避免 600ms 内整棵树被 invalidate 几十次
+        colorScheme = targetTheme.derivedContainers(),
         typography = Typography
     ) {
         Surface(
