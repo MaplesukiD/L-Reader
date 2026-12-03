@@ -202,9 +202,8 @@ class HearBookRepository(context: Context) {
 
     /** 书架页用：Room 的 Flow，book/chapter 变动会自动推新列表 */
     fun booksFlow(): Flow<List<BookMeta>> = dao.books().map { rows ->
-        // chapterCount == 0 是导入未完成的残书，不进书架
         val out = ArrayList<BookMeta>(rows.size)
-        for (e in rows) if (e.chapterCount > 0) out += toMeta(e)
+        for (e in rows) if (e.isCompleteBook()) out += toMeta(e)
         out
     }
 
@@ -212,7 +211,7 @@ class HearBookRepository(context: Context) {
     suspend fun books(): List<BookMeta> {
         val rows = dao.books().first()
         val out = ArrayList<BookMeta>(rows.size)
-        for (e in rows) if (e.chapterCount > 0) out += toMeta(e)
+        for (e in rows) if (e.isCompleteBook()) out += toMeta(e)
         return out
     }
 
@@ -628,3 +627,7 @@ class HearBookRepository(context: Context) {
         }
     }
 }
+
+/** 导入未完成（进程被杀）的书：chapterCount 还是 0，不进书架 */
+internal fun com.github.maplesukid.database.entities.hearbook.BookEntity.isCompleteBook(): Boolean =
+    chapterCount > 0

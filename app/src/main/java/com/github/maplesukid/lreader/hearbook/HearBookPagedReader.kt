@@ -212,8 +212,7 @@ fun PagedReader(
             if (pages.isEmpty()) 0
             // 从上一章翻过来：停在最后一页
             else if (startAtEnd) pages.lastIndex
-            else pages.indexOfFirst { p -> p.any { initialSentence in it.sentenceRange } }
-                .let { if (it < 0) 0 else it }
+            else pageIndexForSentence(pages.map { p -> p.map { it.sentenceRange } }, initialSentence)
         }
 
         val pagerState = rememberPagerState(initialPage = startPage) { pages.size }

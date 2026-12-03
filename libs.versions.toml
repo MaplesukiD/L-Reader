@@ -38,6 +38,8 @@ codeEditor = "0.23.5"
 markwon = "4.6.2"
 androidsgv = "1.4"
 junit = "4.13.2"
+robolectric = "4.14.1"
+testCore = "1.6.1"
 junitVersion = "1.2.1"
 espressoCore = "3.6.1"
 #noinspection GradleDependency  // crypto module issue
@@ -126,6 +128,8 @@ floatingx-compsoe = { module = "io.github.petterpx:floatingx-compose", version.r
 code-editor = { module = "io.github.Rosemoe.sora-editor:editor", version.ref = "codeEditor" }
 code-editor-textmate = { module = "io.github.Rosemoe.sora-editor:language-textmate", version.ref = "codeEditor" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+test-core = { group = "androidx.test", name = "core", version.ref = "testCore" }
 ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
 hutool-crypto = { module = "cn.hutool:hutool-crypto", version.ref = "hutool" }
