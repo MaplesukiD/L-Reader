@@ -170,10 +170,8 @@ internal fun ChapterPane(
 
     LaunchedEffect(book.id, textProgress) {
         annotations = progress.annotationsOf(book.id)
-        // 直接读 chapter_read 的真实百分比，不再用「第几章之前 = 100%」推
-        chapterPercents = IntArray(book.chapters.size) { i ->
-            progress.chapterPercent(book.id, i)
-        }
+        // 一次查询拿整本真实百分比，不再按章轮询
+        chapterPercents = progress.chapterPercents(book.id, book.chapters.size)
     }
 
     Column(Modifier.fillMaxSize()) {

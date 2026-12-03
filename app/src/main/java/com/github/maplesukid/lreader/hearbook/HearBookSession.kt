@@ -327,7 +327,9 @@ object HearBookSession {
         scope.launch {
             repeat(60) {
                 if (_book.value?.id == id) {
-                    withContext(Dispatchers.Main) { openChapter(chapter, 0) }
+                    withContext(Dispatchers.Main) {
+                        if (hearOn) openChapter(chapter, 0) else openChapterForReading(chapter)
+                    }
                     return@launch
                 }
                 delay(100)
@@ -338,7 +340,7 @@ object HearBookSession {
     }
 
     fun openBook(id: String) {        stopAll()
-        reading.beginOpen()
+        val gen = reading.beginOpen()
         reading.clearAnchor()
         reading.setScreen(ReadingSession.Screen.Catalog)
         _tasks.value = emptyMap()
@@ -351,12 +353,15 @@ object HearBookSession {
         scope.launch {
             val r = repo ?: return@launch
             var meta = r.readMeta(id) ?: return@launch
+            // 用户快速换了另一本书：旧协程不许再写任何全局状态
+            if (!reading.isCurrentOpen(gen) || bookId != id) return@launch
             groupSize = meta.groupSize
             firstGroupSize = if (meta.firstGroupSize > 0) meta.firstGroupSize else 120
             val ap = progress?.audioProgress(id)
             savedAudioChapter = ap?.first ?: -1
             savedAudioGroup = ap?.second ?: 0
             sig = prepareSig()
+            if (!reading.isCurrentOpen(gen) || bookId != id) return@launch
             _book.value = r.readMeta(id) ?: meta
             curCh = -1
             refreshReady()
@@ -641,13 +646,16 @@ object HearBookSession {
         val r = repo ?: return
         if (curSentences.isNotEmpty() && curRanges.isNotEmpty()) {
             val title = _book.value?.chapters?.getOrNull(ch)?.title ?: "第 ${ch + 1} 章"
-            reading.showReader(title)
+            reading.showReader(bookId, title)
             return
         }
         scope.launch {
             val chapter = r.readChapter(bookId, ch) ?: return@launch
             val (s, paras) = TxtParser.splitByParagraph(chapter.content)
             val g = TxtParser.groupSentencesAdaptive(s, firstGroupSize, groupSize)
+            val saved = progress?.textProgress(bookId)
+                ?.takeIf { it.first == ch }?.second ?: 0
+            reading.setAnchor(bookId, ch, saved)
             reading.setChapterContent(ch, chapter.title, s, g, paras, buildCharOffsets(s, g))
         }
     }

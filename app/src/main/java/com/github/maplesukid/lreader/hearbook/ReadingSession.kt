@@ -114,9 +114,10 @@ class ReadingSession {
     }
 
     /** 从目录回到正文：复用已解析的分句 */
-    fun showReader(title: String) {
+    fun showReader(bookId: String, title: String) {
         if (curCh < 0) return
         openingChapter.value = false
+        if (anchorFor(bookId, curCh) == null) setAnchor(bookId, curCh, 0)
         reader.value = HearBookSession.ReaderState(curCh, title, curSentences, curRanges, curParagraphs)
         setScreen(Screen.Reader)
     }

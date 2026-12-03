@@ -105,6 +105,15 @@ class HearBookProgress(context: Context) {
     suspend fun chapterPercent(bookId: String, chapter: Int): Int =
         dao.chapterReadPercent(bookId, chapter) ?: 0
 
+    /** 整本每章百分比：一次查询，目录页别按章轮询 */
+    suspend fun chapterPercents(bookId: String, chapterCount: Int): IntArray {
+        val out = IntArray(chapterCount)
+        for (r in dao.chapterReads(bookId)) {
+            if (r.idx in out.indices) out[r.idx] = r.percent
+        }
+        return out
+    }
+
     // ---------------- 播放进度 ----------------
 
     suspend fun saveAudio(bookId: String, chapter: Int, group: Int) {
