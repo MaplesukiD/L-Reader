@@ -426,6 +426,7 @@ fun HearBookScreen(
                 },
                 onClearAudio = { b ->
                     scope.launch(Dispatchers.IO) {
+                        HearBookSession.quiesceAudioTasks()
                         repo.clearAudio(b.id)
                         withContext(Dispatchers.Main) {
                             reloadBooks()

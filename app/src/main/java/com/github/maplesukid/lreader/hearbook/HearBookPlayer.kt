@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -84,11 +85,15 @@ class HearBookPlayer(context: Context) {
         }
     }
 
-    fun append(file: File) {
+    fun append(file: File, metadata: MediaMetadata? = null) {
         main.launch {
             val p = ensurePlayer()
             runCatching {
-                p.addMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                val item = MediaItem.Builder()
+                    .setUri(Uri.fromFile(file))
+                    .apply { if (metadata != null) setMediaMetadata(metadata) }
+                    .build()
+                p.addMediaItem(item)
                 if (needPrepare) {
                     p.prepare()
                     needPrepare = false

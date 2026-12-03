@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 音频生成任务管理：排队、优先级、抢占、取消。
@@ -15,6 +16,7 @@ class AudioTaskManager(
     private val scope: CoroutineScope,
     private val canRun: () -> Boolean,
     private val onRun: suspend (chapter: Int, req: Req) -> Unit,
+    private val cancelNative: () -> Unit = {},
 ) {
     enum class Prio { HIGH, NORMAL, LOW }
 
@@ -58,6 +60,15 @@ class AudioTaskManager(
         }
         workerJob?.cancel()
         workerJob = null
+        // 打断正在跑的 native 合成，别等它把这一组念完
+        cancelNative()
+    }
+
+    /** 作废并等 worker 真正退出（给清缓存用，避免删文件时还被写） */
+    suspend fun invalidateAndAwait(timeoutMs: Long = 2_000) {
+        val job = synchronized(lock) { workerJob }
+        invalidate()
+        if (job != null) withTimeoutOrNull(timeoutMs) { job.join() }
     }
 
     fun generation(): Int = synchronized(lock) { generation }

@@ -234,6 +234,7 @@ fun HearBookSettingsPane(
                 onConfirm = {
                     confirmClearCache = false
                     scope.launch {
+                        HearBookSession.quiesceAudioTasks()
                         withContext(Dispatchers.IO) { repo.clearAllAudio() }
                         HearBookSession.clearAudioState()
                         refreshSize()

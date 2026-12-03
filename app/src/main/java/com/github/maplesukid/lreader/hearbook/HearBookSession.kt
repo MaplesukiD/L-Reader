@@ -1,6 +1,7 @@
 package com.github.maplesukid.lreader.hearbook
 
 import android.content.Context
+import androidx.media3.common.MediaMetadata
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -180,6 +181,8 @@ object HearBookSession {
         get() = reading.curParagraphs
         set(value) { reading.curParagraphs = value }
     @Volatile private var curDurations: List<Int> = emptyList()
+    /** 本章锁屏/通知栏元数据：书 · 章，封面走 book/cover.jpg */
+    @Volatile private var curMediaMeta: MediaMetadata? = null
     /** 播放列表第 0 项对应的组号（跳段播放时前面的组不进列表） */
     @Volatile private var playBase: Int = 0
     /** 播放列表里从 playBase 起连续可播的组数 */
@@ -204,6 +207,7 @@ object HearBookSession {
         scope = scope,
         canRun = { hearOn && engineReady },
         onRun = ::runChapter,
+        cancelNative = { tts?.cancel() },
     )
 
     @Volatile private var savedAudioChapter: Int = -1
@@ -306,6 +310,9 @@ object HearBookSession {
     }
     /** 让在途合成任务全部作废：清空音频、改朗读选项时用 */
     private fun invalidateWorkers() = taskQueue.invalidate()
+
+    /** 清缓存前调用：作废在途任务并等它退出，避免删完又被写回 */
+    suspend fun quiesceAudioTasks() = taskQueue.invalidateAndAwait()
 
     /** 清空音频文件后，把内存里的"任务/已完成"状态也清掉，避免界面还显示已完成 */
     fun clearAudioState() {
@@ -475,13 +482,20 @@ object HearBookSession {
             generatedCount = info.generated
             r.touchChapter(bookId, chapter)
 
+            val cover = r.coverFile(bookId).takeIf { it.exists() }
+            curMediaMeta = MediaMetadata.Builder()
+                .setTitle("${b.name} · ${ch.title}")
+                .setArtist(b.name)
+                .apply { if (cover != null) setArtworkUri(android.net.Uri.fromFile(cover)) }
+                .build()
+
             // 只把 playBase 起连续存在的组灌进播放列表，前面的组不占位
             var n = 0
             while (playBase + n < ranges.size &&
                 r.isAudioFileOk(r.groupFile(bookId, chapter, playBase + n))
             ) n++
             loadedCount = n
-            for (i in 0 until n) player?.append(r.groupFile(bookId, chapter, playBase + i))
+            for (i in 0 until n) player?.append(r.groupFile(bookId, chapter, playBase + i), curMediaMeta)
             readyGroups = playBase + n
 
             val saved = progress?.textProgress(bookId)
@@ -1057,6 +1071,11 @@ object HearBookSession {
                     t.synthesizeTo(text, file)
                 }
                 if (!exists) {
+                    // 合成期间被作废（切书/清缓存/用户跳章）：刚写的文件删掉，别再发布
+                    if (taskQueue.generation() != myGen) {
+                        runCatching { file.delete() }
+                        return
+                    }
                     HearBookLog.info(
                         "合成",
                         "第${ch + 1}章 组${i + 1}/$total ${chars}字 " +
@@ -1101,6 +1120,8 @@ object HearBookSession {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 任务已作废（取消导致的 Cancelled 错误）：不是失败，直接退
+            if (taskQueue.generation() != myGen) return
             // 合成失败也要把「合成中」放掉，否则界面会一直转圈等一组永远不会来的音频
             if (ch == curCh) _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
             publishTaskError(ch, e.message ?: "合成失败")
@@ -1124,7 +1145,7 @@ object HearBookSession {
         }
         // 播放列表从 playBase 开始连续追加，前面的组不占位
         if (group == playBase + loadedCount) {
-            player?.append(file)
+            player?.append(file, curMediaMeta)
             loadedCount++
             readyGroups = playBase + loadedCount
         }

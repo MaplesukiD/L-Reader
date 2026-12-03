@@ -210,6 +210,7 @@ fun HearBookAudioScreen() {
                 onConfirm = {
                     confirmClearAll = false
                     scope.launch {
+                        HearBookSession.quiesceAudioTasks()
                         withContext(Dispatchers.IO) { repo.clearAllAudio() }
                         HearBookSession.clearAudioState()
                         reload()
@@ -321,6 +322,7 @@ fun HearBookAudioScreen() {
                 onConfirm = {
                     pendingDelete = null
                     scope.launch {
+                        HearBookSession.quiesceAudioTasks()
                         withContext(Dispatchers.IO) {
                             repo.clearChapterAudio(del.bookId, del.chapter)
                         }

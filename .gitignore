@@ -3,7 +3,7 @@
 .gradle
 .DS_Store
 
-# 构建产物（任意层级）
+# 鏋勫缓浜х墿锛堜换鎰忓眰绾э級
 build/
 captures/
 .externalNativeBuild
@@ -19,6 +19,7 @@ lib-rhino-android
 *.aab
 release/
 
-# 本地 TTS 二进制资源（用 fetch-assets.ps1 拉取，不入库）
+# 鏈湴 TTS 浜岃繘鍒惰祫婧愶紙鐢?fetch-assets.ps1 鎷夊彇锛屼笉鍏ュ簱锛?
 lib-tts-local/libs/*.aar
 app/src/main/assets/tts/
+build*.log
