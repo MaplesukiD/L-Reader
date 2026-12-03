@@ -100,12 +100,10 @@ fun AnimatedContentScope.MainPager() {
 
     val overlayController = rememberOverlayController()
 
-    // 是否已经进了某本书（目录或正文）——进了就隐藏底栏
-    val inBook by com.github.maplesukid.lreader.hearbook.HearBookSession.book
+    // 页面路由：书架 / 目录 / 正文。底栏显隐只看它
+    val screen by com.github.maplesukid.lreader.hearbook.HearBookSession.screen
         .collectAsState()
-    // 真正在阅读页才隐藏底栏；只在书架/设置里打开过书不算
-    val readerOpen by com.github.maplesukid.lreader.hearbook.HearBookSession.reader
-        .collectAsState()
+    val hideBottomBar = screen == com.github.maplesukid.lreader.hearbook.ReadingSession.Screen.Reader
 
     CompositionLocalProvider(
         LocalBottomBarBehavior provides scrollBehavior,
@@ -144,7 +142,7 @@ fun AnimatedContentScope.MainPager() {
                     FixedBottomBar(
                         current = pagerState.currentPage,
                         // 进入书的目录/正文后底栏隐藏，阅读更沉浸
-                        visible = subPage == SettingsSubPage.NONE && (inBook == null || readerOpen == null),
+                        visible = subPage == SettingsSubPage.NONE && !hideBottomBar,
                         onSelect = { idx ->
                             subPage = SettingsSubPage.NONE
                             // 瞬时切换：两个页面都不轻，动画切换会拖着逐帧重组，发虚发卡
@@ -154,7 +152,7 @@ fun AnimatedContentScope.MainPager() {
                 }
             ) { paddingValues ->
                 val bottomPad =
-                    if (subPage == SettingsSubPage.NONE && (inBook == null || readerOpen == null))
+                    if (subPage == SettingsSubPage.NONE && !hideBottomBar)
                         paddingValues.calculateBottomPadding() else 0.dp
                 HorizontalPager(
                     modifier = Modifier

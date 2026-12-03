@@ -1,6 +1,7 @@
 package com.github.maplesukid.lreader.hearbook
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * 阅读会话状态：当前书、当前章、分句/分组/段落、阅读模式。
@@ -9,6 +10,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * [HearBookSession] 通过属性代理读写这里的字段，播放与任务层只读它。
  */
 class ReadingSession {
+    /** 页面路由：书架 / 目录 / 正文。底栏与二级页显隐只看它 */
+    enum class Screen { Shelf, Catalog, Reader }
+
+    private val _screen = MutableStateFlow(Screen.Shelf)
+    val screen: StateFlow<Screen> = _screen
+
+    fun setScreen(s: Screen) {
+        _screen.value = s
+    }
+
     val book = MutableStateFlow<BookMeta?>(null)
     val reader = MutableStateFlow<HearBookSession.ReaderState?>(null)
     val openingChapter = MutableStateFlow(false)

@@ -79,6 +79,8 @@ object HearBookSession {
 
     private val lock = Any()
     private val reading = ReadingSession()
+
+    val screen: StateFlow<ReadingSession.Screen> = reading.screen
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -326,6 +328,7 @@ object HearBookSession {
     }
 
     fun openBook(id: String) {        stopAll()
+        reading.setScreen(ReadingSession.Screen.Catalog)
         _play.value = PlayState()
         playBase = 0
         loadedCount = 0
@@ -354,6 +357,7 @@ object HearBookSession {
 
     fun backToShelf() {
         _openingChapter.value = false
+        reading.setScreen(ReadingSession.Screen.Shelf)
         stopAll()
         _play.value = PlayState()
         playBase = 0
@@ -472,6 +476,7 @@ object HearBookSession {
             readyGroups = playBase + n
 
             _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
+            reading.setScreen(ReadingSession.Screen.Reader)
             _openingChapter.value = false
             _play.update { it.copy(
                 chapter = chapter,
@@ -572,6 +577,7 @@ object HearBookSession {
             r.touchChapter(bookId, chapter)
             withContext(Dispatchers.Main) {
                 _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras, atEnd = atEnd)
+                reading.setScreen(ReadingSession.Screen.Reader)
                 _openingChapter.value = false
             }
         }
@@ -581,6 +587,7 @@ object HearBookSession {
     fun closeReader() {
         _openingChapter.value = false
         _reader.value = null
+        reading.setScreen(ReadingSession.Screen.Catalog)
         waitingNext = false
         // 关键：清掉"待自动开播"，否则后台补音频到那一组会突然自己响起来
         pendingSeek = null
@@ -594,6 +601,7 @@ object HearBookSession {
         val sents = curSentences
         val ranges = curRanges
         if (sents.isNotEmpty() && ranges.isNotEmpty()) {
+            reading.setScreen(ReadingSession.Screen.Reader)
             val title = _book.value?.chapters?.getOrNull(ch)?.title ?: "第 ${ch + 1} 章"
             _reader.value = ReaderState(ch, title, sents, ranges, curParagraphs)
             _openingChapter.value = false
