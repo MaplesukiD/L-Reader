@@ -216,8 +216,12 @@ internal fun ReaderPane(
     /** 本书全部标注（书签/划线/笔记），抽屉列表 + 正文着色都读它 */
     var annotations by remember { mutableStateOf(emptyList<HearAnnotation>()) }
     /** 当前章保存到第几句：LaunchedEffect 异步读，组合期不查库 */
-    var savedSentence by remember(bookId, reader.chapter) { mutableStateOf(0) }
+    var savedSentence by remember(bookId, reader.chapter) {
+        mutableStateOf(HearBookSession.anchorFor(reader.chapter) ?: 0)
+    }
     var jumpTick by remember(reader.chapter) { mutableStateOf(0) }
+    /** 搜索跳转后短暂锁住锚点：别让滚动位置的段首立刻覆盖精确句号 */
+    var holdAnchor by remember(bookId, reader.chapter) { mutableStateOf(false) }
     val paneScope = rememberCoroutineScope()
 
     // ===== 选区：长按选一句，拖两端手柄精确到字 =====
@@ -319,8 +323,9 @@ internal fun ReaderPane(
 
     // 进章定位
     LaunchedEffect(reader.chapter) {
-        val saved = progress.textProgress(bookId)
-            ?.takeIf { it.first == reader.chapter }?.second ?: 0
+        val saved = HearBookSession.anchorFor(reader.chapter)
+            ?: progress.textProgress(bookId)?.takeIf { it.first == reader.chapter }?.second
+            ?: 0
         savedSentence = saved
         pagerSentence = saved
         val target = saved.coerceIn(0, (reader.sentences.size - 1).coerceAtLeast(0))
@@ -390,17 +395,28 @@ internal fun ReaderPane(
         }
     }
 
+    // 搜索跳转后锁 5 秒锚点，避免防抖保存把精确句号覆盖成段首
+    LaunchedEffect(holdAnchor) {
+        if (holdAnchor) {
+            kotlinx.coroutines.delay(5_000)
+            holdAnchor = false
+        }
+    }
+
     // 阅读进度落盘：滚动模式看列表，分页模式看当前页首句
     LaunchedEffect(reader.chapter, bookId, isPaged) {
         if (isPaged) {
             snapshotFlow { pagerSentence }
                 .drop(1)   // 丢掉首帧，避免覆盖已保存的位置
                 .debounce(500)
-                .collect { s -> HearBookSession.saveReadingPosition(reader.chapter, s) }
+                .collect { s ->
+                    if (!holdAnchor) HearBookSession.saveReadingPosition(reader.chapter, s)
+                }
         } else {
             snapshotFlow { listState.firstVisibleItemIndex }
                 .debounce(700)
                 .collect { item ->
+                    if (holdAnchor) return@collect
                     val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
                     else listOf(0 until reader.sentences.size)
                     HearBookSession.saveReadingPosition(reader.chapter, ps.getOrNull(item)?.first ?: 0)
@@ -906,9 +922,7 @@ internal fun ReaderPane(
                         chapter = reader.chapter,
                         startParagraph = lo.paragraph, startChar = lo.char,
                         endParagraph = hi.paragraph, endChar = hi.char,
-                        text = reader.sentences.getOrNull(
-                            paras.getOrNull(lo.paragraph)?.first ?: 0
-                        ) ?: "",
+                        text = selText,
                         time = System.currentTimeMillis(),
                     )
                     // 划了多少、存在哪：反馈划线位置不对时，直接对照这条日志
@@ -1005,6 +1019,7 @@ internal fun ReaderPane(
                 chapterSentences = reader.sentences,
                 onDismiss = { showSearch = false },
                 onJump = { ch, sent ->
+                    holdAnchor = true
                     HearBookSession.saveReadingPosition(ch, sent)
                     if (ch == reader.chapter) {
                         if (isPaged) {

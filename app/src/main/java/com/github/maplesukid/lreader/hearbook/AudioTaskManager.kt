@@ -64,6 +64,11 @@ class AudioTaskManager(
 
     fun contains(chapter: Int): Boolean = synchronized(lock) { pending.containsKey(chapter) }
 
+    /** 当前正在合成的章不是 [chapter]（用户主动开章时用来抢占） */
+    fun isRunningOther(chapter: Int): Boolean = synchronized(lock) {
+        runningChapter >= 0 && runningChapter != chapter
+    }
+
     fun beginRun(chapter: Int, prio: Prio): Int = synchronized(lock) {
         runningChapter = chapter
         runningPrio = prio

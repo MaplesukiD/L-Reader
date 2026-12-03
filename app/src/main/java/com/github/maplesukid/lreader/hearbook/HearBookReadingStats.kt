@@ -35,9 +35,8 @@ fun ReadingStatsTracker(bookId: String) {
     var screenActive by remember { mutableStateOf(true) }
     var lastTick by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
 
-    val playing by HearBookSession.play
-        .map { it.playing }
-        .collectAsState(initial = false)
+    val playState by HearBookSession.play.collectAsState()
+    val playing = playState.playing
 
     fun settle() {
         val now = SystemClock.elapsedRealtime()

@@ -56,8 +56,6 @@ class App : Application() {
         CrashHandler(this)
 
         // 一期不兼容旧数据：一次性清掉旧的 systts.db 与文件时代的 hearbook 目录
-        HearBookDatabase.cleanupLegacy(this)
-
         // 上次进程被杀留下的半成品导入（chapterCount == 0）在这里清掉
         GlobalScope.launch {
             runCatching { HearBookDatabase.get(this@App).dao().cleanupIncompleteImports() }

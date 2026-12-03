@@ -133,10 +133,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 
-internal val SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
 
-/** 0.75x / 1.0x / 1.25x / 1.5x / 2.0x */
-internal fun speedText(v: Float): String = "${((v * 100).toInt() / 100.0)}x"
 
 internal val COVER_COLORS = listOf(
     Color(0xFF6D8B74), Color(0xFF9A7B4F), Color(0xFF7A6C9D),
@@ -200,6 +197,7 @@ fun HearBookScreen(
     // （以前设置页改了书架页不跟着变，就是镜像状态导致的）
     val hearMode by HearBookSession.hearMode.collectAsState()
     val bgPlay by HearBookSession.bgPlay.collectAsState()
+    val bookScreen by HearBookSession.screen.collectAsState()
     var books by remember { mutableStateOf<List<BookMeta>>(emptyList()) }
     /** 书架「继续第 X 章」：reloadBooks 时一次性预取，别在 item 里查库 */
     var lastReadMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
@@ -231,7 +229,19 @@ fun HearBookScreen(
         }
     }
 
+    // 只刷阅读进度：回目录时「上次读到」和每章百分比不能是旧快照
+    fun reloadReads() {
+        scope.launch(Dispatchers.IO) {
+            val reads = HashMap<String, Pair<Int, Int>>()
+            for (b in repo.books()) progress.textProgress(b.id)?.let { reads[b.id] = it }
+            withContext(Dispatchers.Main) { lastReadMap = reads }
+        }
+    }
+
     LaunchedEffect(Unit) { reloadBooks() }
+    LaunchedEffect(bookScreen) {
+        if (bookScreen == ReadingSession.Screen.Catalog) reloadReads()
+    }
 
     // 离开听书页（切到别的 tab / 退出）立刻停声。
     // 只有 App 退到后台（组合没销毁）时才继续播，那种情况由通知栏控制。

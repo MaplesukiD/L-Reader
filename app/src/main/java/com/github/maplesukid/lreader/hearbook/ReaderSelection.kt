@@ -45,13 +45,10 @@ data class BlockLayout(
 internal fun paragraphIndexOf(paras: List<IntRange>, pos: TextPos): Int =
     if (pos.paragraph in paras.indices) pos.paragraph else -1
 
-/** 两个位置的近似距离：同段比字符，跨段视为很远（用于判断点谁近） */
-internal fun posDistance(a: TextPos, b: TextPos): Int =
-    if (a.paragraph == b.paragraph) kotlin.math.abs(a.char - b.char) else Int.MAX_VALUE / 2
-
 /** 一段的字符总长 */
 internal fun paragraphLength(paragraph: IntRange, sentences: List<String>): Int =
     paragraph.sumOf { sentences.getOrNull(it)?.length ?: 0 }
+
 
 /**
  * 起点到终点所覆盖的（段落下标, 段内字符区间）列表。

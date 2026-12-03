@@ -80,6 +80,12 @@ object HearBookSession {
     private val lock = Any()
     private val reading = ReadingSession()
 
+    /** 阅读锚点内存副本：开章/翻页/跳转先写这里，正文首帧不再回到章首 */
+    @Volatile private var anchorChapter = -1
+    @Volatile private var anchorSentence = 0
+
+    fun anchorFor(chapter: Int): Int? = if (anchorChapter == chapter) anchorSentence else null
+
     val screen: StateFlow<ReadingSession.Screen> = reading.screen
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -478,6 +484,10 @@ object HearBookSession {
             for (i in 0 until n) player?.append(r.groupFile(bookId, chapter, playBase + i))
             readyGroups = playBase + n
 
+            val saved = progress?.textProgress(bookId)
+                ?.takeIf { it.first == chapter }?.second ?: 0
+            anchorChapter = chapter
+            anchorSentence = saved
             _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
             reading.setScreen(ReadingSession.Screen.Reader)
             _openingChapter.value = false
@@ -520,6 +530,8 @@ object HearBookSession {
             else "「${ch.title}」先看着，音频后台生成中…"
 
             // 从 playBase 开始生成（跳段时前面的组不再补）
+            // 用户主动开章：同优先级的旧任务也立刻让位，别等它跑完
+            if (taskQueue.isRunningOther(chapter)) taskQueue.invalidate()
             request(chapter, AudioTaskManager.Prio.HIGH, playBase)
             if (allReady) prefetchFrom(chapter)
             enforcePoolLater(chapter)
@@ -562,7 +574,10 @@ object HearBookSession {
 
     /** 阅读位置落盘：统一出口，UI 不直接操作 prefs */
     fun saveReadingPosition(chapter: Int, sentence: Int) {
+        anchorChapter = chapter
+        anchorSentence = sentence
         val bid = bookId
+        if (bid.isEmpty()) return
         scope.launch { progress?.saveText(bid, chapter, sentence) }
     }
 
@@ -579,6 +594,10 @@ object HearBookSession {
         val b = _book.value ?: return
         if (chapter < 0 || chapter >= b.chapters.size) return
         scope.launch {
+            val saved = progress?.textProgress(bookId)
+                ?.takeIf { it.first == chapter }?.second ?: 0
+            anchorChapter = chapter
+            anchorSentence = saved
             reading.openChapterForReading(
                 chapter = chapter,
                 atEnd = atEnd,
@@ -777,6 +796,8 @@ object HearBookSession {
     fun stopAll() {
         clearLeavePause()
         taskQueue.invalidate()
+        // 停之前记下当前组：续播要从这里继续，不能回章首
+        val pos = _play.value.curGroup.coerceAtLeast(playBase)
         pendingSeek = null
         waitingNext = false
         loadedCount = 0
@@ -787,6 +808,7 @@ object HearBookSession {
         _play.value = PlayState(
             chapter = curCh,
             phase = if (curCh >= 0) PlaybackPhase.Paused else PlaybackPhase.Idle,
+            curGroup = pos,
             totalGroups = curRanges.size,
         )
         _tasks.update { m ->
