@@ -8,11 +8,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.hutool.core.codec.Base64Decoder
 import cn.hutool.core.text.CharSequenceUtil.bytes
-import com.drake.net.Net
 import com.github.maplesukid.common.audio.AudioUtils
 import com.github.maplesukid.common.audio.exo.ExoAudioDecoder
 import kotlinx.coroutines.runBlocking
-import okhttp3.Response
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.FilterInputStream

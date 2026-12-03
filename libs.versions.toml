@@ -27,8 +27,6 @@ navigationCompose = "2.8.8"
 dataSaver = "v1.1.5"
 
 okio = "3.6.0"
-okhttp = "4.12.0"
-net = "3.7.0"
 ktor-server = "3.0.3"
 coil = "3.1.0"
 apache-commons-text = "1.13.0"
@@ -109,11 +107,8 @@ about = { module = "com.mikepenz:aboutlibraries-core", version.ref = "about" }
 about-compose = { module = "com.mikepenz:aboutlibraries-compose", version.ref = "about" }
 
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
-coil-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
 
 okio = { module = "com.squareup.okio:okio", version.ref = "okio" }
-okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
-net = { module = "com.github.liangjingkanji:Net", version.ref = "net" }
 ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktor-server" }
 ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor-server" }
 ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negotiation", version.ref = "ktor-server" }
@@ -167,13 +162,12 @@ compose = [
 compose-floatingx = ["floatingx", "floatingx-compsoe"]
 compose-material3 = ["compose-material-icons-core", "compose-material-icons-extended", "compose-material3-winsize", "compose-material3-core"]
 about = ["about", "about-compose"]
-network = ["okio", "okhttp", "net"]
 ktor = ["ktor-server-netty", "ktor-server-core", "ktor-server-content-negotiation", "ktor-server-serialization-json", "ktor-server-cors", "ktor-server-status-pages"]
 
 codeEditor = ["code-editor", "code-editor-textmate"]
 markwon = ["markwon-core", "markwon-image", "markwon-linkify", "android-svg"]
 media3 = ["media3-exo", "media3-ui"]
-coil = ["coil-compose", "coil-okhttp"]
+coil = ["coil-compose"]
 
 [plugins]
 application = { id = "com.android.application", version.ref = "agp" }

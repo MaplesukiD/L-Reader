@@ -20,7 +20,6 @@ import io.noties.markwon.MarkwonPlugin
 import io.noties.markwon.image.AsyncDrawableScheduler
 import io.noties.markwon.image.DefaultMediaDecoder
 import io.noties.markwon.image.ImagesPlugin
-import io.noties.markwon.image.network.OkHttpNetworkSchemeHandler
 import io.noties.markwon.image.svg.SvgMediaDecoder
 import io.noties.markwon.linkify.LinkifyPlugin
 
@@ -38,7 +37,6 @@ fun Markdown(
     val markwon = remember {
         Markwon.builder(context)
             .usePlugin(ImagesPlugin.create {
-                it.addSchemeHandler(OkHttpNetworkSchemeHandler.create())
                 it.addMediaDecoder(DefaultMediaDecoder.create())
                 it.addMediaDecoder(SvgMediaDecoder.create())
                 it.errorHandler { url, throwable ->

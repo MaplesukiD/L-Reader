@@ -49,7 +49,7 @@ android {
 dependencies {
     api(project(":lib-common"))
 
-    api(libs.bundles.coil)
+    api(libs.coil.compose)
     implementation(libs.bundles.markwon)
     implementation(libs.bundles.accompanist)
 
@@ -60,7 +60,6 @@ dependencies {
     api(libs.bundles.compose)
     api(libs.bundles.compose.floatingx)
     api(libs.bundles.compose.material3)
-    api(libs.webkit)
     api(libs.localbroadcast)
 
     androidTestApi("androidx.compose.ui:ui-test-junit4")

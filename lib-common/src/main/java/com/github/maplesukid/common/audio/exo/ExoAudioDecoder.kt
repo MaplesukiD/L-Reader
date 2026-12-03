@@ -9,7 +9,8 @@ import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.MediaSource
-import com.drake.net.utils.withMain
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.github.maplesukid.common.audio.ExoPlayerHelper
 import com.github.maplesukid.common.utils.runOnUI
 import kotlinx.coroutines.cancel
@@ -79,7 +80,7 @@ class ExoAudioDecoder(val context: Context) {
     }
 
     private suspend fun decodeInternal(mediaSource: MediaSource) {
-        withMain {
+        withContext(Dispatchers.Main) {
             if (exoPlayer.isReleased)
                 throw IllegalStateException("ExoPlayer is released")
 
@@ -108,7 +109,7 @@ class ExoAudioDecoder(val context: Context) {
     }
 
     suspend fun destroy() {
-        withMain {
+        withContext(Dispatchers.Main) {
             if (!exoPlayer.isReleased) exoPlayer.release()
         }
         mContinuation?.context?.apply { if (isActive) cancel() }

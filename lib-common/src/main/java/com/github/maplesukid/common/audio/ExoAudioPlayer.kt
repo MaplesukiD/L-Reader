@@ -8,8 +8,6 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
-import com.drake.net.utils.runMain
-import com.drake.net.utils.withMain
 import com.github.maplesukid.common.audio.ExoPlayerHelper.createMediaSourceFromByteArray
 import com.github.maplesukid.common.audio.ExoPlayerHelper.createMediaSourceFromInputStream
 import kotlinx.coroutines.*
@@ -20,6 +18,8 @@ import kotlin.coroutines.resumeWithException
 
 
 class ExoAudioPlayer(val context: Context) {
+    private val mainScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
     companion object {
         const val TAG = "AudioPlayer"
 
@@ -68,7 +68,7 @@ class ExoAudioPlayer(val context: Context) {
         @FloatRange(from = 0.0, to = 1.0) volume: Float = 1f,
         pitch: Float = 1f,
     ) = coroutineScope {
-        withMain {
+        withContext(Dispatchers.Main) {
             exoPlayer.setMediaSource(mediaSource)
             exoPlayer.playbackParameters =
                 PlaybackParameters(speed, pitch)
@@ -79,7 +79,7 @@ class ExoAudioPlayer(val context: Context) {
         suspendCancellableCoroutine<Unit> { continuation ->
             mContinuation = continuation
             continuation.invokeOnCancellation {
-                runMain { exoPlayer.stop() }
+                mainScope.launch { exoPlayer.stop() }
             }
         }
     }
