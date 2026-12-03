@@ -263,8 +263,8 @@ fun HearBookAudioScreen() {
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.clickable {
-                                    HearBookSession.openBookChapter(item.bookId, item.chapter)
-                                    tip = "已打开《${item.bookName}》第 ${item.chapter + 1} 章"
+                                    HearBookSession.playBookChapter(item.bookId, item.chapter)
+                                    tip = "开始播放《${item.bookName}》第 ${item.chapter + 1} 章"
                                 }
                             )
                             Text(

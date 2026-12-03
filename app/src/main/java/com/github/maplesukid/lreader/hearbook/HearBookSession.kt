@@ -321,6 +321,26 @@ object HearBookSession {
     }
 
     /** 从外部（音频管理页）直接打开某本书的某一章，等元数据就绪再开章 */
+    /**
+     * 音频管理页的「播放」：语义就是出声，不受当前阅读/听书模式影响。
+     * 直接打开听书模式再开章，避免纯阅读状态下点播放却跳正文。
+     */
+    fun playBookChapter(id: String, chapter: Int) {
+        if (!hearOn) setHearMode(true)
+        _openingChapter.value = true
+        openBook(id)
+        scope.launch {
+            repeat(60) {
+                if (_book.value?.id == id) {
+                    withContext(Dispatchers.Main) { openChapter(chapter, 0) }
+                    return@launch
+                }
+                delay(100)
+            }
+            _openingChapter.value = false
+        }
+    }
+
     fun openBookChapter(id: String, chapter: Int) {
         _openingChapter.value = true
         openBook(id)
@@ -352,17 +372,23 @@ object HearBookSession {
         _reader.value = null
         scope.launch {
             val r = repo ?: return@launch
-            var meta = r.readMeta(id) ?: return@launch
+            val meta = r.readMeta(id) ?: return@launch
             // 用户快速换了另一本书：旧协程不许再写任何全局状态
             if (!reading.isCurrentOpen(gen) || bookId != id) return@launch
-            groupSize = meta.groupSize
-            firstGroupSize = if (meta.firstGroupSize > 0) meta.firstGroupSize else 120
+
+            // 两次挂起（读收听进度、准备签名）都放在写回之前，签名用传参不与全局字段竞争
             val ap = progress?.audioProgress(id)
+            val newFirst = if (meta.firstGroupSize > 0) meta.firstGroupSize else 120
+            val newSig = prepareSig(first = newFirst, rest = meta.groupSize)
+            if (!reading.isCurrentOpen(gen) || bookId != id) return@launch
+
+            // 最后一次校验之后只做非挂起写回
+            groupSize = meta.groupSize
+            firstGroupSize = newFirst
             savedAudioChapter = ap?.first ?: -1
             savedAudioGroup = ap?.second ?: 0
-            sig = prepareSig()
-            if (!reading.isCurrentOpen(gen) || bookId != id) return@launch
-            _book.value = r.readMeta(id) ?: meta
+            sig = newSig
+            _book.value = meta
             curCh = -1
             refreshReady()
             _status.value = if (engineReady) {
@@ -399,7 +425,7 @@ object HearBookSession {
     }
 
     /** 一期单模型：签名只看组大小 / 括号策略 / 解析版本，与书无关 */
-    private suspend fun prepareSig(): String {
+    private suspend fun prepareSig(first: Int = firstGroupSize, rest: Int = groupSize): String {
         val t = tts ?: return ""
         val skip = progress?.skipBrackets() ?: true
         t.configure(ttsModel, ttsVoice, dialogVoice, skip)
@@ -409,8 +435,8 @@ object HearBookSession {
             modelId = ttsModel,
             voiceId = ttsVoice,
             dialogVoiceId = dialogVoice,
-            firstSize = firstGroupSize,
-            restSize = groupSize,
+            firstSize = first,
+            restSize = rest,
             skipBrackets = skip,
         )
     }
