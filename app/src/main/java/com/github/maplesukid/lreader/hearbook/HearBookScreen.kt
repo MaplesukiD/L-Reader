@@ -221,7 +221,7 @@ fun HearBookScreen(
 
     val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var tmp: File? = null
             try {
                 tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
@@ -256,7 +256,10 @@ fun HearBookScreen(
                 importProgress = null
                 withContext(Dispatchers.Main) { toast = "导入失败：${e.message}" }
             }
-        }.also { importJob = it }
+        }
+        // 先登记再启动：launch 之后才赋值的话，启动瞬间点取消会点空
+        importJob = job
+        job.start()
     }
 
     val hint = if (toast.isNotEmpty()) toast else status

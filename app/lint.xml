@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!--
+        adaptive-icon 只认 -v26 目录；minSdk 已是 26，lint 会提示该目录配置多余，
+        但把它并到无版本目录后 AAPT 反而找不到 mipmap，这里显式忽略。
+    -->
+    <issue id="ObsoleteSdkInt">
+        <ignore path="src/main/res/mipmap-anydpi-v26" />
+    </issue>
+</lint>

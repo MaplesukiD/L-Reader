@@ -1,7 +1,6 @@
 package com.github.maplesukid.compose.widgets
 
 import android.graphics.drawable.AdaptiveIconDrawable
-import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.shape.CircleShape
@@ -22,14 +21,11 @@ fun adaptiveIconPainterResource(@DrawableRes id: Int): Painter {
     val res = LocalContext.current.resources
     val theme = LocalContext.current.theme
 
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { // A8
-        // Android O supports adaptive icons
-        val adaptiveIcon = ResourcesCompat.getDrawable(res, id, theme) as? AdaptiveIconDrawable
-        if (adaptiveIcon != null)
-            BitmapPainter(adaptiveIcon.toBitmap().asImageBitmap())
-        else
-            painterResource(id)
-    } else
+    // minSdk 26：自适应图标恒可用，不再有旧系统分支
+    val adaptiveIcon = ResourcesCompat.getDrawable(res, id, theme) as? AdaptiveIconDrawable
+    return if (adaptiveIcon != null)
+        BitmapPainter(adaptiveIcon.toBitmap().asImageBitmap())
+    else
         painterResource(id)
 }
 

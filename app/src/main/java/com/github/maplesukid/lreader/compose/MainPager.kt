@@ -88,6 +88,16 @@ fun MainPager() {
     // 页面路由：书架 / 目录 / 正文。底栏显隐只看它
     val screen by com.github.maplesukid.lreader.hearbook.HearBookSession.screen
         .collectAsState()
+    val openBookId by com.github.maplesukid.lreader.hearbook.HearBookSession.book
+        .collectAsState()
+    // 设置页按返回：有书在读就先回书架，不再直接落到"再按一次退出"
+    androidx.activity.compose.BackHandler(
+        enabled = subPage == SettingsSubPage.NONE &&
+            pagerState.currentPage == PagerDestination.Settings.index &&
+            openBookId != null
+    ) {
+        scope.launch { pagerState.scrollToPage(PagerDestination.Shelf.index) }
+    }
     val hideBottomBar = screen == com.github.maplesukid.lreader.hearbook.ReadingSession.Screen.Reader
 
     Box(Modifier.fillMaxSize()) {

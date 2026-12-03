@@ -49,15 +49,10 @@ object AppLocale {
         val metrics = resources.displayMetrics
         val configuration = resources.configuration
         val newLocale = if (saved.isEmpty()) getSystemLocale() else locale
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            configuration.setLocale(newLocale)
-            val localeList = LocaleList(newLocale)
-            LocaleList.setDefault(localeList)
-            configuration.setLocales(localeList)
-        } else {
-            Locale.setDefault(newLocale)
-            configuration.setLocale(newLocale)
-        }
+        configuration.setLocale(newLocale)
+        val localeList = LocaleList(newLocale)
+        LocaleList.setDefault(localeList)
+        configuration.setLocales(localeList)
         resources.updateConfiguration(configuration, metrics)
         AppCompatDelegate.setApplicationLocales(
             if (saved.isEmpty()) LocaleListCompat.getEmptyLocaleList()
@@ -69,31 +64,13 @@ object AppLocale {
      * 当前系统语言
      */
     @SuppressLint("ObsoleteSdkInt")
-    private fun getSystemLocale(): Locale {
-        val locale: Locale
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) { //7.0有多语言设置获取顶部的语言
-            locale = sysConfiguration.locales.get(0)
-        } else {
-            @Suppress("DEPRECATION")
-            locale = sysConfiguration.locale
-        }
-        return locale
-    }
+    private fun getSystemLocale(): Locale = sysConfiguration.locales[0]
 
     /**
      * 当前App语言
      */
     @SuppressLint("ObsoleteSdkInt")
-    fun current(context: Context): Locale {
-        val locale: Locale
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            locale = context.resources.configuration.locales[0]
-        } else {
-            @Suppress("DEPRECATION")
-            locale = context.resources.configuration.locale
-        }
-        return locale
-    }
+    fun current(context: Context): Locale = context.resources.configuration.locales[0]
 
 
     /**

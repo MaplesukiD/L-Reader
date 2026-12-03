@@ -19,14 +19,14 @@ import splitties.init.appCtx
 /**
  * 阅读域数据库（一期）。
  *
- * - 8 张表、version = 1、exportSchema = false，不生成 schemas/。
+ * - 9 张表、version = 2、exportSchema = true：schemas/ 里留下 DDL，后续升级可写迁移。
  * - **新文件名** `hearbook.db`：旧 `systts.db` 不迁移，由 [cleanupLegacy] 在二期接线时物理删除，
  *   避免打开旧库触发 Room 校验崩溃。
  * - 不建外键、不用 CASCADE；删除只走 [HearBookDao.deleteBookCascade]。
  */
 @Database(
     version = 2,
-    exportSchema = false,
+    exportSchema = true,
     entities = [
         BookEntity::class,
         ChapterEntity::class,
@@ -54,8 +54,10 @@ abstract class HearBookDatabase : RoomDatabase() {
                 HearBookDatabase::class.java,
                 DB_NAME,
             )
-                // 自用项目、无历史用户：版本升级直接重建，不做迁移
-                .fallbackToDestructiveMigration()
+                // 不再「升级即清库」：未来的 schema 变更必须显式写 Migration，
+                // 否则打开时直接抛异常（宁可打不开，也不静默删掉书和划线）。
+                // 降级仍允许重建（装回旧版本才会遇到）。
+                .fallbackToDestructiveMigrationOnDowngrade()
                 .build().also { instance = it }
         }
 
