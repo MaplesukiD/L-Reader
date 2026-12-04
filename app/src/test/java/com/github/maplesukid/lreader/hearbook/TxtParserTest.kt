@@ -184,6 +184,57 @@ class TxtParserTest {
     }
 
     @Test
+    fun splitRoleSegmentsSeparatesNarrationAndDialog() {
+        val segs = TxtParser.splitRoleSegments("他说：“你好。”然后走了。“再见。”")
+        assertEquals(
+            listOf(
+                TxtParser.RoleSeg("他说：", false),
+                TxtParser.RoleSeg("“你好。”", true),
+                TxtParser.RoleSeg("然后走了。", false),
+                TxtParser.RoleSeg("“再见。”", true),
+            ),
+            segs,
+        )
+    }
+
+    @Test
+    fun splitRoleSegmentsKeepsUnclosedQuote() {
+        // 引号没闭合就延续到末尾（跨句子的长对白不断）
+        val segs = TxtParser.splitRoleSegments("他说：“你好。")
+        assertEquals(2, segs.size)
+        assertEquals(false, segs[0].dialog)
+        assertEquals(true, segs[1].dialog)
+    }
+
+    @Test
+    fun splitRoleSegmentsHandlesAsciiQuotes() {
+        val segs = TxtParser.splitRoleSegments("He said \"hi\" and left.")
+        assertEquals(
+            listOf(
+                TxtParser.RoleSeg("He said ", false),
+                TxtParser.RoleSeg("\"hi\"", true),
+                TxtParser.RoleSeg(" and left.", false),
+            ),
+            segs,
+        )
+    }
+
+    @Test
+    fun sentenceDialogFlagsCarryAcrossSentences() {
+        // 长对白被切成两句，后半句开头没有引号也要认出来
+        val flags = TxtParser.sentenceDialogFlags(listOf("“第一句。", "第二句。”", "他走了。"))
+        assertEquals(listOf(true, true, false), flags.toList())
+    }
+
+    @Test
+    fun splitRangesBySpeakerKeepsOneVoicePerGroup() {
+        val sents = listOf("旁白一句。", "“对白一句。”", "“对白二句。”", "旁白二句。")
+        val ranges = listOf(0..3)
+        val out = TxtParser.splitRangesBySpeaker(ranges, sents)
+        assertEquals(listOf(0..0, 1..2, 3..3), out)
+    }
+
+    @Test
     fun buildFtsQueryMakesPhraseQuery() {
         // 中文按字拆成单 token，各自限定 text 列再 AND：
         // 老 SQLite 对"列限定 + 短语"有 bug 会返回 0 条，AND 链新老版本都正常

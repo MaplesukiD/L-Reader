@@ -38,7 +38,11 @@ object ChapterLoader {
         return ans
     }
 
-    /** 唯一的"分句 + 分组"入口 */
+    /**
+     * 唯一的"分句 + 分组"入口。
+     * 分组后再按旁白/对白切细：同一组内音色一致，合成时不用中途换音色，
+     * 各角色的文本各归各的音色文件。
+     */
     fun parse(
         title: String = "",
         content: String,
@@ -46,7 +50,9 @@ object ChapterLoader {
         restMax: Int,
     ): ChapterContent {
         val (sents, paras) = TxtParser.splitByParagraph(content)
-        val ranges = TxtParser.groupSentencesAdaptive(sents, firstMax, restMax)
+        val ranges = TxtParser.splitRangesBySpeaker(
+            TxtParser.groupSentencesAdaptive(sents, firstMax, restMax), sents
+        )
         // 句首偏移：逐句在原文里向后找，找不到就停在上一句末尾（与旧 charOffsetOf 同算法）
         val starts = IntArray(sents.size)
         var pos = 0

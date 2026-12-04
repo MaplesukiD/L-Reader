@@ -7,8 +7,12 @@ package com.github.maplesukid.lreader.hearbook
 data class HearChapter(val index: Int, val title: String, val content: String)
 
 object TxtParser {
-    /** 解析规则版本号：修改分章/分句/分组逻辑时 +1，旧音频自动作废 */
-    const val PARSER_VERSION = 3
+    /**
+     * 解析规则版本号：修改分章/分句/分组逻辑时 +1，旧音频自动作废。
+     * v4：分组按旁白/对白切细（splitRangesBySpeaker 接入），同组内音色一致；
+     * 存量音频的组界全部过期，打开即按新签名重合成。
+     */
+    const val PARSER_VERSION = 4
 
     /**
      * 分章规则集（导入预览里可切换，P3）。
@@ -150,6 +154,91 @@ object TxtParser {
         }
     }
 
+    /** 一段文本里的引号状态：跨片段/跨句子的长对白，后半段仍算对白 */
+    fun scanQuoteState(inside: Boolean, s: String): Boolean {
+        var q = inside
+        for (c in s) {
+            when (c) {
+                '“', '「', '‘' -> q = true
+                '”', '」', '’' -> q = false
+                '"', '＂' -> q = !q
+            }
+        }
+        return q
+    }
+
+    /** 按引号边界切出来的 [旁白/对白] 片段：合成时各用各的音色 */
+    data class RoleSeg(val text: String, val dialog: Boolean)
+
+    /**
+     * 按引号把一段文本切成旁白/对白交替的片段。
+     * - 开引号（“「‘）之后到闭引号（”」’）之前是是 dialog=true 的片段；
+     * - ASCII 引号和全角 ＂ 按 toggle 处理（通常成对出现）；
+     * - 引号没闭合就一直延续到文本末尾（跨句子的长对白不断）；
+     * - 嵌套引号（「“……”」）不特殊处理，内层按外层角色走。
+     */
+    fun splitRoleSegments(text: String): List<RoleSeg> {
+        val out = ArrayList<RoleSeg>()
+        val buf = StringBuilder()
+        var dialog = false
+        var depth = 0
+        fun flush() {
+            if (buf.isNotEmpty()) {
+                out.add(RoleSeg(buf.toString(), dialog))
+                buf.clear()
+            }
+        }
+        for (c in text) {
+            when (c) {
+                '“', '「', '‘' -> {
+                    if (!dialog) {
+                        flush()
+                        dialog = true
+                    }
+                    depth++
+                    buf.append(c)
+                }
+                '”', '」', '’' -> {
+                    buf.append(c)
+                    if (depth > 0) depth--
+                    if (depth == 0 && dialog) {
+                        flush()
+                        dialog = false
+                    }
+                }
+                '"', '＂' -> {
+                    if (dialog) {
+                        buf.append(c)
+                        flush()
+                        dialog = false
+                    } else {
+                        flush()
+                        dialog = true
+                        buf.append(c)
+                    }
+                }
+                else -> buf.append(c)
+            }
+        }
+        flush()
+        return out
+    }
+
+    /**
+     * 整章每句的对白标记：isDialog（引号开头）或上一句有没闭合的引号。
+     * 跨句子的长对白（"第一句。第二句。" 切成两句）后半句也能认出来。
+     */
+    fun sentenceDialogFlags(sentences: List<String>): BooleanArray {
+        val out = BooleanArray(sentences.size)
+        var carry = false
+        for (i in sentences.indices) {
+            val s = sentences[i]
+            out[i] = isDialog(s) || carry
+            carry = scanQuoteState(carry, s)
+        }
+        return out
+    }
+
     /** 括号清理用：编译一次，全局复用（原来每次调用都 new 6 个 Regex） */
     private val reBracketCn = Regex("（[^）]{0,80}）")
     private val reBracketEn = Regex("\\([^)]{0,80}\\)")
@@ -174,17 +263,21 @@ object TxtParser {
         return out.trim()
     }
 
-    /** 按「旁白 / 对白」把已有的分组再切细，保证每组音色一致 */
+    /**
+     * 按「旁白 / 对白」把已有的分组再切细，保证每组音色一致。
+     * 用整章统一算好的对白标记切（跨句子的长对白不断），而不是每组各自从头算。
+     */
     fun splitRangesBySpeaker(ranges: List<IntRange>, sentences: List<String>): List<IntRange> {
         if (ranges.isEmpty()) return ranges
+        val flags = sentenceDialogFlags(sentences)
         val out = mutableListOf<IntRange>()
         for (r in ranges) {
             if (r.first > r.last) continue
             var start = r.first
-            var curDialog = isDialog(sentences.getOrNull(start).orEmpty())
+            var curDialog = flags.getOrElse(start) { false }
             var i = r.first + 1
             while (i <= r.last) {
-                val d = isDialog(sentences.getOrNull(i).orEmpty())
+                val d = flags.getOrElse(i) { curDialog }
                 if (d != curDialog) {
                     out.add(start until i)
                     start = i

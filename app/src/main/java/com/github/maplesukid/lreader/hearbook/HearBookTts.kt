@@ -87,17 +87,20 @@ class HearBookTts(context: Context) {
         } else {
             text
         }
-        val segments = splitSegments(speakText)
-        if (segments.isEmpty()) {
+        // 先按引号边界切成旁白/对白片段，各用各的音色，最后按原文顺序拼起来。
+        // 以前整段只看开头定音色，"他说：“你好。”然后走了"这种整段按旁白念，
+        // 引号里的对白串了音色。分角色 + 长片段再按句读切到 80 字以内。
+        val pieces = ArrayList<Pair<String, Boolean>>()
+        for (rs in TxtParser.splitRoleSegments(speakText)) {
+            for (seg in splitSegments(rs.text)) pieces.add(seg to rs.dialog)
+        }
+        if (pieces.isEmpty()) {
             WavUtils.writeSilence(outFile, sampleRate, 250)
             return 250
         }
-        val chunks = ArrayList<FloatArray>(segments.size)
+        val chunks = ArrayList<FloatArray>(pieces.size)
         var samples = 0
-        var inQuote = false
-        for (seg in segments) {
-            val dialog = inQuote || TxtParser.isDialog(seg)
-            inQuote = scanQuote(inQuote, seg)
+        for ((seg, dialog) in pieces) {
             val vid = if (dialogVoiceId >= 0 && dialog) dialogVoiceId else voiceId
             engine.speak(seg, VoiceRef(modelId, vid)) { pcm ->
                 chunks.add(pcm)
@@ -121,19 +124,6 @@ class HearBookTts(context: Context) {
     }
 
     /** float PCM -> 16bit 单声道小端 */
-    /** 跨片段的引号状态：长对白被切段后，后半段仍用对白音色 */
-    private fun scanQuote(inside: Boolean, s: String): Boolean {
-        var q = inside
-        for (c in s) {
-            when (c) {
-                '“', '「', '‘' -> q = true
-                '”', '」', '’' -> q = false
-                '"' -> q = !q
-            }
-        }
-        return q
-    }
-
     private fun pcm16(chunks: List<FloatArray>, samples: Int): ByteArray {
         val out = ByteArray(samples * 2)
         var k = 0
