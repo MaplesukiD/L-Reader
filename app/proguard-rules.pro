@@ -76,6 +76,10 @@
 #    static <1>$$serializer INSTANCE;
 #}
 
+# markwon 自带 GifMediaDecoder，但我们没引 android-gif-drawable（阅读器不播 GIF）：
+# R8 建议的 -dontwarn，走不到的死引用，直接忽略
+-dontwarn pl.droidsonroids.gif.GifDrawable
+
 # ---- sherpa-onnx（二期本地 TTS）----
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -keepclassmembers class com.k2fsa.sherpa.onnx.** { *; }
