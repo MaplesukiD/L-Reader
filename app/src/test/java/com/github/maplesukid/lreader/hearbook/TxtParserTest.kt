@@ -235,6 +235,30 @@ class TxtParserTest {
     }
 
     @Test
+    fun bookProgressMath() {
+        val chars = listOf(1000, 2000, 3000)
+        // 第 2 章偏移 500：前面 1000 + 500
+        assertEquals(1500, ReadingProgress.bookCharsRead(chars, 1, 500))
+        assertEquals(1500f / 6000f, ReadingProgress.bookFraction(chars, 1, 500))
+        // 反查：25% 落在第 2 章偏移 500
+        assertEquals(1 to 500, ReadingProgress.locateBookPosition(chars, 0.25f))
+        // 边界：0% 第一章开头，100% 最后一章末尾，不越界
+        assertEquals(0 to 0, ReadingProgress.locateBookPosition(chars, 0f))
+        assertEquals(2 to 3000, ReadingProgress.locateBookPosition(chars, 1f))
+        assertEquals(0 to 0, ReadingProgress.locateBookPosition(emptyList(), 0.5f))
+    }
+
+    @Test
+    fun sentenceAtOffsetFindsSentence() {
+        val sents = listOf("甲。", "乙乙。", "丙丙丙。")
+        assertEquals(0, ReadingProgress.sentenceAtOffset(sents, 0))
+        assertEquals(1, ReadingProgress.sentenceAtOffset(sents, 2))
+        assertEquals(2, ReadingProgress.sentenceAtOffset(sents, 5))
+        assertEquals(2, ReadingProgress.sentenceAtOffset(sents, 9999))
+        assertEquals(0, ReadingProgress.sentenceAtOffset(emptyList(), 10))
+    }
+
+    @Test
     fun buildFtsQueryMakesPhraseQuery() {
         // 中文按字拆成单 token，各自限定 text 列再 AND：
         // 老 SQLite 对"列限定 + 短语"有 bug 会返回 0 条，AND 链新老版本都正常

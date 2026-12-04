@@ -97,11 +97,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -122,9 +124,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -179,6 +186,50 @@ internal fun HearTopBar(
     }
 }
 
+/**
+ * 阅读页窗口效果：亮度 / 屏幕方向 / 全屏。
+ * 全部是窗口级属性，退出阅读页（dispose）时逐项恢复，不污染系统设置和其他页面。
+ * 亮度 null = 跟随系统；方向 0 跟随系统 1 竖屏 2 横屏（见 [AppSettings.orientation]）。
+ */
+@Composable
+private fun ReaderWindowEffects(brightness: Float?, orientation: Int, fullscreen: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(brightness, orientation, fullscreen) {
+        val window = (view.context as? android.app.Activity)?.window ?: return@DisposableEffect onDispose {}
+        // 亮度：只改本窗口，退出恢复 -1（跟随系统）
+        val attrs = window.attributes
+        val oldBrightness = attrs.screenBrightness
+        if (brightness != null) {
+            attrs.screenBrightness = brightness.coerceIn(0.05f, 1f)
+            window.attributes = attrs
+        }
+        // 方向：只在阅读页生效，退出恢复到来之前的值
+        val activity = view.context as? android.app.Activity
+        val oldOrientation = activity?.requestedOrientation
+        activity?.requestedOrientation = when (orientation) {
+            1 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            2 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        // 全屏：隐藏状态栏 + 导航栏，下滑手势可临时召回
+        val controller = WindowCompat.getInsetsController(window, view)
+        val oldBehavior = controller.systemBarsBehavior
+        if (fullscreen) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            val a = window.attributes
+            a.screenBrightness = oldBrightness
+            window.attributes = a
+            if (oldOrientation != null) activity?.requestedOrientation = oldOrientation
+            controller.systemBarsBehavior = oldBehavior
+            if (fullscreen) controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+}
+
 // =====================================================================
 // 书架
 // =====================================================================
@@ -198,6 +249,15 @@ internal fun ReaderPane(
 ) {
     // 播放状态只让正文自己订阅：放顶层会跟着每句播放位置重跑整个页面
     val play by HearBookSession.play.collectAsState()
+    // 设置单一来源：各页面不再镜像 remember，设置页改了这里自动跟
+    val settingsContext = LocalContext.current
+    val settings = remember(settingsContext) { AppSettings.get(settingsContext) }
+    val orientation by settings.orientation.collectAsState()
+    // 亮度 null = 跟随系统；退出阅读页恢复系统亮度（DisposableEffect 里复位）
+    var brightness by rememberSaveable { mutableStateOf<Float?>(null) }
+    // 全屏：隐藏状态栏 + 导航栏，退出阅读页恢复
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    ReaderWindowEffects(brightness = brightness, orientation = orientation, fullscreen = fullscreen)
     // 滚动位置：rememberSaveable 跨旋转保留，listState 用它做初始位置；
     // 章节切换时 key 变化自动清零（进章定位会再按锚点滚到正确位置）。
     // 不保存的话，旋转后列表从 0 开始，700ms 防抖一过还会把"读到第 0 段"写进进度。
@@ -209,9 +269,6 @@ internal fun ReaderPane(
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = firstVisiblePara.coerceIn(0, (paraCount - 1).coerceAtLeast(0))
     )
-    // 设置单一来源：各页面不再镜像 remember，设置页改了这里自动跟
-    val settingsContext = LocalContext.current
-    val settings = remember(settingsContext) { AppSettings.get(settingsContext) }
     var lastUserScrollAt by remember { mutableStateOf(0L) }
     var autoScrolling by remember { mutableStateOf(false) }
     // 列表首个可见段落：只能从 snapshotFlow 拿（上面已声明，这里只订阅）。
@@ -672,6 +729,25 @@ internal fun ReaderPane(
 
     fun firstSentenceOfPara(p: Int): Int = paras.getOrNull(p)?.first ?: 0
 
+    // 进度条拖动中：值为正在预览的位置，null = 没在拖。松手才真正 seek。
+    var scrubChapter by remember { mutableStateOf<Float?>(null) }
+    var scrubBook by remember { mutableStateOf<Float?>(null) }
+
+    /** 本章内跳句（进度条松手/搜索框同章跳转共用）：分页重建到该句，滚动滚到该句所在段 */
+    fun seekToSentence(sent: Int) {
+        val s = sent.coerceIn(0, maxOf(0, reader.sentences.size - 1))
+        holdAnchor = true
+        paneScope.launch {
+            HearBookSession.saveReadingPosition(reader.chapter, s)
+            if (isPaged) {
+                savedSentence = s
+                jumpTick++
+            } else {
+                runCatching { listState.scrollToItem(paraOfSentence(s)) }
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(palette.bg)) {
         Column(Modifier.fillMaxSize()) {
             // 顶部工具栏：常驻显示，和正文之间留出间距
@@ -969,6 +1045,61 @@ internal fun ReaderPane(
             }
             }
 
+            // 进度条：上 = 本章（拖动松手跳句），下 = 全书（拖动松手可跨章跳）。
+            // 选区时让位给操作条，不叠在一起。
+            if (selStart == null) {
+                val chapterChars = bookMeta?.chapters?.map { it.chars } ?: emptyList()
+                val bookFrac = if (totalChars > 0) readChars.toFloat() / totalChars else 0f
+                val scrubLabel = when {
+                    scrubBook != null -> {
+                        val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, scrubBook!!)
+                        "→ 第${ch + 1}章"
+                    }
+                    scrubChapter != null -> "${(scrubChapter!! * 100).toInt()}%"
+                    else -> null
+                }
+                ReaderProgressBar(
+                    chapterFraction = scrubChapter ?: withinChapter,
+                    bookFraction = scrubBook ?: bookFrac,
+                    scrubLabel = scrubLabel,
+                    onChapterScrub = { v ->
+                        if (scrubChapter == null) holdAnchor = true
+                        scrubChapter = v
+                    },
+                    onChapterScrubEnd = {
+                        val frac = scrubChapter
+                        scrubChapter = null
+                        if (frac != null) {
+                            val sent = (frac * reader.sentences.size).toInt()
+                                .coerceIn(0, maxOf(0, reader.sentences.size - 1))
+                            seekToSentence(sent)
+                        }
+                    },
+                    onBookScrub = { v ->
+                        if (scrubBook == null) holdAnchor = true
+                        scrubBook = v
+                    },
+                    onBookScrubEnd = {
+                        val frac = scrubBook
+                        scrubBook = null
+                        if (frac != null && chapterChars.isNotEmpty()) {
+                            val (ch, off) = ReadingProgress.locateBookPosition(chapterChars, frac)
+                            paneScope.launch {
+                                if (ch == reader.chapter) {
+                                    seekToSentence(ReadingProgress.sentenceAtOffset(reader.sentences, off))
+                                } else {
+                                    HearBookSession.jumpToOffset(
+                                        ch, off,
+                                        if (hearMode) HearBookSession.OpenIntent.Listen()
+                                        else HearBookSession.OpenIntent.Read(),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+
             // 页脚：左下 已读页数/全书总页数，右下 时间 + 电量
             ReaderFooter(
                 pageText = "${footerPages.first}/${footerPages.second}",
@@ -1138,6 +1269,12 @@ internal fun ReaderPane(
                 settings.setReadTheme(if (themeIdx == 2) 0 else 2)
             },
             onSeekTo = { group, offset -> HearBookSession.seekTo(group, offset) },
+            brightness = brightness,
+            onBrightness = { brightness = it },
+            orientation = orientation,
+            onOrientation = { v -> settings.setOrientation(v) },
+            fullscreen = fullscreen,
+            onFullscreen = { fullscreen = it },
         )
     }
 

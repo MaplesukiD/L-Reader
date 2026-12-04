@@ -89,6 +89,13 @@ class AppSettings private constructor(context: Context) {
     val shelfScroll = MutableStateFlow(sp.getInt("shelf_scroll", 0))
     fun setShelfScroll(v: Int) = setInt("shelf_scroll", v.coerceAtLeast(0), shelfScroll)
 
+    /**
+     * 屏幕方向：0 跟随系统，1 竖屏，2 横屏。
+     * 阅读页进出时应用/恢复，不影响别处。
+     */
+    val orientation = MutableStateFlow(sp.getInt("orientation", 0).coerceIn(0, 2))
+    fun setOrientation(v: Int) = setInt("orientation", v.coerceIn(0, 2), orientation)
+
     // ---------------- 内部 ----------------
 
     private fun setInt(key: String, v: Int, flow: MutableStateFlow<Int>) {

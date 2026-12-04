@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -122,6 +123,12 @@ fun ReaderDrawer(
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onSeekTo: (group: Int, offsetMs: Int) -> Unit,
+    brightness: Float?,
+    onBrightness: (Float?) -> Unit,
+    orientation: Int,
+    onOrientation: (Int) -> Unit,
+    fullscreen: Boolean,
+    onFullscreen: (Boolean) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // 1 = 章节滑块层，2 = 设置层（覆盖上层，下层不变）
@@ -190,6 +197,12 @@ fun ReaderDrawer(
                     onTogglePlay = onTogglePlay,
                     onSleep = onSleep,
                     onSkipBrackets = onSkipBrackets,
+                    brightness = brightness,
+                    onBrightness = onBrightness,
+                    orientation = orientation,
+                    onOrientation = onOrientation,
+                    fullscreen = fullscreen,
+                    onFullscreen = onFullscreen,
                 )
             }
 
@@ -368,6 +381,12 @@ private fun SettingsLayer(
     onTogglePlay: () -> Unit,
     onSleep: (Int) -> Unit,
     onSkipBrackets: (Boolean) -> Unit,
+    brightness: Float?,
+    onBrightness: (Float?) -> Unit,
+    orientation: Int,
+    onOrientation: (Int) -> Unit,
+    fullscreen: Boolean,
+    onFullscreen: (Boolean) -> Unit,
 ) {
     var fontDialog by remember { mutableStateOf(false) }
 
@@ -494,6 +513,42 @@ private fun SettingsLayer(
         // 听书专属：翻页动画不做（默认选项会抽搐），这里整个去掉
         if (!hearMode && readMode >= 1) {
             // 目前只提供系统默认滑动效果，不画自定义动画
+        }
+
+        // 屏幕：亮度（本窗口，退出恢复系统亮度）/ 方向 / 全屏
+        Spacer(Modifier.height(12.dp))
+        Text("屏幕", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("亮度", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(46.dp))
+            // 拖滑块自动切手动；想跟随系统点右边的 chip
+            Slider(
+                value = brightness ?: 0.5f,
+                onValueChange = { onBrightness(it) },
+                valueRange = 0.05f..1f,
+                modifier = Modifier.weight(1f),
+            )
+            Chip(if (brightness == null) "跟随系统" else "手动", brightness == null) {
+                onBrightness(if (brightness == null) 0.5f else null)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("跟随系统", "竖屏", "横屏").forEachIndexed { i, name ->
+                Chip(name, orientation == i) { onOrientation(i) }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("全屏阅读", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "隐藏状态栏与导航栏，下滑召回",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(checked = fullscreen, onCheckedChange = onFullscreen)
         }
 
         Spacer(Modifier.height(12.dp))
@@ -699,6 +754,51 @@ private fun Chip(text: String, active: Boolean, onClick: () -> Unit) {
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 6.dp)
     )
+}
+
+/**
+ * 正文底部进度条：上 = 本章（拖动松手跳句），下 = 全书细条（拖动松手可跨章跳）。
+ * 松手才 seek，拖动中只预览位置，避免每帧重排/重读。
+ * scrubLabel 由调用方拼好（拖动时显示目标，如"第 X 章 · 12%"）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReaderProgressBar(
+    chapterFraction: Float,
+    bookFraction: Float,
+    scrubLabel: String?,
+    onChapterScrub: (Float) -> Unit,
+    onChapterScrubEnd: () -> Unit,
+    onBookScrub: (Float) -> Unit,
+    onBookScrubEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tint = MaterialTheme.colorScheme.primary
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Slider(
+                value = chapterFraction.coerceIn(0f, 1f),
+                onValueChange = onChapterScrub,
+                onValueChangeFinished = onChapterScrubEnd,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                scrubLabel ?: "${(chapterFraction * 100).toInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(min = 56.dp),
+                maxLines = 1,
+            )
+        }
+        // 全书细条：无 thumb，和上面的章节滑块一眼区分；照样可拖
+        Slider(
+            value = bookFraction.coerceIn(0f, 1f),
+            onValueChange = onBookScrub,
+            onValueChangeFinished = onBookScrubEnd,
+            modifier = Modifier.fillMaxWidth().height(20.dp),
+            thumb = {},
+        )
+    }
 }
 
 /** 页脚：左下 页码/总页数，右下 时间 + 电量图形 */

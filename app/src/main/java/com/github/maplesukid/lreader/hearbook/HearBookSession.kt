@@ -730,6 +730,23 @@ object HearBookSession : GenerationScheduler.Deps {
     }
 
     /**
+     * 按字符偏移跳章：进度条拖动用。先把偏移换算成句号，再走 jumpTo。
+     */
+    suspend fun jumpToOffset(chapter: Int, charOffset: Int, intent: OpenIntent) {
+        val bid = bookId
+        val r = repo
+        if (bid.isEmpty() || r == null) return
+        val sentence = if (chapter == reading.curCh) {
+            reading.sentenceIndexAt(charOffset)
+        } else {
+            val ch = r.readChapter(bid, chapter) ?: return
+            val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
+            ChapterLoader.sentenceIndexAt(parsed.sentenceStarts, charOffset)
+        }
+        jumpTo(chapter, sentence, intent)
+    }
+
+    /**
      * 跳到某章某句：先把目标章的句号换算成字符偏移再落盘，最后开章。
      * 跨章跳转不能只写句号——偏移若为 0，开章会落在章首而不是命中的那句。
      */

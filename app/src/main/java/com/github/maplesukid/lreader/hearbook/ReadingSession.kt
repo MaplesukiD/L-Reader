@@ -55,6 +55,10 @@ class ReadingSession {
     fun offsetOfSentence(sentence: Int): Int =
         curSentenceStarts.getOrElse(sentence) { 0 }
 
+    /** 章内字符偏移 -> 句下标：进度条跨章跳回用 */
+    fun sentenceIndexAt(offset: Int): Int =
+        ChapterLoader.sentenceIndexAt(curSentenceStarts, offset)
+
     fun clearAnchor() {
         anchorBookId = ""
         anchorChapter = -1
