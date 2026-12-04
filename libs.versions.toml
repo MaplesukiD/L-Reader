@@ -43,6 +43,7 @@ hutool = "5.8.19"
 media = "1.5.1"
 desugar = "2.1.5"
 splitties = "3.0.0"
+datastore = "1.1.1"
 
 hanlp = "portable-1.8.6"
 rhino = "1.8.0"
@@ -120,6 +121,7 @@ hutool-crypto = { module = "cn.hutool:hutool-crypto", version.ref = "hutool" }
 hutool-cache = { module = "cn.hutool:hutool-cache", version.ref = "hutool" }
 splitties-appctx = { module = "com.louiscad.splitties:splitties-appctx", version.ref = "splitties" }
 splitties-systemservices = { module = "com.louiscad.splitties:splitties-systemservices", version.ref = "splitties" }
+datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 
 media3-exo = { module = "androidx.media3:media3-exoplayer", version.ref = "media" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media" }

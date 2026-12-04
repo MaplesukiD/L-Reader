@@ -189,6 +189,9 @@ dependencies {
     implementation(libs.bundles.room)
     ksp(libs.roomCompiler)
 
+    // 界面/听书设置：DataStore Preferences（老 hearbook_progress SP 自动迁移进来）
+    implementation(libs.datastore.preferences)
+
 
     implementation(libs.splitties.systemservices)
     implementation(libs.juniversalchardet)
