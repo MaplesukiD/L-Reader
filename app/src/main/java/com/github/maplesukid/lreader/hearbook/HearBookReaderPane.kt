@@ -473,8 +473,7 @@ internal fun ReaderPane(
         val h = viewportH
         val gapPx = with(densityNow) { paraGap.dp.toPx() }
         withContext(Dispatchers.Default) {
-            val head = readerTextStyle(fontSize, lineHeight, fontFamily)
-            val body = head.copy(textIndent = TextIndent.None)
+            val styles = paginateStyles(fontSize, lineHeight, fontFamily)
             // 只预排当前章和下一章：页脚估算已经够用，不必每次重排 4 章
             val from = reader.chapter.coerceIn(0, (b.chapters.size - 1).coerceAtLeast(0))
             val to = minOf(from + 1, b.chapters.size - 1)
@@ -482,11 +481,23 @@ internal fun ReaderPane(
                 if (ChapterPages.has(bookId, i)) continue
                 val ch = HearBookSession.readChapterForPrefetch(bookId, i) ?: continue
                 val (sents, paras) = TxtParser.splitByParagraph(ch.content)
-                val pages = paginate(
-                    sentences = sents, paras = paras, measurer = measurer,
-                    styleHead = head, styleBody = body,
-                    widthPx = w, heightPx = h, blockGapPx = gapPx,
+                // 标题也要传：标题占预算，漏传会导致预排页数比实际多。
+                // 标题用 splitChapterTitle 处理过，和正文 PagedReader 传的必须完全一致，
+                // 否则 key 对不上，预排的结果进不了缓存、等于白算。
+                val title = splitChapterTitle(ch.title)
+                val key = PagerCache.key(
+                    i, sents, paras, fontSize, lineHeight, paraGap,
+                    fontFamily, w.toInt(), h.toInt(), title,
                 )
+                val pages = PagerCache.getOrPut(key) {
+                    paginate(
+                        sentences = sents, paras = paras, measurer = measurer,
+                        styleHead = styles.head, styleBody = styles.body,
+                        widthPx = w, heightPx = h, blockGapPx = gapPx,
+                        title = title,
+                        titleStyle = styles.title,
+                    )
+                }
                 ChapterPages.put(bookId, i, pages.size)
                 HearBookSession.bumpPageCount()
             }

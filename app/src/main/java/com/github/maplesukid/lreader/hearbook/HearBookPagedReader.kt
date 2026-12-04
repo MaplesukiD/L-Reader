@@ -149,22 +149,11 @@ fun PagedReader(
         //     否则测出来的高度比实际矮，每页底部会漏 1~2 行。
         // 每个文本块上下各半个段距 = 整整一个段距（Compose 的 padding 不折叠）
         val blockGapPx = with(density) { paraGap.dp.toPx() }
-        // 章节标题样式：正文字号 +2sp、加粗、无首行缩进
-        val titleStyle = readerTextStyle(fontSize, lineHeight, fontFamily).copy(
-            fontSize = (fontSize + 2).sp,
-            fontWeight = FontWeight.SemiBold,
-            textIndent = TextIndent.None,
-        )
-        // 标题占掉的高度（文本高 + 一份整段距），只从第一页预算里扣
-        val titleHeightPx = if (chapterTitle.isBlank()) 0f else {
-            with(density) {
-                measurer.measure(
-                    text = AnnotatedString(chapterTitle),
-                    style = titleStyle,
-                    constraints = Constraints(maxWidth = widthPx.toInt().coerceAtLeast(1)),
-                ).size.height + blockGapPx
-            }
+        // 三件套样式只建一次：测量和渲染用同一组对象
+        val styles = remember(fontSize, lineHeight, fontFamily) {
+            paginateStyles(fontSize, lineHeight, fontFamily)
         }
+        val titleStyle = styles.title
         val paginateKey = remember(
             chapter, sentences, paras, fontSize, lineHeight, paraGap, fontFamily, widthPx, heightPx,
             chapterTitle,
@@ -186,13 +175,13 @@ fun PagedReader(
                         paras = paras,
                         measurer = measurer,
                         // 段落首句带 2 字缩进，跨页续段不带——和 renderPageParagraphs 规则一致
-                        styleHead = readerTextStyle(fontSize, lineHeight, fontFamily),
-                        styleBody = readerTextStyle(fontSize, lineHeight, fontFamily)
-                            .copy(textIndent = TextIndent.None),
+                        styleHead = styles.head,
+                        styleBody = styles.body,
                         widthPx = widthPx,
                         heightPx = heightPx,
                         blockGapPx = blockGapPx,
-                        titleHeightPx = titleHeightPx,
+                        title = chapterTitle,
+                        titleStyle = styles.title,
                     )
                 }
             }
@@ -579,6 +568,72 @@ internal data class PageSpan(
     val sentenceRange: IntRange get() = startSentence..endSentence
 }
 
+/**
+ * 一页内按段落分块：连续且同属一段的片段拼成一个渲染块。
+ * 渲染端（每块一个 Text）和自检测试共用这一份分组，
+ * 分组规则改了两边一起变，不会"测的"和"画的"各说各话。
+ */
+internal data class PageBlock(
+    val spans: List<PageSpan>,
+    val paraIdx: Int,
+    /** 只有段落真正的首句（且从第 0 字符开始）才带首行缩进，跨页续块不带 */
+    val isHead: Boolean,
+)
+
+internal fun groupPageBlocks(
+    pageSpans: List<PageSpan>,
+    paras: List<IntRange>,
+): List<PageBlock> {
+    val paraOf = HashMap<Int, Int>(paras.size * 4)
+    paras.forEachIndexed { idx, r -> for (s in r) paraOf[s] = idx }
+    val out = mutableListOf<PageBlock>()
+    var curBlock = mutableListOf<PageSpan>()
+    var curPara = -1
+    fun flush() {
+        if (curBlock.isNotEmpty()) {
+            val first = curBlock.first()
+            val isHead = paras.getOrNull(curPara)?.first == first.startSentence &&
+                first.startChar == 0
+            out.add(PageBlock(curBlock, curPara, isHead))
+        }
+    }
+    for (sp in pageSpans) {
+        val pi = paraOf[sp.startSentence] ?: -1
+        if (pi != curPara) {
+            flush()
+            curBlock = mutableListOf()
+            curPara = pi
+        }
+        curBlock.add(sp)
+    }
+    flush()
+    return out
+}
+
+/** 分页三件套样式：首句缩进 / 续块无缩进 / 标题，测量和渲染共用同一组对象 */
+internal data class PaginateStyles(
+    val head: TextStyle,
+    val body: TextStyle,
+    val title: TextStyle,
+)
+
+internal fun paginateStyles(
+    fontSize: Int,
+    lineHeight: Int,
+    fontFamily: FontFamily,
+): PaginateStyles {
+    val head = readerTextStyle(fontSize, lineHeight, fontFamily)
+    return PaginateStyles(
+        head = head,
+        body = head.copy(textIndent = TextIndent.None),
+        title = head.copy(
+            fontSize = (fontSize + 2).sp,
+            fontWeight = FontWeight.SemiBold,
+            textIndent = TextIndent.None,
+        ),
+    )
+}
+
 /** 片段文本 */
 internal fun spanText(sp: PageSpan, sentences: List<String>): String {
     if (sp.startSentence == sp.endSentence) {
@@ -618,8 +673,12 @@ private fun spansOfAbs(
     return out
 }
 
-/** 分页结果缓存：同一章 + 同一套排版参数只算一次。 */
-private object PagerCache {
+/**
+ * 分页结果缓存：同一章 + 同一套排版参数只算一次。
+ * 后台预排版（ReaderPane）和正文（PagedReader）走同一个 key：
+ * 预排算完直接入表，进章时命中缓存、首帧即出正文，不再闪"排版中…"。
+ */
+internal object PagerCache {
     private val cache = android.util.LruCache<String, List<List<PageSpan>>>(32)
 
     fun peek(key: String): List<List<PageSpan>>? = cache.get(key)
@@ -643,12 +702,9 @@ private object PagerCache {
         heightPx: Int,
         chapterTitle: String = "",
     ): String {
-        val fingerprint = listOf(
-            sentences.size,
-            sentences.firstOrNull(),
-            sentences.lastOrNull(),
-            paras.size,
-        ).hashCode()
+        // 全量内容哈希：只比首尾句指纹贵一次遍历，
+        // 但绝不会把"同章数、同首尾"的两章当成同一页（之前会误命中）。
+        val fingerprint = 31 * sentences.hashCode() + paras.hashCode()
         // fontFamily 用 identity hashCode：缓存只在进程内，remember 住的族对象是稳定的
         return "$chapter|$fingerprint|$fontSize|$lineHeight|$paraGap|${fontFamily.hashCode()}|$widthPx|$heightPx|$chapterTitle"
     }
@@ -664,7 +720,9 @@ private object PagerCache {
  * 其他规则：
  *  - 段落首句带 2 字缩进，跨页续段不带（和渲染端一致）；
  *  - 每个文本块（段落 / 换页后的续块）算一整个段距，Compose 的 padding 不折叠；
- *  - [titleHeightPx] 是第一页顶部章节标题占掉的高度，只从第一页预算里扣。
+ *  - [title] 是第一页的普通块：和正文块一样，先量高度再占预算，
+ *    不再有调用方单独算好的 `titleHeightPx` 特例（两套估算必然漂移）。
+ *    渲染端画标题用的是同一个 [titleStyle] 对象，量多少画多少。
  */
 internal fun paginate(
     sentences: List<String>,
@@ -675,7 +733,8 @@ internal fun paginate(
     widthPx: Float,
     heightPx: Float,
     blockGapPx: Float,
-    titleHeightPx: Float = 0f,
+    title: String = "",
+    titleStyle: TextStyle = styleHead,
 ): List<List<PageSpan>> {
     val maxWidth = widthPx.toInt().coerceAtLeast(1)
     fun measure(text: String, head: Boolean) = measurer.measure(
@@ -687,8 +746,17 @@ internal fun paginate(
     val out = mutableListOf<List<PageSpan>>()
     var cur = mutableListOf<PageSpan>()
     var used = 0f
-    // 第一页预算减去标题高度，之后恢复
-    var budget = heightPx - titleHeightPx
+    // 第一页预算减去标题块（文本高 + 一整份段距，和渲染端的
+    // Text + 上下各半段距 padding 完全对应），之后恢复整页预算
+    var budget = heightPx
+    if (title.isNotBlank()) {
+        val titleH = measurer.measure(
+            text = AnnotatedString(title),
+            style = titleStyle,
+            constraints = Constraints(maxWidth = maxWidth),
+        ).size.height.toFloat()
+        budget -= titleH + blockGapPx
+    }
 
     fun flush() {
         if (cur.isNotEmpty()) out.add(cur)
@@ -755,6 +823,14 @@ internal fun paginate(
  * 正文统一样式。
  * 阅读（分页）和听书（滚动）必须共用这一份，否则两边字号/行距/缩进会悄悄漂移，
  * 切换模式时正文看起来就会"变样"。
+ *
+ * 两个对齐项是"测量 = 渲染"的关键，缺一不可：
+ * - `includeFontPadding = false`：默认的字体内边距会让实测行高大于样式行高，
+ *   每页底部漏 1~2 行的根因；
+ * - `LineHeightStyle(Center, Trim.None)`：行高对齐方式必须显式固定，
+ *   否则不同机型/版本的默认对齐会让同一套字号量出不同高度。
+ * 测量端（paginate）和两个渲染端（分页块 / 滚动段）都走这个函数，
+ * 所以这里改一处，三处同时生效，不会再漂移。
  */
 internal fun readerTextStyle(
     fontSize: Int,
@@ -765,6 +841,13 @@ internal fun readerTextStyle(
     lineHeight = lineHeight.sp,
     fontFamily = fontFamily,
     textIndent = TextIndent(firstLine = 2.em),
+    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+        alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+        trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.None,
+    ),
+    platformStyle = androidx.compose.ui.text.PlatformTextStyle(
+        includeFontPadding = false,
+    ),
 )
 
 /** 把当前页的片段按段落分块渲染（和滚动模式一模一样的外观） */
@@ -804,34 +887,9 @@ private fun renderPageParagraphs(
         }
         m
     }
-    // 页内按段落分组：连续且同属一段的片段拼一起。
-    // 每个块记一个 isParaHead：只有段落真正的首句（且从第 0 字符开始）才带首行缩进，
-    // 从上一页续过来的块不带（否则跨页段落会出现假缩进，和分页测量也对不上）
-    val blocks = remember(pageSpans, paras) {
-        val paraOf = HashMap<Int, Int>(paras.size * 4)
-        paras.forEachIndexed { idx, r -> for (s in r) paraOf[s] = idx }
-        val out = mutableListOf<Triple<MutableList<PageSpan>, Int, Boolean>>()
-        var curBlock = mutableListOf<PageSpan>()
-        var curPara = -1
-        fun flush() {
-            if (curBlock.isNotEmpty()) {
-                val first = curBlock.first()
-                val isHead = paras.getOrNull(curPara)?.first == first.startSentence && first.startChar == 0
-                out.add(Triple(curBlock, curPara, isHead))
-            }
-        }
-        for (sp in pageSpans) {
-            val pi = paraOf[sp.startSentence] ?: -1
-            if (pi != curPara) {
-                flush()
-                curBlock = mutableListOf()
-                curPara = pi
-            }
-            curBlock.add(sp)
-        }
-        flush()
-        out
-    }
+    // 页内按段落分组：和自检测试用同一份 groupPageBlocks，
+    // 渲染块划分改了，测试会立刻发现（分组不一致 → 高度复算对不上）
+    val blocks = remember(pageSpans, paras) { groupPageBlocks(pageSpans, paras) }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Top) {
         blocks.forEach { (block, paraIdx, isParaHead) ->

@@ -80,6 +80,7 @@ compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeB
 compose-foundation = { module = "androidx.compose.foundation:foundation" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-ui-android = { module = "androidx.compose.ui:ui-android" }
+compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
 
 compose-material3-core = { module = "androidx.compose.material3:material3", version.ref = "material3" }
 compose-material3-winsize = { module = "androidx.compose.material3:material3-window-size-class" }
