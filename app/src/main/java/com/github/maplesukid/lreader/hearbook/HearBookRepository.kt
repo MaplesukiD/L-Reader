@@ -235,7 +235,7 @@ class HearBookRepository(context: Context) {
     fun groupFile(bookId: String, chapter: Int, group: Int, bucket: String): File =
         File(bucketDir(bookId, chapter, bucket), "$group.wav")
 
-    /** 该章各桶里真实存在的 wav（递归，不含已废弃的桶外散文件） */
+    /** 该章各桶里真实存在的组 wav（递归，不含已废弃的桶外散文件，不含整章合并文件） */
     fun bucketAudioFiles(bookId: String, chapter: Int): List<File> {
         val root = audioDir(bookId, chapter)
         if (!root.isDirectory) return emptyList()
@@ -243,10 +243,57 @@ class HearBookRepository(context: Context) {
         root.listFiles()?.forEach { bucket ->
             if (!bucket.isDirectory || !bucket.name.startsWith("Mp")) return@forEach
             bucket.listFiles()?.forEach { f ->
-                if (f.isFile && f.extension == "wav") out.add(f)
+                if (f.isFile && f.extension == "wav" && f.nameWithoutExtension.toIntOrNull() != null) out.add(f)
             }
         }
         return out.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }
+    }
+
+    /**
+     * 整章合并文件：同桶组 wav 按顺序拼成的单个 wav。
+     * 通知栏/锁屏进度条按"条目"走：单条目播整章，进度条 natural 就是章粒度；
+     * 分组条目时进度条只能看到当前组（几分钟），章还剩多少得自己算。
+     * 文件约定和组文件一样（先写 .tmp 再 rename），读到坏的就当不存在。
+     */
+    fun mergedChapterFile(bookId: String, chapter: Int, bucket: String): File =
+        File(bucketDir(bookId, chapter, bucket), "chapter.wav")
+
+    /** 某组被重写（损坏重合成/换规则）→ 同章合并作废，下次整章齐了再拼 */
+    fun deleteMergedChapter(bookId: String, chapter: Int, bucket: String) {
+        runCatching { mergedChapterFile(bookId, chapter, bucket).delete() }
+    }
+
+    /**
+     * 整章合并：groupCount 个组文件全部有效且格式一致才拼。
+     * 跑在生成线程（调用方已在 IO）：失败返回 0，不抛，调用方继续用分组播放。
+     * 合完复验一次章节完成标记：中途被清缓存/换签名作废的，拼出来的文件直接删掉，
+     * 不能留一个"库里没登记"的孤儿被播放器捡到。
+     * @return 合并后时长 ms，失败返回 0
+     */
+    suspend fun tryMergeChapter(
+        bookId: String,
+        chapter: Int,
+        bucket: String,
+        groupCount: Int,
+        sig: String,
+    ): Int = withContext(Dispatchers.IO) {
+        if (groupCount <= 0) return@withContext 0
+        val files = (0 until groupCount).map { groupFile(bookId, chapter, it, bucket) }
+        if (files.any { !WavUtils.isWavReadable(it) }) return@withContext 0
+        val out = mergedChapterFile(bookId, chapter, bucket)
+        val ms = WavUtils.concatWavs(files, out)
+        if (ms <= 0) {
+            runCatching { out.delete() }
+            return@withContext 0
+        }
+        if (!isChapterReady(bookId, chapter, sig)) {
+            // 合并这会儿功夫章被作废了（清缓存/签名变了）：孤儿不能留
+            runCatching { out.delete() }
+            return@withContext 0
+        }
+        bumpAudioGeneration()
+        HearBookLog.info("音频", "第 ${chapter + 1} 章已合并为单个文件（${ms / 1000} 秒）")
+        ms
     }
 
     /** 该章最近用过的桶（按目录修改时间）；导出/管理页用它定位"当前"音色 */

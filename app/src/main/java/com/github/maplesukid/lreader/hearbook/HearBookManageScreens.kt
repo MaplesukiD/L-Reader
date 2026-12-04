@@ -414,8 +414,9 @@ fun exportChapterAudio(
 ): ExportedAudio? = runCatching {
     // 只导出最近用过的桶（当前音色/引擎）：多桶混拼是不同声音的乱烩
     val bucket = repo.newestBucket(bookId, chapter) ?: return null
+    // 整章合并文件不参拼：它本身就是各组的拼接物，拼进去会放两遍
     val files = repo.bucketDir(bookId, chapter, bucket).listFiles()
-        ?.filter { it.isFile && it.extension == "wav" && it.length() > 44 }
+        ?.filter { it.isFile && it.extension == "wav" && it.length() > 44 && it.nameWithoutExtension.toIntOrNull() != null }
         ?.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }
     if (files.isNullOrEmpty()) return null
 

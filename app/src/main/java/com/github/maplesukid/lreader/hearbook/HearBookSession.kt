@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.github.maplesukid.tts.local.TtsModels
+import java.io.File
+import kotlin.math.abs
 
 /**
  * 听书会话：进程级单例，音频状态不依赖 Composable。
@@ -310,7 +312,48 @@ object HearBookSession : GenerationScheduler.Deps {
         durations = curDurations,
         charOffsets = curCharOffsets,
         ranges = curRanges,
+        sampledStarts = playback.sampledStarts,
     )
+
+    /** 整章合并文件的内存表示：文件 + 各组起始毫秒前缀和 */
+    private data class MergedAudio(val file: File, val prefix: List<Int>)
+
+    /**
+     * 整章合并播放入口：全部组有效 + 合并文件校验通过才用。
+     * 校验三件套：组元信息齐（durMs 全 >0）+ 磁盘组文件全在 +
+     * 合并时长 ≈ 组时长和（容差只盖毫秒舍入，组被重写过的差得远，直接判过期删掉）。
+     * 老章（整章早就齐了但没合并文件）：后台补拼一个，这次打开仍用分组播。
+     */
+    private fun useMergedChapter(
+        bid: String,
+        chapter: Int,
+        bucket: String,
+        groupCount: Int,
+        info: HearBookRepository.ChapterAudioInfo,
+    ): MergedAudio? {
+        val r = repo ?: return null
+        val metas = info.metas
+        if (metas.size != groupCount || metas.any { it.durMs <= 0 }) return null
+        if (metas.indices.any { !info.existing.contains(it) }) return null
+        val mergedFile = r.mergedChapterFile(bid, chapter, bucket)
+        if (!mergedFile.isFile) {
+            scope.launch { runCatching { r.tryMergeChapter(bid, chapter, bucket, groupCount, sig) } }
+            return null
+        }
+        val total = metas.sumOf { it.durMs.toLong() }
+        val ms = WavUtils.durationMsOf(mergedFile).toLong()
+        if (ms <= 0 || abs(ms - total) > maxOf(500L, groupCount * 2L)) {
+            runCatching { mergedFile.delete() }
+            return null
+        }
+        val prefix = ArrayList<Int>(groupCount)
+        var acc = 0
+        for (m in metas) {
+            prefix.add(acc)
+            acc += m.durMs
+        }
+        return MergedAudio(mergedFile, prefix)
+    }
 
     val isInited: Boolean get() = repo != null
 
@@ -699,7 +742,25 @@ object HearBookSession : GenerationScheduler.Deps {
             // 然后定位过去。pendingSeek 的目标还没生成就不清，等 onGroupReady 到了再跳。
             val want = pendingSeek
             val key = HearBookPlayer.keyOf(bid, chapter)
-            if (want != null) {
+            val merged = useMergedChapter(bid, chapter, bucket, ranges.size, info)
+            if (merged != null) {
+                // 整章合并：单条目播整章，通知栏/锁屏进度条 natural 就是章粒度，可拖。
+                // 起点按同一前缀和换算：pendingSeek 落目标组内，平时落 playBase 组起点。
+                // （合并有效的充要条件就是全部组都在，want 目标一定在范围内）
+                val startMs = if (want != null) {
+                    pendingSeek = null
+                    val g = want.first.coerceIn(merged.prefix.indices)
+                    (merged.prefix[g] + want.second).toLong()
+                } else {
+                    merged.prefix.getOrElse(playBase.coerceIn(merged.prefix.indices)) { 0 }.toLong()
+                }
+                player?.openChapterMerged(key, merged.file, curMediaMeta, merged.prefix, startMs)
+                if (want != null) {
+                    player?.play()
+                    ensureService()
+                    _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
+                }
+            } else if (want != null) {
                 val idx = want.first - playBase
                 if (idx in 0 until loadedCount) {
                     pendingSeek = null
@@ -712,6 +773,26 @@ object HearBookSession : GenerationScheduler.Deps {
                 }
             } else {
                 player?.openChapter(key, chapterFiles, curMediaMeta, 0, 0)
+            }
+
+            // 句起点采样：后台从组 wav 能量包络里量每句起点，高亮/从句播直接用。
+            // 开章不同步等：先线性顶着，量出来自动换更准的（snapshot 每次现取）。
+            // 合并播不影响：采样对象是组文件，合并只是换了条目组织，音频是同一批
+            playback.sampledStarts = emptyMap()
+            scope.launch(Dispatchers.IO) {
+                val map = HashMap<Int, IntArray>()
+                for (g in ranges.indices) {
+                    if (bookId != bid || !reading.isCurrentOpen(openGen)) break
+                    val n = ranges[g].last - ranges[g].first + 1
+                    if (n <= 0) continue
+                    val f = r.groupFile(bid, chapter, g, bucket)
+                    if (!f.isFile) continue
+                    val pcm = WavUtils.readPcmData(f) ?: continue
+                    WavUtils.sentenceStartMs(pcm, n)?.let { map[g] = it }
+                }
+                if (bookId == bid && reading.isCurrentOpen(openGen)) {
+                    playback.sampledStarts = map
+                }
             }
 
             if (!hearOn) {
@@ -846,15 +927,17 @@ object HearBookSession : GenerationScheduler.Deps {
     fun playFromSentence(sentence: Int) {
         val groups = curRanges
         if (groups.isEmpty()) return
-        // 句级定位：该句之前累计字数占整组字数的比例，估成组内毫秒
         val g = TxtParser.groupIndexOf(groups, sentence)
-        val offs = curCharOffsets.getOrNull(g)
         val idx = sentence - groups[g].first
-        val charsBefore = offs?.getOrNull(idx) ?: 0
-        val groupChars = offs?.lastOrNull() ?: 0
-        val durMs = curDurations.getOrNull(g) ?: 0
-        val offsetMs = if (groupChars > 0 && durMs > 0)
-            (durMs.toLong() * charsBefore / groupChars).toInt() else 0
+        // 有采样起点就直接用（量出来的，不要估的）；没有回退字数比例
+        val offsetMs = playback.sampledStarts[g]?.getOrNull(idx) ?: run {
+            val offs = curCharOffsets.getOrNull(g)
+            val charsBefore = offs?.getOrNull(idx) ?: 0
+            val groupChars = offs?.lastOrNull() ?: 0
+            val durMs = curDurations.getOrNull(g) ?: 0
+            if (groupChars > 0 && durMs > 0)
+                (durMs.toLong() * charsBefore / groupChars).toInt() else 0
+        }
         playFromGroup(g, offsetMs)
     }
 

@@ -350,6 +350,8 @@ class GenerationScheduler(
                         runCatching { file.delete() }
                         return
                     }
+                    // 该组刚重写：同章整章合并已过期，先删掉，整章齐了再重拼
+                    r.deleteMergedChapter(bid, ch, bucket)
                     HearBookLog.info(
                         "合成",
                         "第${ch + 1}章 组${i + 1}/$total ${chars}字 " +
@@ -378,6 +380,11 @@ class GenerationScheduler(
                 r.markChapterReady(bid, ch, mySig)
                 playback.markReady(ch)
                 markReady(ch, myGen, bid, mySig)
+                // 整章齐了：后台拼成单个文件（通知栏进度条按条目走，单条目就是章粒度）。
+                // 拼失败不影响：下次打开仍用分组播，只是不触发合并模式
+                if (taskQueue.generation() == myGen && deps.bookId == bid) {
+                    r.tryMergeChapter(bid, ch, bucket, total, mySig)
+                }
             } else {
                 // 跳段生成：本章不完整，标记回"未完成"，下次从头补
                 playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.QUEUED)

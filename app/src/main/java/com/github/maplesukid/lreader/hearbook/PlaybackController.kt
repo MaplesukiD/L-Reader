@@ -32,6 +32,7 @@ class PlaybackController {
         val durations: List<Int>,
         val charOffsets: List<IntArray>,
         val ranges: List<IntRange>,
+        val sampledStarts: Map<Int, IntArray> = emptyMap(),
     )
 
     val state: MutableStateFlow<HearBookSession.PlayState> =
@@ -63,6 +64,13 @@ class PlaybackController {
 
     /** 每组时长（ms），索引与组号对齐 */
     @Volatile var durations: List<Int> = emptyList()
+
+    /**
+     * 每组每句起始毫秒采样表（组号 → 起点数组，长度 = 该组句数），对不上就没条目。
+     * 开章后后台从组 wav 能量包络里量出来；没量出来之前高亮走线性插值。
+     * 整章合并播也不影响：合并只是换了条目组织，组音频文件还是同一批。
+     */
+    @Volatile var sampledStarts: Map<Int, IntArray> = emptyMap()
 
     /** 本章锁屏/通知栏元数据：书 · 章，封面走 book/cover.jpg */
     @Volatile var mediaMeta: MediaMetadata? = null
@@ -112,16 +120,21 @@ class PlaybackController {
 
         val group = snap.playBase + mediaIndex
         val durations = snap.durations
-        // 句级高亮：已播时长占该组时长的比例，换算成组内字数位置
+        // 句级高亮：优先用组 wav 里量出来的每句起点（停顿处不漂）；
+        // 没量出来（后台还没算完/对不上）回退线性插值
         val dur = durations.getOrNull(group) ?: 0
         val offs = snap.charOffsets.getOrNull(group)
         val ranges = snap.ranges
         var sentence = -1
-        if (dur > 0 && offs != null && offs.size > 1) {
+        val sampled = snap.sampledStarts[group]
+        val r = ranges.getOrNull(group)
+        if (sampled != null && r != null && sampled.size == r.last - r.first + 1 && sampled.isNotEmpty()) {
+            val k = sampled.indexOfLast { it <= pos }.coerceIn(0, sampled.size - 1)
+            sentence = r.first + k
+        } else if (dur > 0 && offs != null && offs.size > 1 && r != null) {
             val charPos = (pos.toLong() * offs.last() / dur).toInt()
             val k = offs.indexOfLast { it <= charPos }.coerceIn(0, offs.size - 2)
-            val r = ranges.getOrNull(group)
-            if (r != null) sentence = r.first + k
+            sentence = r.first + k
         }
         // 组之前的时长和只在换组时重算（组内Tick不重算）
         var baseMs = st.groupBaseMs
