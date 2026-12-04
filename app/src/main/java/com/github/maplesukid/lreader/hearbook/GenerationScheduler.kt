@@ -315,7 +315,9 @@ class GenerationScheduler(
                 val file = r.groupFile(bid, ch, i)
                 val text = range.joinToString("") { sentences.getOrNull(it) ?: "" }
                 val chars = text.length
-                val exists = r.isAudioFileOk(file)
+                // 文件有效性用 WAV 头校验（替代原来的长度启发式）：
+                // 截断/无头文件在这里就判坏，后面当缺失重合成，不会混进播放列表播到一半炸
+                val exists = WavUtils.isWavReadable(file)
 
                 // 跳段：用户从第 startFrom 组开始听，前面的组不生成；占位保持下标对齐
                 if (!exists && i < startFrom) {
@@ -326,7 +328,12 @@ class GenerationScheduler(
                 val t0 = SystemClock.elapsedRealtime()
                 val durMs: Int = if (exists) {
                     saved?.getOrNull(i)?.durMs?.takeIf { it > 0 }
-                        ?: WavUtils.durationMsOf(file, t.sampleRate)
+                        ?: WavUtils.durationMsOf(file).also {
+                            // 存在但头非法（截断/无头）：当缺失处理，下面 haveAudio 不计数，
+                            // 章不会被标"完成"，下次打开重验；文件本身由播放器解码时报错兜底。
+                            // （isAudioFileOk 已用同一套解析挡过，能到这里的极少）
+                            if (it <= 0) HearBookLog.warn("合成", "第${ch + 1}章 组${i + 1} 音频头异常，已按缺失处理")
+                        }
                 } else if (text.isBlank()) {
                     WavUtils.writeSilence(file, t.sampleRate, 250)
                     250

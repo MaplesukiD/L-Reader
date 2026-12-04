@@ -646,7 +646,11 @@ object HearBookSession : GenerationScheduler.Deps {
 
             // 一次读盘拿全（_sig + groups.json + 组文件），不再各自读一遍
             val info = r.loadChapterAudio(bookId, chapter, sig)
-            curDurations = ranges.indices.map { i -> info.metas.getOrNull(i)?.durMs ?: 0 }
+            // 缺失/异常时长按字数插值补齐（只影响高亮与总时长显示，不写库）：
+            // 跳段占位组（chars=0）自然保持 0，不会被估出奇怪的值
+            val charCounts = ranges.map { rg -> rg.sumOf { sents.getOrNull(it)?.length ?: 0 } }
+            val rawDurs = ranges.indices.map { i -> info.metas.getOrNull(i)?.durMs ?: 0 }
+            curDurations = WavUtils.resolveDurations(charCounts, rawDurs)
             generatedCount = info.generated
             r.touchChapter(bookId, chapter)
 
