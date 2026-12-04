@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -46,7 +47,8 @@ import java.io.RandomAccessFile
 
 @Composable
 fun HearBookQueueScreen() {
-    val tasks by HearBookSession.tasks.collectAsState()
+    val vm: HearBookViewModel = viewModel()
+    val tasks by vm.tasks.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
         PageTitle("生成队列")
@@ -146,6 +148,7 @@ private suspend fun scanAllAudio(repo: HearBookRepository): List<AudioItem> {
 
 @Composable
 fun HearBookAudioScreen() {
+    val vm: HearBookViewModel = viewModel()
     val context = LocalContext.current
     val repo = remember { HearBookRepository(context) }
     val scope = rememberCoroutineScope()
@@ -212,9 +215,9 @@ fun HearBookAudioScreen() {
                 onConfirm = {
                     confirmClearAll = false
                     scope.launch {
-                        HearBookSession.quiesceAudioTasks()
+                        vm.quiesceAudioTasks()
                         withContext(Dispatchers.IO) { repo.clearAllAudio() }
-                        HearBookSession.clearAudioState()
+                        vm.clearAudioState()
                         reload()
                         tip = "已清空所有音频"
                     }
@@ -265,7 +268,7 @@ fun HearBookAudioScreen() {
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.clickable {
-                                    HearBookSession.playBookChapter(item.bookId, item.chapter)
+                                    vm.playBookChapter(item.bookId, item.chapter)
                                     tip = "开始播放《${item.bookName}》第 ${item.chapter + 1} 章"
                                 }
                             )
@@ -324,11 +327,11 @@ fun HearBookAudioScreen() {
                 onConfirm = {
                     pendingDelete = null
                     scope.launch {
-                        HearBookSession.quiesceAudioTasks()
+                        vm.quiesceAudioTasks()
                         withContext(Dispatchers.IO) {
                             repo.clearChapterAudio(del.bookId, del.chapter)
                         }
-                        HearBookSession.clearAudioState()
+                        vm.clearAudioState()
                         reload()
                         tip = "已删除《${del.bookName}》第 ${del.chapter + 1} 章音频"
                     }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -28,6 +29,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ReadingStatsTracker(bookId: String) {
+    val vm: HearBookViewModel = viewModel()
     val context = LocalContext.current
     val progress = remember { HearBookProgress(context) }
     val scope = rememberCoroutineScope()
@@ -35,7 +37,7 @@ fun ReadingStatsTracker(bookId: String) {
     var screenActive by remember { mutableStateOf(true) }
     var lastTick by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
 
-    val playState by HearBookSession.play.collectAsState()
+    val playState by vm.play.collectAsState()
     // 结算函数会被 15s 循环和 lifecycle 长期持有，必须读最新值而不是首次组合的闭包
     val playingNow = androidx.compose.runtime.rememberUpdatedState(playState.playing)
 

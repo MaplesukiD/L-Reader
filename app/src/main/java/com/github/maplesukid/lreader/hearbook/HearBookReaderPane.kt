@@ -137,6 +137,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -252,8 +253,9 @@ internal fun ReaderPane(
     /** 二级页是否打开：打开时音量键交还系统，不再翻页 */
     contentBlocked: Boolean = false,
 ) {
+    val vm: HearBookViewModel = viewModel()
     // 播放状态只让正文自己订阅：放顶层会跟着每句播放位置重跑整个页面
-    val play by HearBookSession.play.collectAsState()
+    val play by vm.play.collectAsState()
     // 设置单一来源：各页面不再镜像 remember，设置页改了这里自动跟
     val settingsContext = LocalContext.current
     val settings = remember(settingsContext) { AppSettings.get(settingsContext) }
@@ -304,7 +306,7 @@ internal fun ReaderPane(
     val themeIdx by settings.readTheme.collectAsState()
     val fontIdx by settings.readFont.collectAsState()
     // 倍速从会话读：抽屉里改了这里要跟着变，不再镜像一份
-    val speed by HearBookSession.speed.collectAsState()
+    val speed by vm.speed.collectAsState()
     val readMode by settings.readMode.collectAsState()
     // 搜索框开关：旋转后保持打开（查询词在对话框内部同样 rememberSaveable）
     var showSearch by rememberSaveable { mutableStateOf(false) }
@@ -316,7 +318,7 @@ internal fun ReaderPane(
     var annotations by remember { mutableStateOf(emptyList<HearAnnotation>()) }
     /** 当前章保存到第几句：LaunchedEffect 异步读，组合期不查库 */
     var savedSentence by remember(bookId, reader.chapter) {
-        mutableStateOf(HearBookSession.anchorFor(reader.chapter) ?: 0)
+        mutableStateOf(vm.anchorFor(reader.chapter) ?: 0)
     }
     var jumpTick by remember(reader.chapter) { mutableStateOf(0) }
     /** 搜索跳转后短暂锁住锚点：别让滚动位置的段首立刻覆盖精确句号 */
@@ -343,7 +345,7 @@ internal fun ReaderPane(
     }
 
     // ===== 阅读进度：第几章 / 全书百分比 / 约剩多久 =====
-    val bookMeta = HearBookSession.book.collectAsState().value
+    val bookMeta = vm.book.collectAsState().value
     val totalChapters = bookMeta?.chapters?.size ?: 0
     val sentenceCount = reader.sentences.size.coerceAtLeast(1)
     val posInChapter = when {
@@ -389,7 +391,7 @@ internal fun ReaderPane(
     val chapterTitles = remember(bookMeta) {
         bookMeta?.chapters?.map { it.title } ?: emptyList()
     }
-    val sleepNow = HearBookSession.sleepMinutes.collectAsState()
+    val sleepNow = vm.sleepMinutes.collectAsState()
     // 组内播放位置：单独一条流，只有抽屉进度滑块订阅，不触发正文重组
 
     val palette = READ_THEMES[themeIdx.coerceIn(0, READ_THEMES.size - 1)]
@@ -424,7 +426,7 @@ internal fun ReaderPane(
 
     // 进章定位
     LaunchedEffect(reader.chapter) {
-        val saved = HearBookSession.anchorFor(reader.chapter)
+        val saved = vm.anchorFor(reader.chapter)
             ?: progress.textProgress(bookId)?.takeIf { it.first == reader.chapter }?.second
             ?: 0
         savedSentence = saved
@@ -511,7 +513,7 @@ internal fun ReaderPane(
                 .drop(1)   // 丢掉首帧，避免覆盖已保存的位置
                 .debounce(500)
                 .collect { s ->
-                    if (!holdAnchor) HearBookSession.saveReadingPosition(reader.chapter, s)
+                    if (!holdAnchor) vm.saveReadingPosition(reader.chapter, s)
                 }
         } else {
             snapshotFlow { listState.firstVisibleItemIndex }
@@ -520,7 +522,7 @@ internal fun ReaderPane(
                     if (holdAnchor) return@collect
                     val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
                     else listOf(0 until reader.sentences.size)
-                    HearBookSession.saveReadingPosition(reader.chapter, ps.getOrNull(item)?.first ?: 0)
+                    vm.saveReadingPosition(reader.chapter, ps.getOrNull(item)?.first ?: 0)
                 }
         }
     }
@@ -539,24 +541,24 @@ internal fun ReaderPane(
     // 否则切走后按音量键会被吞掉（Activity 还以为阅读页在消费）。
     // 放这里是因为 sheetOpen/viewportH 在上面才声明。
     DisposableEffect(showSearch, sheetOpen, selectionActive, contentBlocked) {
-        HearBookSession.volumeKeysArmed =
+        vm.volumeKeysArmed =
             !showSearch && !sheetOpen && !selectionActive && !contentBlocked
-        onDispose { HearBookSession.volumeKeysArmed = false }
+        onDispose { vm.volumeKeysArmed = false }
     }
 
     // 滚动模式音量键翻页：一次滚一屏（分页模式由 PagedReader 自己消费同一份请求）
     LaunchedEffect(isPaged) {
         if (isPaged) return@LaunchedEffect
-        HearBookSession.pageTurnRequests.collect { dir ->
+        vm.pageTurnRequests.collect { dir ->
             runCatching { listState.scrollBy(dir * viewportH) }
         }
     }
-    val pageCountTick by HearBookSession.pageCountTick.collectAsState()
+    val pageCountTick by vm.pageCountTick.collectAsState()
     // 本章页数入表 + 通知页脚刷新
     val onChapterPageCount: (Int) -> Unit = { count ->
         if (count > 0) {
             ChapterPages.put(bookId, reader.chapter, count)
-            HearBookSession.bumpPageCount()
+            vm.bumpPageCount()
         }
     }
     // 打开书籍后后台静默分页最前几章填表：不显示任何"计算中"，用户无感
@@ -576,7 +578,7 @@ internal fun ReaderPane(
             val to = minOf(from + 1, b.chapters.size - 1)
             for (i in from..to) {
                 if (ChapterPages.has(bookId, i)) continue
-                val ch = HearBookSession.readChapterForPrefetch(bookId, i) ?: continue
+                val ch = vm.readChapterForPrefetch(bookId, i) ?: continue
                 val (sents, paras) = TxtParser.splitByParagraph(ch.content)
                 // 标题也要传：标题占预算，漏传会导致预排页数比实际多。
                 // 标题用 splitChapterTitle 处理过，和正文 PagedReader 传的必须完全一致，
@@ -596,14 +598,14 @@ internal fun ReaderPane(
                     )
                 }
                 ChapterPages.put(bookId, i, pages.size)
-                HearBookSession.bumpPageCount()
+                vm.bumpPageCount()
             }
         }
     }
     // 排版参数变化 → 页数表作废（下次翻章/进章自然重算，同样是流式）
     LaunchedEffect(fontSize, lineHeight, paraGap, fontIdx, fontPath, readMode) {
         ChapterPages.clear(bookId)
-        HearBookSession.bumpPageCount()
+        vm.bumpPageCount()
     }
     // 页头标题：把「第X章」编号和章节名拆开，中间空一格
     val headerTitle = remember(reader.title) { splitChapterTitle(reader.title) }
@@ -685,9 +687,9 @@ internal fun ReaderPane(
             if (SystemClock.elapsedRealtime() - lastUserScrollAt < 3000) continue
             // 到章尾：自动接下一章，而不是原地空转
             if (!listState.canScrollForward) {
-                val total = HearBookSession.book.value?.chapters?.size ?: 0
+                val total = vm.book.value?.chapters?.size ?: 0
                 if (reader.chapter + 1 < total) {
-                    HearBookSession.openChapterForReading(reader.chapter + 1)
+                    vm.openChapterForReading(reader.chapter + 1)
                 }
                 return@LaunchedEffect
             }
@@ -743,7 +745,7 @@ internal fun ReaderPane(
         val s = sent.coerceIn(0, maxOf(0, reader.sentences.size - 1))
         holdAnchor = true
         paneScope.launch {
-            HearBookSession.saveReadingPosition(reader.chapter, s)
+            vm.saveReadingPosition(reader.chapter, s)
             if (isPaged) {
                 savedSentence = s
                 jumpTick++
@@ -850,10 +852,10 @@ internal fun ReaderPane(
                             if (reader.chapter > 0) {
                                 if (hearMode) {
                                     // 听书中：切章要连播放一起换，否则文字走了声音还在原章
-                                    HearBookSession.open(reader.chapter - 1, HearBookSession.OpenIntent.Listen(0))
+                                    vm.open(reader.chapter - 1, HearBookSession.OpenIntent.Listen(0))
                                 } else {
                                     // 切上一章：看它的结尾，不是开头
-                                    HearBookSession.openChapterForReading(
+                                    vm.openChapterForReading(
                                         reader.chapter - 1,
                                         atEnd = true
                                     )
@@ -866,12 +868,12 @@ internal fun ReaderPane(
                             }
                         },
                         onNextChapter = {
-                            val total = HearBookSession.book.value?.chapters?.size ?: 0
+                            val total = vm.book.value?.chapters?.size ?: 0
                             if (reader.chapter + 1 < total) {
                                 if (hearMode) {
-                                    HearBookSession.open(reader.chapter + 1, HearBookSession.OpenIntent.Listen(0))
+                                    vm.open(reader.chapter + 1, HearBookSession.OpenIntent.Listen(0))
                                 } else {
-                                    HearBookSession.openChapterForReading(reader.chapter + 1)
+                                    vm.openChapterForReading(reader.chapter + 1)
                                 }
                             } else {
                                 android.widget.Toast.makeText(
@@ -1110,7 +1112,7 @@ internal fun ReaderPane(
                                 if (ch == reader.chapter) {
                                     seekToSentence(ReadingProgress.sentenceAtOffset(reader.sentences, off))
                                 } else {
-                                    HearBookSession.jumpToOffset(
+                                    vm.jumpToOffset(
                                         ch, off,
                                         if (hearMode) HearBookSession.OpenIntent.Listen()
                                         else HearBookSession.OpenIntent.Read(),
@@ -1240,7 +1242,7 @@ internal fun ReaderPane(
                 onPlayFrom = {
                     // 从选区起点所在的第一句开始播
                     val si = paras.getOrNull(s0.paragraph)?.first ?: 0
-                    HearBookSession.playFromSentence(si)
+                    vm.playFromSentence(si)
                     clearSelection()
                 },
                 onCancel = { clearSelection() },
@@ -1250,7 +1252,7 @@ internal fun ReaderPane(
 
     if (sheetOpen) {
         // 播放位置只在抽屉打开时订阅：正文不为 4Hz 位置刷新买单
-        val positionMs by HearBookSession.positionMs.collectAsState()
+        val positionMs by vm.positionMs.collectAsState()
         ReaderDrawer(
             hearMode = hearMode,
             readMode = readMode,
@@ -1281,33 +1283,33 @@ internal fun ReaderPane(
             onFontPath = { p -> settings.setFontPath(p) },
             onReadMode = { v -> settings.setReadMode(v) },
             onHearMode = onHearMode,
-            onSpeed = { HearBookSession.setSpeed(it) },
+            onSpeed = { vm.setSpeed(it) },
             onAutoPage = { v -> settings.setAutoPage(v) },
             onAutoPageSec = { v -> settings.setAutoPageSec(v) },
             onAutoScrollSpeed = { v -> settings.setAutoScrollSpeed(v) },
             onOpenChapters = {
                 sheetOpen = false
-                HearBookSession.closeReader()
+                vm.closeReader()
             },
             onSeekChapter = { ch ->
-                HearBookSession.open(
+                vm.open(
                     ch,
                     if (hearMode) HearBookSession.OpenIntent.Listen()
                     else HearBookSession.OpenIntent.Read(),
                 )
             },
-            onTogglePlay = { HearBookSession.togglePlayPause() },
-            onSleep = { m -> HearBookSession.setSleepTimer(m) },
+            onTogglePlay = { vm.togglePlayPause() },
+            onSleep = { m -> vm.setSleepTimer(m) },
             onSkipBrackets = { v ->
                 settings.setSkipBrackets(v)
-                HearBookSession.onAudioOptionChanged()
+                vm.onAudioOptionChanged()
             },
-            onPrevChapter = { HearBookSession.prevChapter() },
-            onNextChapter = { HearBookSession.nextChapter() },
+            onPrevChapter = { vm.prevChapter() },
+            onNextChapter = { vm.nextChapter() },
             onNightToggle = {
                 settings.setReadTheme(if (themeIdx == 2) 0 else 2)
             },
-            onSeekTo = { group, offset -> HearBookSession.seekTo(group, offset) },
+            onSeekTo = { group, offset -> vm.seekTo(group, offset) },
             brightness = brightness,
             onBrightness = { brightness = it },
             orientation = orientation,
@@ -1317,7 +1319,7 @@ internal fun ReaderPane(
             script = bookMeta?.script ?: ScriptConverter.ORIG,
             onScript = { v ->
                 paneScope.launch {
-                    HearBookSession.switchScript(bookId, v)
+                    vm.switchScript(bookId, v)
                     withContext(Dispatchers.Main) {
                         android.widget.Toast.makeText(
                             context,
@@ -1341,7 +1343,7 @@ internal fun ReaderPane(
                 onJump = { ch, sent ->
                     holdAnchor = true
                     if (ch == reader.chapter) {
-                        HearBookSession.saveReadingPosition(ch, sent)
+                        vm.saveReadingPosition(ch, sent)
                         if (isPaged) {
                             // 分页模式：用新起点重建分页器，落到包含该句的那一页
                             savedSentence = sent
@@ -1356,7 +1358,7 @@ internal fun ReaderPane(
                     } else {
                         // 跨章：先按目标章正文换算偏移，否则会落到章首
                         paneScope.launch {
-                            HearBookSession.jumpTo(
+                            vm.jumpTo(
                                 ch, sent,
                                 if (hearMode) HearBookSession.OpenIntent.Listen()
                                 else HearBookSession.OpenIntent.Read(),

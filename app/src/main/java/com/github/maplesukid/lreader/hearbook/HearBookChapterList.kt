@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 
 @Composable
@@ -81,11 +82,12 @@ internal fun ChapterPane(
     onGenerateRest: () -> Unit,
     onStop: () -> Unit,
 ) {
+    val vm: HearBookViewModel = viewModel()
     // 生成进度与播放章在这里订阅：之前放在 HearBookScreen 顶层，
     // 每生成一组就整页重组，正文也跟着白跑
-    val tasks by HearBookSession.tasks.collectAsState()
-    val readySet by HearBookSession.ready.collectAsState()
-    val playingChapter by HearBookSession.playingChapter.collectAsState()
+    val tasks by vm.tasks.collectAsState()
+    val readySet by vm.ready.collectAsState()
+    val playingChapter by vm.playingChapter.collectAsState()
     // 划线列表：和目录同级的一个 tab。进页面/切章后异步读库，保证刚画的线也在
     var annotations by remember(book.id) { mutableStateOf(emptyList<HearAnnotation>()) }
     // 书签列表：和目录同级的第三个 tab
@@ -96,9 +98,9 @@ internal fun ChapterPane(
     // 书架卡片"标注/书签"入口通过 pendingChapterTab 指定首屏，进来消费一次就清零
     var tab by remember(book.id) {
         mutableStateOf(
-            HearBookSession.pendingChapterTab
+            vm.pendingChapterTab
                 .takeIf { it in 0..2 }
-                .also { HearBookSession.pendingChapterTab = -1 } ?: 0
+                .also { vm.pendingChapterTab = -1 } ?: 0
         )
     }
     // 正在写备注的划线：非空时弹出编辑框
@@ -208,7 +210,7 @@ internal fun ChapterPane(
                                         // 跳转到划线所在位置：读一章拿到段落结构，
                                         // 把阅读位置落到起点段的首句，再开章
                                         paneScope.launch {
-                                            val ch = HearBookSession
+                                            val ch = vm
                                                 .readChapterForPrefetch(book.id, an.chapter)
                                             val firstSentence = if (ch != null) {
                                                 val (_, paras) = TxtParser.splitByParagraph(ch.content)
@@ -216,7 +218,7 @@ internal fun ChapterPane(
                                             } else 0
                                             // 跨章必须走 jumpTo：它会先读目标章、把句号换成字符偏移再落盘；
                                             // 直接 saveReadingPosition + open 会把偏移写成 0，落到章首
-                                            HearBookSession.jumpTo(
+                                            vm.jumpTo(
                                                 an.chapter,
                                                 firstSentence,
                                                 if (hearMode) HearBookSession.OpenIntent.Listen()
@@ -334,7 +336,7 @@ internal fun ChapterPane(
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
                                         paneScope.launch {
-                                            HearBookSession.jumpToOffset(
+                                            vm.jumpToOffset(
                                                 bm.chapter, bm.charOffset,
                                                 if (hearMode) HearBookSession.OpenIntent.Listen()
                                                 else HearBookSession.OpenIntent.Read(),

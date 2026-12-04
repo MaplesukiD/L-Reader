@@ -45,6 +45,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.github.maplesukid.lreader.hearbook.HearBookViewModel
 import com.github.maplesukid.compose.widgets.ControlBottomBarVisibility
 import com.github.maplesukid.compose.widgets.rememberA11TouchEnabled
 import com.github.maplesukid.lreader.compose.settings.OtherSettingsScreen
@@ -63,6 +65,7 @@ import kotlinx.coroutines.launch
 )
 @Composable
 fun MainPager() {
+    val vm: HearBookViewModel = viewModel()
     // 旋转/进程重建后回到同一个 tab，而不是一律回书架
     var savedTab by rememberSaveable { mutableIntStateOf(0) }
     val pagerState =
@@ -92,9 +95,9 @@ fun MainPager() {
     ControlBottomBarVisibility(a11yTouchEnabled, scrollBehavior)
 
     // 页面路由：书架 / 目录 / 加载中 / 正文。底栏显隐只看它
-    val route by com.github.maplesukid.lreader.hearbook.HearBookSession.route
+    val route by vm.route
         .collectAsState()
-    val openBookId by com.github.maplesukid.lreader.hearbook.HearBookSession.book
+    val openBookId by vm.book
         .collectAsState()
     // 设置页按返回：有书在读就先回书架，不再直接落到"再按一次退出"
     androidx.activity.compose.BackHandler(

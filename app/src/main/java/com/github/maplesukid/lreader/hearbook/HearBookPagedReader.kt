@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -119,6 +120,7 @@ fun PagedReader(
     /** 分页视口尺寸（px）：上层拿去后台预分页其他章 */
     onViewport: (width: Float, height: Float) -> Unit = { _, _ -> },
 ) {
+    val vm: HearBookViewModel = viewModel()
     val paras = remember(paragraphs, sentences) {
         if (paragraphs.isNotEmpty()) paragraphs
         else if (sentences.isNotEmpty()) listOf(0 until sentences.size)
@@ -318,7 +320,7 @@ fun PagedReader(
 
         // 音量键翻页：Activity.onKeyDown 统一收，焦点在哪都能翻，不再抢 focusRequester
         LaunchedEffect(Unit) {
-            HearBookSession.pageTurnRequests.collect { dir ->
+            vm.pageTurnRequests.collect { dir ->
                 if (pages.isNotEmpty()) goPage.value(dir)
             }
         }

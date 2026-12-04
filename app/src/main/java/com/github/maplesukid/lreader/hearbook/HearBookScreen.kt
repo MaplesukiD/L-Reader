@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,7 +86,7 @@ internal val READ_FONTS = listOf(
 /**
  * 听书/阅读主页（书架 → 目录 → 正文 三级，都在书架 tab 内）
  * - 正文点中间区域 = 呼出抽屉（播放控制 + 阅读设置），长按某句才"从这句播"
- * - 全局开关（听书模式/后台播放/倍速）从 HearBookSession 单一来源读，
+ * - 全局开关（听书模式/后台播放/倍速）从 HearBookViewModel 单一来源读，
  *   不在各页面镜像状态，避免设置页改了书架页不跟着变
  * - 目录长按进多选，章节右侧直接显示百分比和完成标记
  */
@@ -99,14 +100,15 @@ fun HearBookScreen(
     contentBlocked: Boolean = false,
 ) {
     val context = LocalContext.current
-    LaunchedEffect(context) { HearBookSession.init(context) }
+    // ViewModel 构造即 init（拿 application Context），界面不再手动调一次
+    val vm: HearBookViewModel = viewModel()
 
-    val book by HearBookSession.book.collectAsState()
-    val reader by HearBookSession.reader.collectAsState()
+    val book by vm.book.collectAsState()
+    val reader by vm.reader.collectAsState()
     // 单一页面路由：加载/返回/分支都看它，不再拼 book==null/reader==null/openingChapter
-    val route by HearBookSession.route.collectAsState()
-    val voiceLabel by HearBookSession.voice.collectAsState()
-    val status by HearBookSession.status.collectAsState()
+    val route by vm.route.collectAsState()
+    val voiceLabel by vm.voice.collectAsState()
+    val status by vm.status.collectAsState()
 
     val repo = remember { HearBookRepository(context) }
     val progress = remember { HearBookProgress(context) }
@@ -114,8 +116,8 @@ fun HearBookScreen(
 
     // 全局开关一律从会话单一来源读，不再每个页面实例各镜像一份
     // （以前设置页改了书架页不跟着变，就是镜像状态导致的）
-    val hearMode by HearBookSession.hearMode.collectAsState()
-    val bgPlay by HearBookSession.bgPlay.collectAsState()
+    val hearMode by vm.hearMode.collectAsState()
+    val bgPlay by vm.bgPlay.collectAsState()
     // 书架列表：Room Flow 推送，book 变动自动刷新，不再手写 reload。
     // 必须 remember：在组合里直接调 booksFlow() 每次重组都是新 Flow，订阅重启会重查整张表
     val booksFlow = remember(repo) { repo.booksFlow() }
@@ -162,22 +164,22 @@ fun HearBookScreen(
     LaunchedEffect(tab, book?.id) {
         val toSettings = tab == 2 && lastTab != 2
         val leftBook = lastBookId != null && book?.id == null
-        if (toSettings || leftBook) HearBookSession.pause()
+        if (toSettings || leftBook) vm.pause()
         lastTab = tab
         lastBookId = book?.id
     }
 
     // 回到这个页面时重新扫一遍磁盘，刷新"已生成"标记
     LaunchedEffect(Unit) {
-        runCatching { HearBookSession.refreshChapters() }
+        runCatching { vm.refreshChapters() }
     }
 
     // 返回键：正文 → 目录 → 书架，不退出 App。
     // 只有书架 tab 实例注册：设置 tab 也存活着同一份会话状态，
     // 不判 tab 的话在设置页按返回会误关正在读的书
     androidx.activity.compose.BackHandler(enabled = tab == 0 && route != ReadingSession.ReaderRoute.Shelf) {
-        if (route is ReadingSession.ReaderRoute.Reading) HearBookSession.closeReader()
-        else HearBookSession.backToShelf()
+        if (route is ReadingSession.ReaderRoute.Reading) vm.closeReader()
+        else vm.backToShelf()
     }
 
     val notifPerm = rememberLauncherForActivityResult(
@@ -253,7 +255,7 @@ fun HearBookScreen(
                 withContext(Dispatchers.Main) {
                     toast = "已导入「${meta.name}」共 ${meta.chapters.size} 章"
                     reloadReads()
-                    HearBookSession.openBook(meta.id)
+                    vm.openBook(meta.id)
                 }
             } catch (e: CancellationException) {
                 // 用户取消：删掉半成品，别在书架留一本缺章的书
@@ -315,9 +317,9 @@ fun HearBookScreen(
             2 -> HearBookSettingsPane(
                 hearMode = hearMode,
                 bgPlay = bgPlay,
-                onHearMode = { HearBookSession.setHearMode(it) },
+                onHearMode = { vm.setHearMode(it) },
                 onBgPlay = { on ->
-                    HearBookSession.setBgPlay(on)
+                    vm.setBgPlay(on)
                     if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         runCatching { notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
                     }
@@ -350,7 +352,7 @@ fun HearBookScreen(
                     toast = ""
                     scope.launch { progress.touchBook(b.id) }
                     // 点书 = 进目录，不再直接跳正文
-                    HearBookSession.openBook(b.id)
+                    vm.openBook(b.id)
                 },
                 onContinue = { b ->
                     toast = ""
@@ -358,9 +360,9 @@ fun HearBookScreen(
                     // 旁边的「继续」= 直接回到上次读到的地方
                     val last = lastReadMap[b.id]
                     if (last != null) {
-                        HearBookSession.openBookChapter(b.id, last.first)
+                        vm.openBookChapter(b.id, last.first)
                     } else {
-                        HearBookSession.openBook(b.id)
+                        vm.openBook(b.id)
                     }
                 },
                 lastReadOf = { id -> lastReadMap[id] },
@@ -377,7 +379,7 @@ fun HearBookScreen(
                 },
                 onClearAudio = { b ->
                     scope.launch(Dispatchers.IO) {
-                        HearBookSession.quiesceAudioTasks()
+                        vm.quiesceAudioTasks()
                         repo.clearAudio(b.id)
                         withContext(Dispatchers.Main) {
                             toast = "已清掉「${b.name}」的音频"
@@ -401,15 +403,15 @@ fun HearBookScreen(
                         else -> ScriptConverter.HANS
                     }
                     scope.launch(Dispatchers.IO) {
-                        HearBookSession.switchScript(b.id, next)
+                        vm.switchScript(b.id, next)
                         withContext(Dispatchers.Main) {
                             toast = "已切换为${ScriptConverter.label(next)}，旧划线位置可能轻微漂移"
                         }
                     }
                 },
                 onOpenTab = { b, tab ->
-                    HearBookSession.pendingChapterTab = tab
-                    HearBookSession.openBook(b.id)
+                    vm.pendingChapterTab = tab
+                    vm.openBook(b.id)
                 },
             )
             }
@@ -430,7 +432,7 @@ fun HearBookScreen(
                 val b = book
                 if (b == null) ReadingEmptyHint()
                 else {
-                    val readySet by HearBookSession.ready.collectAsState()
+                    val readySet by vm.ready.collectAsState()
                     ChapterPane(
                         book = b,
                         engineLabel = voiceLabel.label,
@@ -446,7 +448,7 @@ fun HearBookScreen(
                                 selectMode = false
                                 selected.clear()
                             } else {
-                                HearBookSession.backToShelf()
+                                vm.backToShelf()
                                 toast = ""
                                 reloadReads()
                                 onSwitchTab(0)
@@ -456,7 +458,7 @@ fun HearBookScreen(
                         onEngineClick = { showEnginePicker = true },
                         onOpenChapter = { ci ->
                             toast = ""
-                            HearBookSession.open(
+                            vm.open(
                                 ci,
                                 if (hearMode) HearBookSession.OpenIntent.Listen()
                                 else HearBookSession.OpenIntent.Read(),
@@ -464,7 +466,7 @@ fun HearBookScreen(
                         },
                         onContinue = { ci ->
                             toast = ""
-                            HearBookSession.open(
+                            vm.open(
                                 ci,
                                 if (hearMode) HearBookSession.OpenIntent.Listen()
                                 else HearBookSession.OpenIntent.Read(),
@@ -486,16 +488,16 @@ fun HearBookScreen(
                             if (selected[ci] == true) selected.remove(ci) else selected[ci] = true
                         },
                         onGenerateSelected = {
-                            HearBookSession.batchChapters(selected.keys.toList())
+                            vm.batchChapters(selected.keys.toList())
                             selected.clear()
                             selectMode = false
                         },
                         onGenerateRest = {
-                            HearBookSession.batchChapters(
+                            vm.batchChapters(
                                 b.chapters.filter { !readySet.contains(it.index) }.map { it.index }
                             )
                         },
-                        onStop = { HearBookSession.cancelBatch() },
+                        onStop = { vm.cancelBatch() },
                     )
                 }
             }
@@ -509,9 +511,9 @@ fun HearBookScreen(
                         hearMode = hearMode,
                         bookId = book?.id ?: "",
                         progress = progress,
-                        onBack = { HearBookSession.closeReader() },
+                        onBack = { vm.closeReader() },
                         onSettings = { },
-                        onHearMode = { HearBookSession.setHearMode(it) },
+                        onHearMode = { vm.setHearMode(it) },
                         contentBlocked = contentBlocked,
                     )
                 }
@@ -526,7 +528,7 @@ fun HearBookScreen(
 
     // ---------------- 朗读音色（Melo / Kokoro，多角色）----------------
     if (showEnginePicker) {
-        var vs by remember { mutableStateOf(HearBookSession.voiceState()) }
+        var vs by remember { mutableStateOf(vm.voiceState()) }
         val curModel = com.github.maplesukid.tts.local.TtsModels.byId(vs.first)
         AlertDialog(
             onDismissRequest = { showEnginePicker = false },
@@ -550,8 +552,8 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        HearBookSession.setVoice(m.id, m.voices.first().id, -1)
-                                        vs = HearBookSession.voiceState()
+                                        vm.setVoice(m.id, m.voices.first().id, -1)
+                                        vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
@@ -579,8 +581,8 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        HearBookSession.setVoice(vs.first, voice.id, vs.third)
-                                        vs = HearBookSession.voiceState()
+                                        vm.setVoice(vs.first, voice.id, vs.third)
+                                        vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
@@ -607,8 +609,8 @@ fun HearBookScreen(
                                     RoundedCornerShape(8.dp)
                                 )
                                 .clickable {
-                                    HearBookSession.setVoice(vs.first, vs.second, -1)
-                                    vs = HearBookSession.voiceState()
+                                    vm.setVoice(vs.first, vs.second, -1)
+                                    vs = vm.voiceState()
                                 }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         )
@@ -626,8 +628,8 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        HearBookSession.setVoice(vs.first, vs.second, voice.id)
-                                        vs = HearBookSession.voiceState()
+                                        vm.setVoice(vs.first, vs.second, voice.id)
+                                        vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
@@ -706,7 +708,7 @@ fun HearBookScreen(
                             repo.renameBook(bookId, name)
                             withContext(Dispatchers.Main) {
                                 // 书架列表由 booksFlow 自动推新，这里只刷新会话里的书名
-                                HearBookSession.refreshBooksOnly()
+                                vm.refreshBooksOnly()
                             }
                         }
                     }

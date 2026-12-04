@@ -11,10 +11,11 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import android.view.KeyEvent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.github.maplesukid.lreader.hearbook.HearBookSession
+import com.github.maplesukid.lreader.hearbook.HearBookViewModel
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -48,6 +49,8 @@ fun Context.asActivity(): Activity {
 
 
 class MainActivity : ComposeActivity() {
+    private val vm: HearBookViewModel by viewModels()
+
     companion object {
         private const val TAG = "MainActivity"
         private val logger = KotlinLogging.logger(TAG)
@@ -56,15 +59,15 @@ class MainActivity : ComposeActivity() {
     /**
      * 音量键翻页：阅读页独占，不再依赖正文里的 focusRequester（搜索框、
      * 二级页打开时焦点在哪都能翻，以前是焦点丢了就失灵）。
-     * 只有阅读页"认领"时才消费（[HearBookSession.volumeKeysArmed]），
+     * 只有阅读页"认领"时才消费（[vm.volumeKeysArmed]），
      * 其他时候交还系统调音量。
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if ((keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) &&
-            HearBookSession.volumeKeysArmed
+            vm.volumeKeysArmed
         ) {
             lifecycleScope.launch {
-                HearBookSession.pageTurnRequests.emit(
+                vm.pageTurnRequests.emit(
                     if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
                 )
             }

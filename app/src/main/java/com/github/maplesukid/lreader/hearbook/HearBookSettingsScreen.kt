@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.github.maplesukid.lreader.utils.requestBatteryWhitelist
 import com.github.maplesukid.lreader.BuildConfig
 import com.github.maplesukid.lreader.compose.SettingsSubPage
@@ -70,6 +71,7 @@ fun HearBookSettingsPane(
 ) {
     val context = LocalContext.current
     val progress = remember { HearBookProgress(context) }
+    val vm: HearBookViewModel = viewModel()
     val settings = remember { AppSettings.get(context) }
     val repo = remember { HearBookRepository(context) }
     val scope = rememberCoroutineScope()
@@ -95,7 +97,7 @@ fun HearBookSettingsPane(
 
     val autoNext by settings.autoNext.collectAsState()
     // 倍速读会话单一来源：抽屉里改了这里要跟着变
-    val speed by HearBookSession.speed.collectAsState()
+    val speed by vm.speed.collectAsState()
     val prefetch by settings.prefetchAhead.collectAsState()
     val pool by settings.poolChapters.collectAsState()
 
@@ -146,7 +148,7 @@ fun HearBookSettingsPane(
                     selected = DEFAULT_SPEEDS.indexOfFirst { it == speed },
                     onSelect = { i ->
                         val v = DEFAULT_SPEEDS[i]
-                        HearBookSession.setSpeed(v)
+                        vm.setSpeed(v)
                     },
                 )
                 SettingsChoice(
@@ -228,9 +230,9 @@ fun HearBookSettingsPane(
                 onConfirm = {
                     confirmClearCache = false
                     scope.launch {
-                        HearBookSession.quiesceAudioTasks()
+                        vm.quiesceAudioTasks()
                         withContext(Dispatchers.IO) { repo.clearAllAudio() }
-                        HearBookSession.clearAudioState()
+                        vm.clearAudioState()
                         refreshSize()
                         tip = "已清空缓存"
                     }
