@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.github.maplesukid.database.dao.HearBookDao
 import com.github.maplesukid.database.entities.hearbook.AnnotationEntity
 import com.github.maplesukid.database.entities.hearbook.AudioChapterEntity
@@ -11,21 +13,22 @@ import com.github.maplesukid.database.entities.hearbook.AudioGroupEntity
 import com.github.maplesukid.database.entities.hearbook.AudioProgressEntity
 import com.github.maplesukid.database.entities.hearbook.BookEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
+import com.github.maplesukid.database.entities.hearbook.ChapterFtsEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
 import com.github.maplesukid.database.entities.hearbook.DailyStatsEntity
 import com.github.maplesukid.database.entities.hearbook.ProgressEntity
 import splitties.init.appCtx
 
 /**
- * 阅读域数据库（一期）。
+ * 阅读域数据库。
  *
- * - 9 张表、version = 2、exportSchema = true：schemas/ 里留下 DDL，后续升级可写迁移。
+ * - v3 新增 `chapter_fts` 虚拟表（全文索引，P3）：一句一行，标题占 sent = -1。
  * - **新文件名** `hearbook.db`：旧 `systts.db` 不迁移，由 [cleanupLegacy] 在二期接线时物理删除，
  *   避免打开旧库触发 Room 校验崩溃。
  * - 不建外键、不用 CASCADE；删除只走 [HearBookDao.deleteBookCascade]。
  */
 @Database(
-    version = 2,
+    version = 3,
     exportSchema = true,
     entities = [
         BookEntity::class,
@@ -37,6 +40,7 @@ import splitties.init.appCtx
         AudioChapterEntity::class,
         AudioGroupEntity::class,
         AudioProgressEntity::class,
+        ChapterFtsEntity::class,
     ],
 )
 abstract class HearBookDatabase : RoomDatabase() {
@@ -44,6 +48,25 @@ abstract class HearBookDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "hearbook.db"
+
+        /**
+         * v2 → v3：只建 FTS 虚拟表，不碰任何已有数据。
+         * 旧书的索引由 [HearBookRepository.ensureFts] 在打开时后台补（读一遍正文），
+         * 迁移本身不做数据搬运——虚拟表没有可迁移的行。
+         *
+         * CREATE 语句必须和 schemas/3.json 里 Room 生成的完全一致，
+         * 由单测 [FtsMigrationTest] 锁死，改了任何一边都会红。
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(CREATE_CHAPTER_FTS)
+            }
+        }
+
+        const val CREATE_CHAPTER_FTS =
+            "CREATE VIRTUAL TABLE IF NOT EXISTS `chapter_fts` USING FTS4(" +
+                "`bookId` TEXT NOT NULL, `idx` INTEGER NOT NULL, " +
+                "`sent` INTEGER NOT NULL, `text` TEXT NOT NULL, `raw` TEXT NOT NULL)"
 
         @Volatile
         private var instance: HearBookDatabase? = null
@@ -57,6 +80,7 @@ abstract class HearBookDatabase : RoomDatabase() {
                 // 不再「升级即清库」：未来的 schema 变更必须显式写 Migration，
                 // 否则打开时直接抛异常（宁可打不开，也不静默删掉书和划线）。
                 // 降级仍允许重建（装回旧版本才会遇到）。
+                .addMigrations(MIGRATION_2_3)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build().also { instance = it }
         }

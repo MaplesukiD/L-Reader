@@ -11,6 +11,19 @@ object TxtParser {
     const val PARSER_VERSION = 3
 
     /**
+     * 分章规则集（导入预览里可切换，P3）。
+     *
+     * - STANDARD 默认，和之前完全一致；
+     * - LENIENT 再认纯数字/裸数词标题（"12 夜谈"、"一、往事"），误判多了就在预览里删；
+     * - MAJOR_ONLY 只要章/卷/集/部/篇（回/节误判多的书用这个）；
+     * - NUMBERED 只要纯数字标题（"1 xxx"这种连"第"字都没有的书）。
+     *
+     * 不同规则集切出来的章节边界不一样，但规则只在导入那一刻用，
+     * 同一本书不会中途换规则，所以不进音频签名、不需要加 DB 列。
+     */
+    enum class ChapterRules { STANDARD, LENIENT, MAJOR_ONLY, NUMBERED }
+
+    /**
      * 章/卷/集/部/篇：后面直接接标题也认。
      * 回/节：必须是独立分隔（空格/标点/行尾），否则「第三节课」「第一回合」会被误判成章节。
      */
@@ -20,15 +33,93 @@ object TxtParser {
         Regex("""^Chapter\s+\d+.*""", RegexOption.IGNORE_CASE),
         Regex("""^(序章|楔子|引子|番外|终章|后记|前言).*""")
     )
+    private val lenientExtraRegexes = listOf(
+        Regex("""^\d{1,4}[.\s、:：].{1,40}"""),
+        Regex("""^[一二三四五六七八九十]{1,3}[、\s].{1,40}"""),
+    )
+    private val majorOnlyRegexes = listOf(
+        Regex("""^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*"""),
+        Regex("""^Chapter\s+\d+.*""", RegexOption.IGNORE_CASE),
+        Regex("""^(序章|楔子|引子|番外|终章|后记|前言).*""")
+    )
+    private val numberedOnlyRegexes = listOf(
+        Regex("""^\d{1,4}[.\s、:：].{1,40}"""),
+        Regex("""^Chapter\s+\d+.*""", RegexOption.IGNORE_CASE),
+    )
     private val sentencePattern = Regex("""[^。！？!?…\n]+[。！？!?…]*["”’']?""")
 
-    fun isChapterTitle(line: String): Boolean {
+    fun isChapterTitle(line: String): Boolean = isChapterTitle(line, ChapterRules.STANDARD)
+
+    fun isChapterTitle(line: String, rules: ChapterRules): Boolean {
         val t = line.trim()
         // 标题一般不会太长，但「第12章 关于xx（求月票）」这类也常见，放宽到 60
         if (t.isEmpty() || t.length > 60) return false
         // 以句读结尾的多半是正文，不是标题
         if (t.last() in "。！？；，、!?;,") return false
-        return chapterRegexes.any { it.matches(t) }
+        return when (rules) {
+            ChapterRules.STANDARD -> chapterRegexes.any { it.matches(t) }
+            ChapterRules.LENIENT ->
+                chapterRegexes.any { it.matches(t) } ||
+                    lenientExtraRegexes.any { it.matches(t) }
+            ChapterRules.MAJOR_ONLY -> majorOnlyRegexes.any { it.matches(t) }
+            ChapterRules.NUMBERED -> numberedOnlyRegexes.any { it.matches(t) }
+        }
+    }
+
+    /**
+     * 给 FTS 索引用：中文字符两侧加空格，英文/数字保持原样，空白压缩成单个空格。
+     *
+     * FTS4 默认分词把连续 CJK 当成一个 token，"测试"搜不到"测试标题"。
+     * 中文字符独立成 token 后，查询侧同样处理 + 短语查询，就是精确的子串语义；
+     * 英文单词不断开（"Chapter" 仍是一个 token，搜整词命中，不会把 snippet 切碎）。
+     * 索引和查询必须用同一个函数处理，否则 token 对不上。
+     */
+    fun spaceForFts(s: String): String {
+        val sb = StringBuilder(s.length * 2)
+        var prev: Char? = null
+        for (raw in s) {
+            if (raw.isWhitespace()) {
+                if (prev != null && prev != ' ') {
+                    sb.append(' ')
+                    prev = ' '
+                }
+                continue
+            }
+            val c = raw.lowercaseChar()
+            if (prev != null && prev != ' ' && (isCjkish(c) || isCjkish(prev))) sb.append(' ')
+            sb.append(c)
+            prev = c
+        }
+        return sb.toString().trim()
+    }
+
+    private fun isCjkish(c: Char): Boolean =
+        c in '\u2E80'..'\u9FFF' || c in '\uFF00'..'\uFFEF'
+
+    /**
+     * 用户输入 → FTS MATCH 查询。返回 null 表示输了个空查询，别搜了。
+     * 查询超长截断（40 字够了，太长只是把条件拉长，不会更准）。
+     *
+     * 每个 token 单独列限定再用 AND 连起来（形如 `text:月 AND text:色`），
+     * 不要拼成一个带列限定的短语 `text:"月 色"`：
+     * 老版本 SQLite（Robolectric 自带的 sqlite4java 就是）的 FTS
+     * 对"列限定 + 复合查询"支持有 bug，会直接返回 0 条；
+     * 单 token 列限定 + AND 在新老版本上都正常。
+     *
+     * 限定只查 text 列：不限定的话，一个纯数字查询会把 bookId/idx/sent
+     * 这些数字列里含该数字的行也捞出来。
+     * AND 不是严格相邻，但 FTS 行本来就是按句存的——同句内同时出现，
+     * 实际效果和"包含该子串"基本一致。
+     */
+    fun buildFtsQuery(raw: String): String? {
+        val spaced = spaceForFts(raw.take(40)).replace(Regex("[\"*():^]"), "")
+        val tokens = spaced.split(' ').filter { it.isNotBlank() }
+            .filterNot { it.equals("and", ignoreCase = true) }
+            .filterNot { it.equals("or", ignoreCase = true) }
+            .filterNot { it.equals("not", ignoreCase = true) }
+            .filterNot { it.equals("near", ignoreCase = true) }
+        if (tokens.isEmpty()) return null
+        return tokens.joinToString(" AND ") { "text:$it" }
     }
 
     fun splitChapters(text: String): List<HearChapter> {

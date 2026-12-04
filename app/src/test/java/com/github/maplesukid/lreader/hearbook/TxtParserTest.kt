@@ -138,4 +138,63 @@ class TxtParserTest {
         assertFalse(TxtParser.isDialog("他说道：“你来了。”"))
         assertFalse(TxtParser.isDialog(""))
     }
+
+    @Test
+    fun chapterRulesLenientAcceptsNumberedTitles() {
+        val std = TxtParser.ChapterRules.STANDARD
+        val lenient = TxtParser.ChapterRules.LENIENT
+        // 纯数字标题：标准不认，宽松认
+        assertFalse(TxtParser.isChapterTitle("12 夜谈", std))
+        assertTrue(TxtParser.isChapterTitle("12 夜谈", lenient))
+        assertFalse(TxtParser.isChapterTitle("3.出发", std))
+        assertTrue(TxtParser.isChapterTitle("3.出发", lenient))
+        // 标准标题两种都认
+        assertTrue(TxtParser.isChapterTitle("第十二章 夜谈", std))
+        assertTrue(TxtParser.isChapterTitle("第十二章 夜谈", lenient))
+        // 正文两种都不认
+        assertFalse(TxtParser.isChapterTitle("他推开门走了进去。", lenient))
+        assertFalse(TxtParser.isChapterTitle("第三节课我们讲函数的极限。", lenient))
+    }
+
+    @Test
+    fun chapterRulesMajorOnlyDropsHuiJie() {
+        val major = TxtParser.ChapterRules.MAJOR_ONLY
+        assertTrue(TxtParser.isChapterTitle("第三卷 风起", major))
+        assertTrue(TxtParser.isChapterTitle("第十章 夜谈", major))
+        // 回/节在该规则下不算标题（误判多的书用这个）
+        assertFalse(TxtParser.isChapterTitle("第十回：夜谈", major))
+        assertFalse(TxtParser.isChapterTitle("第12节 归来", major))
+    }
+
+    @Test
+    fun chapterRulesNumberedOnly() {
+        val numbered = TxtParser.ChapterRules.NUMBERED
+        assertTrue(TxtParser.isChapterTitle("1 开端", numbered))
+        assertFalse(TxtParser.isChapterTitle("第一章 开端", numbered))
+        assertFalse(TxtParser.isChapterTitle("序章", numbered))
+    }
+
+    @Test
+    fun spaceForFtsSplitsCjkAndLowercases() {
+        // 每个中文字符独立成 token，英文小写
+        assertEquals("测 试 标 题", TxtParser.spaceForFts("测试标题"))
+        assertEquals("abc12", TxtParser.spaceForFts("ABC12"))
+        assertEquals("第 12 章", TxtParser.spaceForFts("第12章"))
+        assertEquals("chapter 1 测 试", TxtParser.spaceForFts("Chapter 1 测试"))
+    }
+
+    @Test
+    fun buildFtsQueryMakesPhraseQuery() {
+        // 中文按字拆成单 token，各自限定 text 列再 AND：
+        // 老 SQLite 对"列限定 + 短语"有 bug 会返回 0 条，AND 链新老版本都正常
+        assertEquals("text:测 AND text:试", TxtParser.buildFtsQuery("测试"))
+        assertEquals("text:第 AND text:12 AND text:章", TxtParser.buildFtsQuery("第12章"))
+        // MATCH 特殊字符去掉，不抛异常（* 删掉后 ab 是一个 token）
+        assertEquals("text:ab", TxtParser.buildFtsQuery("a*b"))
+        // AND/OR/NOT/NEAR 这些词会被当成操作符，必须过滤掉
+        assertEquals("text:测 AND text:试", TxtParser.buildFtsQuery("测 AND 试"))
+        // 空查询返回 null，调用方直接不搜
+        assertEquals(null, TxtParser.buildFtsQuery("  "))
+        assertEquals(null, TxtParser.buildFtsQuery("\"*\""))
+    }
 }

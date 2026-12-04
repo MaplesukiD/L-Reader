@@ -465,6 +465,8 @@ object HearBookSession {
             _book.value = meta
             curCh = -1
             refreshReady()
+            // 老书（v2 时代导入的）没有 FTS 行：后台补一次，不挡开书
+            scope.launch { runCatching { r.ensureFts(id) } }
             _status.value = if (engineReady) {
                 "共 ${meta.chapters.size} 章 · 朗读音色：$voiceLabel"
             } else {

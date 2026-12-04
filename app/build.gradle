@@ -191,6 +191,7 @@ dependencies {
 
 
     implementation(libs.splitties.systemservices)
+    implementation(libs.juniversalchardet)
     implementation(libs.splitties.appctx)
 
 

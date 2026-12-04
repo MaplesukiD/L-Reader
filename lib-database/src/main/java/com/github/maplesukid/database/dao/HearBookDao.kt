@@ -11,6 +11,7 @@ import com.github.maplesukid.database.entities.hearbook.AudioGroupEntity
 import com.github.maplesukid.database.entities.hearbook.AudioProgressEntity
 import com.github.maplesukid.database.entities.hearbook.BookEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
+import com.github.maplesukid.database.entities.hearbook.ChapterFtsEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterIndexRow
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
 import com.github.maplesukid.database.entities.hearbook.DailyStatsEntity
@@ -207,6 +208,7 @@ abstract class HearBookDao {
         deleteAnnotationsOfBook(bookId)
         deleteChapterReadsOfBook(bookId)
         deleteProgress(bookId)
+        deleteFtsOfBook(bookId)
         deleteChapters(bookId)
         deleteBookRow(bookId)
     }
@@ -272,6 +274,30 @@ abstract class HearBookDao {
     /** 只取单章标题：readChapter 不能为了标题把整本目录读进内存。 */
     @Query("SELECT title FROM chapter WHERE bookId = :bookId AND idx = :idx")
     abstract suspend fun chapterTitle(bookId: String, idx: Int): String?
+
+    // ---------------- chapter_fts（全文索引，手写同步） ----------------
+
+    @Insert
+    abstract suspend fun insertFts(rows: List<ChapterFtsEntity>)
+
+    @Query("DELETE FROM chapter_fts WHERE bookId = :bookId")
+    abstract suspend fun deleteFtsOfBook(bookId: String)
+
+    @Query("SELECT COUNT(*) FROM chapter_fts WHERE bookId = :bookId")
+    abstract suspend fun ftsRowCount(bookId: String): Int
+
+    /**
+     * 全书搜索：MATCH 走倒排索引，只返回命中的（章，句）+ 该句原文。
+     * 调用方传进来的 [match] 必须是 [TxtParser.buildFtsQuery] 拼好的
+     * 列限定短语查询（形如 `text:"..."`），不要直接拼用户输入：
+     * 一是 MATCH 特殊字符会抛语法错误，二是不限定列会误命中 bookId/idx/sent 这些数字列。
+     */
+    @Query(
+        "SELECT bookId, idx, sent, raw AS snippet " +
+            "FROM chapter_fts WHERE bookId = :bookId AND chapter_fts MATCH :match " +
+            "LIMIT :limit"
+    )
+    abstract suspend fun searchFts(bookId: String, match: String, limit: Int): List<FtsHitRow>
 }
 
 /** audio_chapter 的轻量投影：淘汰排序用 */
@@ -284,4 +310,12 @@ data class ChapterTouchRow(
 data class ChapterBytesRow(
     val idx: Int,
     val bytes: Long,
+)
+
+/** FTS 命中行：snippet 里 \u0001 \u0002 之间是命中词 */
+data class FtsHitRow(
+    val bookId: String,
+    val idx: Int,
+    val sent: Int,
+    val snippet: String,
 )

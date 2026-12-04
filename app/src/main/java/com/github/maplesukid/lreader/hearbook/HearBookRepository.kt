@@ -5,12 +5,15 @@ import com.github.maplesukid.database.entities.hearbook.AudioChapterEntity
 import com.github.maplesukid.database.entities.hearbook.AudioGroupEntity
 import com.github.maplesukid.database.entities.hearbook.BookEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
+import com.github.maplesukid.database.entities.hearbook.ChapterFtsEntity
 import com.github.maplesukid.database.hearbook.hdb
 import com.github.maplesukid.tts.local.TtsModels
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import org.mozilla.universalchardet.UniversalDetector
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -57,6 +60,40 @@ data class BookMeta(
      */
     val chapters: List<ChapterMeta> = emptyList(),
     val chapterCount: Int = 0,
+)
+
+/** FTS 命中：章号 + 句号（可直接跳） + 去标记的片段 */
+data class FtsHit(
+    val chapter: Int,
+    val sentence: Int,
+    val snippet: String,
+)
+
+/** 编码探测结果：label 给预览页显示，confident 为 false 时提示用户可手动换 */
+data class DetectedEncoding(
+    val charset: Charset,
+    val label: String,
+    val confident: Boolean,
+)
+
+/** 导入预览里的一章：UI 直接改这些字段，提交时按顺序应用 */
+data class ImportPlanChapter(
+    var title: String,
+    var drop: Boolean = false,
+    /** 并入上一章（保留上一章标题） */
+    var mergeUp: Boolean = false,
+    /** 按关键词拆分：包含该关键词的行成为新章标题 */
+    var splitKeyword: String? = null,
+)
+
+/** 导入预览：第一遍只读标题的产物，提交时原样用 */
+data class ImportPreview(
+    val file: File,
+    val encoding: Charset,
+    val encodingLabel: String,
+    val encodingConfident: Boolean,
+    val ruleSet: TxtParser.ChapterRules,
+    val chapters: List<ImportPlanChapter>,
 )
 
 /**
@@ -300,10 +337,10 @@ class HearBookRepository(context: Context) {
     // ---------------- 导入 / 读章 ----------------
 
     /**
-     * 导入 txt：识别编码 -> 分章 -> 分批写 book/chapter（正文进 chapter.content）。
-     * 每 [IMPORT_BATCH] 章提交一次，3000 章不再 3000 次事务；取消由外层删半本书兜底。
-     * suspend + 进度回调：大书导入要好几秒，界面能显示进度，用户也能取消。
+     * 导入分两步：先 [previewImport] 只读标题（不写库），给用户看目录预览、
+     * 改编码/换规则/改名/合并/拆分/删除；确认后再 [commitImport] 流式写库。
      */
+
     suspend fun importTxt(
         src: File,
         name: String,
@@ -311,15 +348,54 @@ class HearBookRepository(context: Context) {
         firstGroupSize: Int = 120,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
-        // 两遍流式读：第一遍只数章节标题，第二遍逐章写库。
-        // 不在内存里攒整本，几十 MB 的 txt 也只占一章 + 一行缓冲区。
-        val charset = detectCharset(src)
-        val total = countChapters(src, charset).coerceAtLeast(1)
+        val preview = previewImport(src)
+        return commitImport(src, preview, name, groupSize, firstGroupSize, onProgress)
+    }
+
+    /**
+     * 导入预览：只做编码探测 + 第一遍标题收集，不写库。
+     * [encoding]/[rules] 为空 = 自动探测/默认规则；手动改了就按指定的重跑一遍。
+     */
+    suspend fun previewImport(
+        src: File,
+        encoding: Charset? = null,
+        rules: TxtParser.ChapterRules = TxtParser.ChapterRules.STANDARD,
+    ): ImportPreview {
+        val detected = detectCharset(src)
+        val charset = encoding ?: detected.charset
+        val titles = withContext(Dispatchers.IO) {
+            collectChapterTitles(src, charset, rules)
+        }
+        return ImportPreview(
+            file = src,
+            encoding = charset,
+            encodingLabel = if (encoding != null) charset.name() else detected.label,
+            encodingConfident = encoding != null || detected.confident,
+            ruleSet = rules,
+            chapters = titles.map { ImportPlanChapter(title = it) }.toMutableList(),
+        )
+    }
+
+    /**
+     * 提交导入：第二遍流式读 + 按预览计划写库。
+     * 内存只占一章 + 一行缓冲区（合并时多攒一章），几十 MB 的 txt 也没问题。
+     */
+    suspend fun commitImport(
+        src: File,
+        preview: ImportPreview,
+        name: String,
+        groupSize: Int,
+        firstGroupSize: Int = 120,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): BookMeta {
+        val charset = preview.encoding
+        val rules = preview.ruleSet
+        val plans = preview.chapters
 
         // 绝不复用旧 id：旧目录只是历史垃圾，新书一律新 UUID
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val metas = ArrayList<ChapterMeta>(total)
+        val metas = ArrayList<ChapterMeta>(plans.size.coerceAtLeast(1))
         var totalChars = 0
 
         dao.upsertBook(
@@ -330,10 +406,25 @@ class HearBookRepository(context: Context) {
             )
         )
         val pending = ArrayList<ChapterEntity>(IMPORT_BATCH)
+        val ftsPending = ArrayList<ChapterFtsEntity>(IMPORT_BATCH * 4)
+        var outIdx = 0
+        // 计划执行走 ImportAssembler（纯逻辑，可单测）；这里只管落库
+        val assembler = ImportAssembler(plans) { title, text ->
+            val t = text.trim()
+            if (t.isEmpty()) return@ImportAssembler
+            val planned = plannedGroups(t, firstGroupSize, groupSize)
+            pending += ChapterEntity(id, outIdx, title, t.length, t, planned)
+            metas += ChapterMeta(outIdx, title, t.length, planned)
+            ftsPending += ftsRowsOf(id, outIdx, title, t)
+            outIdx++
+            totalChars += t.length
+            if (pending.size >= IMPORT_BATCH) flushChapters(pending, ftsPending)
+            onProgress(outIdx, maxOf(plans.size, 1))
+        }
         try {
-            var idx = 0
             var title = "未命名"
             val buf = StringBuilder()
+
             java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { reader ->
                 var first = true
                 while (true) {
@@ -344,13 +435,9 @@ class HearBookRepository(context: Context) {
                         line = line.trimStart('\uFEFF')
                         first = false
                     }
-                    if (TxtParser.isChapterTitle(line)) {
+                    if (TxtParser.isChapterTitle(line, rules)) {
                         if (buf.isNotEmpty()) {
-                            totalChars += writeChapter(
-                                id, idx, title, buf.toString(), firstGroupSize, groupSize, metas, pending
-                            )
-                            idx++
-                            onProgress(idx, total)
+                            assembler.accept(title, buf.toString())
                             buf.setLength(0)
                         }
                         title = line
@@ -361,19 +448,17 @@ class HearBookRepository(context: Context) {
                 }
             }
             if (buf.isNotEmpty()) {
-                totalChars += writeChapter(
-                    id, idx, title, buf.toString(), firstGroupSize, groupSize, metas, pending
-                )
-                idx++
+                assembler.accept(title, buf.toString())
             }
-            flushChapters(pending)
+            assembler.flush()
+            flushChapters(pending, ftsPending)
             if (metas.isEmpty()) {
                 // 空文件兜底：留一章空「全文」，别造出一本 0 章的书
                 dao.upsertChapters(listOf(ChapterEntity(id, 0, "全文", 0, "", 0)))
                 metas += ChapterMeta(0, "全文", 0, 0)
             }
             dao.updateBookStats(id, totalChars, metas.size)
-            onProgress(metas.size, maxOf(total, metas.size))
+            onProgress(metas.size, maxOf(plans.size, metas.size))
             bumpAudioGeneration()
             return BookMeta(
                 id = id,
@@ -390,51 +475,119 @@ class HearBookRepository(context: Context) {
         }
     }
 
-    /** 一章入待写队列（攒满一批再提交），返回字数 */
-    private suspend fun writeChapter(
-        bookId: String, idx: Int, title: String, content: String,
-        firstGroupSize: Int, groupSize: Int,
-        metas: MutableList<ChapterMeta>,
+    /** 一批章 + FTS 行一次性提交，减少事务次数（正文和索引同一批落库） */
+    private suspend fun flushChapters(
         pending: MutableList<ChapterEntity>,
-    ): Int {
-        val text = content.trim()
-        if (text.isEmpty()) return 0
-        val planned = plannedGroups(text, firstGroupSize, groupSize)
-        pending += ChapterEntity(bookId, idx, title, text.length, text, planned)
-        metas += ChapterMeta(idx, title, text.length, planned)
-        if (pending.size >= IMPORT_BATCH) flushChapters(pending)
-        return text.length
-    }
-
-    /** 一批章一次性提交，减少事务次数 */
-    private suspend fun flushChapters(pending: MutableList<ChapterEntity>) {
+        ftsPending: MutableList<ChapterFtsEntity>,
+    ) {
         if (pending.isEmpty()) return
         dao.upsertChapters(pending)
         pending.clear()
+        if (ftsPending.isNotEmpty()) {
+            dao.insertFts(ftsPending.toList())
+            ftsPending.clear()
+        }
     }
 
-    /** 第一遍：只数章节标题，给导入进度一个分母 */
-    private fun countChapters(src: File, charset: Charset): Int {
-        var n = 0
+    /** 第一遍：只收集章节标题（不写库），给预览和进度分母用 */
+    private fun collectChapterTitles(
+        src: File,
+        charset: Charset,
+        rules: TxtParser.ChapterRules,
+    ): List<String> {
+        val out = ArrayList<String>(256)
         java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { r ->
+            var first = true
             while (true) {
-                val line = r.readLine() ?: break
-                if (TxtParser.isChapterTitle(line.trim())) n++
+                var line = r.readLine() ?: break
+                if (first) {
+                    line = line.trimStart('\uFEFF')
+                    first = false
+                }
+                line = line.trim()
+                if (TxtParser.isChapterTitle(line, rules)) out.add(line)
             }
         }
-        return n
+        return out
     }
 
-    /** 编码探测：BOM → UTF-8，否则用严格解码器采样判断，失败回落 GBK */
-    private fun detectCharset(src: File): Charset {
-        val n = minOf(src.length(), 8192L).toInt()
-        if (n <= 0) return Charsets.UTF_8
-        val head = ByteArray(n)
-        src.inputStream().use { it.read(head) }
-        if (n >= 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte()) {
-            return Charsets.UTF_8
+    /**
+     * 编码探测：BOM → juniversalchardet → 无 BOM 的 UTF-16 特征 → 严格 UTF-8 采样 → GBK 兜底。
+     * 中文 txt 绝大多数是 UTF-8 / GBK / UTF-16 三种，兜底 GBK 至少不会把 GBK 判成乱码。
+     */
+    private fun detectCharset(src: File): DetectedEncoding {
+        val want = minOf(src.length(), 32768L).toInt()
+        if (want <= 0) return DetectedEncoding(Charsets.UTF_8, "空文件", true)
+        val head = ByteArray(want)
+        var read = 0
+        src.inputStream().use { ins ->
+            while (read < want) {
+                val n = ins.read(head, read, want - read)
+                if (n <= 0) break
+                read += n
+            }
         }
-        return if (isValidUtf8(head)) Charsets.UTF_8 else Charset.forName("GBK")
+        val n = read
+        if (n <= 0) return DetectedEncoding(Charsets.UTF_8, "空文件", true)
+        if (n >= 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte()) {
+            return DetectedEncoding(Charsets.UTF_8, "UTF-8（BOM）", true)
+        }
+        if (n >= 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte()) {
+            return DetectedEncoding(Charsets.UTF_16BE, "UTF-16BE（BOM）", true)
+        }
+        if (n >= 2 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte()) {
+            return DetectedEncoding(Charsets.UTF_16LE, "UTF-16LE（BOM）", true)
+        }
+        // juniversalchardet：样本越大越准，32KB 够了
+        runCatching {
+            val detector = UniversalDetector(null)
+            detector.handleData(head, 0, n)
+            detector.dataEnd()
+            when (detector.detectedCharset) {
+                "UTF-8" -> return DetectedEncoding(Charsets.UTF_8, "UTF-8", true)
+                "GB18030" -> return DetectedEncoding(Charset.forName("GB18030"), "GB18030", true)
+                "GBK", "GB2312" -> return DetectedEncoding(Charset.forName("GBK"), "GBK", true)
+                "BIG5", "Big5" -> return DetectedEncoding(Charset.forName("Big5"), "Big5", true)
+                "UTF-16LE" -> return DetectedEncoding(Charsets.UTF_16LE, "UTF-16LE", true)
+                "UTF-16BE" -> return DetectedEncoding(Charsets.UTF_16BE, "UTF-16BE", true)
+                // WINDOWS-1252/ISO-8859 之类：要么是纯英文（UTF-8 也能读），
+                // 要么是探测器没认出来的 GBK，继续往下用启发式判断
+                else -> Unit
+            }
+        }
+        // 无 BOM 的 UTF-16：中文区字符高位全是 0，看 0 字节扎堆在哪一侧
+        detectUtf16NoBom(head, n)?.let { return it }
+        // 严格 UTF-8 采样：是就是，不是就 GBK（中文 txt 里 GBK 占大头）
+        if (isValidUtf8(head.copyOf(n))) {
+            return DetectedEncoding(Charsets.UTF_8, "UTF-8（启发式）", false)
+        }
+        return DetectedEncoding(Charset.forName("GBK"), "GBK（兜底）", false)
+    }
+
+    /**
+     * 无 BOM 的 UTF-16：看前 4KB 里 0 字节的分布。
+     * 中文字符低位有值、高位为 0：LE 是奇数位全 0，BE 是偶数位全 0。
+     */
+    private fun detectUtf16NoBom(head: ByteArray, n: Int): DetectedEncoding? {
+        if (n < 4 || n % 2 != 0) return null
+        val m = minOf(n, 4096) / 2 * 2
+        if (m < 4) return null
+        var oddZero = 0
+        var evenZero = 0
+        val pairs = m / 2
+        for (i in 0 until pairs) {
+            if (head[i * 2] == 0.toByte()) evenZero++
+            if (head[i * 2 + 1] == 0.toByte()) oddZero++
+        }
+        val oddRatio = oddZero.toDouble() / pairs
+        val evenRatio = evenZero.toDouble() / pairs
+        return when {
+            oddRatio > 0.3 && evenRatio < 0.05 ->
+                DetectedEncoding(Charsets.UTF_16LE, "UTF-16LE（无 BOM 推测）", false)
+            evenRatio > 0.3 && oddRatio < 0.05 ->
+                DetectedEncoding(Charsets.UTF_16BE, "UTF-16BE（无 BOM 推测）", false)
+            else -> null
+        }
     }
 
     private fun isValidUtf8(bytes: ByteArray): Boolean {
@@ -460,6 +613,54 @@ class HearBookRepository(context: Context) {
     /** 只取章节标题：扫盘/列表用，不读正文 */
     suspend fun chapterTitle(bookId: String, index: Int): String? =
         dao.chapterTitle(bookId, index)
+
+    /**
+     * 一章的 FTS 行：标题占 sent = -1，之后每句一行。
+     * 和 [TxtParser.spaceForFts] 配对——索引和查询必须用同一个函数处理。
+     */
+    private fun ftsRowsOf(bookId: String, idx: Int, title: String, content: String): List<ChapterFtsEntity> {
+        val out = ArrayList<ChapterFtsEntity>(64)
+        out += ChapterFtsEntity(bookId, idx, -1, TxtParser.spaceForFts(title), title)
+        val sents = TxtParser.splitSentences(content)
+        for ((i, sent) in sents.withIndex()) {
+            if (sent.isNotBlank()) out += ChapterFtsEntity(bookId, idx, i, TxtParser.spaceForFts(sent), sent)
+        }
+        return out
+    }
+
+    /**
+     * 老书（v2 时代导入的）没有 FTS 行：打开时发现就后台补一次。
+     * chapterContent 是一章一查，开销和当初导入另一遍流式相当，只跑一次。
+     */
+    suspend fun ensureFts(bookId: String) {
+        if (dao.ftsRowCount(bookId) > 0) return
+        val count = dao.chapterCount(bookId)
+        if (count <= 0) return
+        val batch = ArrayList<ChapterFtsEntity>(512)
+        for (i in 0 until count) {
+            val content = dao.chapterContent(bookId, i) ?: continue
+            val title = dao.chapterTitle(bookId, i) ?: ""
+            batch += ftsRowsOf(bookId, i, title, content)
+            if (batch.size >= 512) {
+                dao.insertFts(batch.toList())
+                batch.clear()
+            }
+        }
+        if (batch.isNotEmpty()) dao.insertFts(batch)
+    }
+
+    /** 全书搜索走倒排索引：毫秒级，不再逐章读盘。返回 (章, 句, 片段)。 */
+    suspend fun searchFts(bookId: String, rawQuery: String, limit: Int = 200): List<FtsHit> {
+        val match = TxtParser.buildFtsQuery(rawQuery) ?: return emptyList()
+        return dao.searchFts(bookId, match, limit).map { row ->
+            FtsHit(
+                chapter = row.idx,
+                // 标题行 sent = -1：跳到该章第 0 句
+                sentence = row.sent.coerceAtLeast(0),
+                snippet = row.snippet,
+            )
+        }
+    }
 
     /** 读一章：标题 + 正文（懒加载，一次只读一章） */
     suspend fun readChapter(bookId: String, index: Int): HearChapter? {

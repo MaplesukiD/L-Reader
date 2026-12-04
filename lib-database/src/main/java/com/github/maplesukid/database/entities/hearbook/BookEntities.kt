@@ -1,6 +1,7 @@
 package com.github.maplesukid.database.entities.hearbook
 
 import androidx.room.Entity
+import androidx.room.Fts4
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -117,4 +118,32 @@ data class AudioGroupEntity(
     val chars: Int,
     val durMs: Int,
     val bytes: Long,
+)
+
+/**
+ * 章节全文索引（FTS4）：一句一行，标题占 sent = -1 那行。
+ *
+ * 为什么按句存而不是按章存：搜索命中可直接定位到句子，跳转不需要再读整章找句号；
+ * 每行自带展示文本，翻页只读这一行，不需要 FTS 的 snippet() 辅助函数
+ * （Robolectric 自带的旧 SQLite 缺 highlight() 之类，并非所有环境都有）。
+ *
+ * 为什么 text 要"按字空格"（[TxtParser.spaceForFts]）：FTS4 默认分词器把连续 CJK
+ * 当成一个 token，"测试"搜不到"测试标题"。空格隔开后每个字独立成 token，
+ * 查询侧同样处理并用短语查询，保证"包含子串"语义。
+ * raw 存原文（未分词、保留大小写）只做展示，不参与匹配。
+ *
+ * 同步是手写的（导入/纠错时随 chapter 一起写，删书时一起删），不用
+ * contentEntity 自动触发器——触发器只能原样复制列，做不了按字空格。
+ */
+@Fts4
+@Entity(tableName = "chapter_fts")
+data class ChapterFtsEntity(
+    val bookId: String,
+    val idx: Int,
+    /** 句号；-1 = 该章标题行 */
+    val sent: Int,
+    /** 按字空格后的文本：只用来 MATCH，不做展示 */
+    val text: String,
+    /** 原文：只做展示，不参与匹配 */
+    val raw: String,
 )

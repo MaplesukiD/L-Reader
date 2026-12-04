@@ -217,18 +217,31 @@ fun HearBookScreen(
         }
     }
 
-    val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val job = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            var tmp: File? = null
+    /** 导入预览：第一遍只读标题，确认后才写库。取消/关闭对话框直接删临时文件 */
+    var importPreview by remember { mutableStateOf<ImportPreview?>(null) }
+    var importName by remember { mutableStateOf("") }
+
+    fun runPreview(tmp: File, name: String) {
+        scope.launch(Dispatchers.IO) {
             try {
-                tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
-                context.contentResolver.openInputStream(uri)?.use { ins ->
-                    tmp.outputStream().use { ins.copyTo(it) }
+                val preview = repo.previewImport(tmp)
+                withContext(Dispatchers.Main) {
+                    importName = name
+                    importPreview = preview
                 }
-                val name = bookNameFromUri(context, uri) ?: tmp.nameWithoutExtension
-                val meta = repo.importTxt(
-                    tmp, name, progress.groupSize(),
+            } catch (e: Exception) {
+                runCatching { tmp.delete() }
+                HearBookLog.error("导入", e.message ?: "未知错误")
+                withContext(Dispatchers.Main) { toast = "导入失败：${e.message}" }
+            }
+        }
+    }
+
+    fun startCommit(tmp: File, preview: ImportPreview, name: String) {
+        val job = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val meta = repo.commitImport(
+                    tmp, preview, name, progress.groupSize(),
                     onProgress = { done, total ->
                         // 导入进度：大书要好几秒，让用户知道在干嘛、能取消
                         importProgress = done to total
@@ -245,10 +258,10 @@ fun HearBookScreen(
                 }
             } catch (e: CancellationException) {
                 // 用户取消：删掉半成品，别在书架留一本缺章的书
-                runCatching { tmp?.delete() }
+                runCatching { tmp.delete() }
                 throw e
             } catch (e: Exception) {
-                runCatching { tmp?.delete() }
+                runCatching { tmp.delete() }
                 HearBookLog.error("导入", e.message ?: "未知错误")
                 importJob = null
                 importProgress = null
@@ -258,6 +271,25 @@ fun HearBookScreen(
         // 先登记再启动：launch 之后才赋值的话，启动瞬间点取消会点空
         importJob = job
         job.start()
+    }
+
+    val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            var tmp: File? = null
+            try {
+                tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
+                context.contentResolver.openInputStream(uri)?.use { ins ->
+                    tmp.outputStream().use { ins.copyTo(it) }
+                }
+                val name = bookNameFromUri(context, uri) ?: tmp.nameWithoutExtension
+                withContext(Dispatchers.Main) { runPreview(tmp, name) }
+            } catch (e: Exception) {
+                runCatching { tmp?.delete() }
+                HearBookLog.error("导入", e.message ?: "未知错误")
+                withContext(Dispatchers.Main) { toast = "导入失败：${e.message}" }
+            }
+        }
     }
 
     val hint = if (toast.isNotEmpty()) toast else status
@@ -590,6 +622,46 @@ fun HearBookScreen(
             confirmButton = {
                 TextButton(onClick = { showEnginePicker = false }) { Text("完成") }
             }
+        )
+    }
+
+    // ---------------- 导入预览 ----------------
+    importPreview?.let { preview ->
+        HearBookImportDialog(
+            preview = preview,
+            defaultName = importName,
+            onEncodingChange = { charset ->
+                val tmp = preview.file
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        // 手动指定编码后保持：之后切规则也不再重跑自动探测
+                        val again = repo.previewImport(tmp, encoding = charset, rules = preview.ruleSet)
+                        withContext(Dispatchers.Main) { importPreview = again }
+                    } catch (e: Exception) {
+                        withContext(Dispatchers.Main) { toast = "切换编码失败：${e.message}" }
+                    }
+                }
+            },
+            onRulesChange = { rules ->
+                val tmp = preview.file
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val again = repo.previewImport(tmp, encoding = preview.encoding, rules = rules)
+                        withContext(Dispatchers.Main) { importPreview = again }
+                    } catch (e: Exception) {
+                        withContext(Dispatchers.Main) { toast = "切换规则失败：${e.message}" }
+                    }
+                }
+            },
+            onConfirm = { name ->
+                val tmp = preview.file
+                importPreview = null
+                startCommit(tmp, preview, name)
+            },
+            onDismiss = {
+                runCatching { preview.file.delete() }
+                importPreview = null
+            },
         )
     }
 

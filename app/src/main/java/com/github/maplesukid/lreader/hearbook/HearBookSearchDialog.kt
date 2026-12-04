@@ -45,11 +45,10 @@ private data class SearchHit(
 )
 
 /**
- * 书内搜索：逐章匹配，点结果直接跳到那一章那一句。
- * 结果上限 200 条，避免大书把内存打爆。
+ * 书内搜索：点结果直接跳到那一章那一句，结果上限 200 条。
  *
- * 全书逐章流式搜索：每次输入都重新读盘 + 分句，只保留前 200 条命中，
- * 常驻内存只有 200 条结果，大书也不会 OOM。
+ * 本章走内存（当前章句子直接匹配，零 IO）；
+ * 全书走 FTS 倒排索引（毫秒级，不再逐章读盘 + 分句）。
  */
 @Composable
 fun HearBookSearchDialog(
@@ -102,31 +101,21 @@ fun HearBookSearchDialog(
                 return@withContext out to cut
             }
 
-            // 全书：逐章读盘 → 分句 → 匹配，只保留前 200 条命中，不建全量索引
-            for (c in book.chapters) {
+            // 全书：走 FTS 倒排索引（毫秒级），不再逐章读盘。
+            // 索引是按句建的，直接给出 (章, 句)；snippet 自带命中位置。
+            val titleOf = book.chapters.associate { it.index to it.title }
+            for (hit in repo.searchFts(book.id, q, 200)) {
                 coroutineContext.ensureActive()
-                if (out.size >= 200) {
-                    cut = true
-                    break
-                }
-                val ch = repo.readChapter(book.id, c.index) ?: continue
-                val sentences = TxtParser.splitSentences(ch.content)
-                for ((i, sent) in sentences.withIndex()) {
-                    if (!sent.contains(q, ignoreCase = true)) continue
-                    out.add(
-                        SearchHit(
-                            chapter = c.index,
-                            chapterTitle = c.title,
-                            sentence = i,
-                            snippet = sent.take(80),
-                        )
+                out.add(
+                    SearchHit(
+                        chapter = hit.chapter,
+                        chapterTitle = titleOf[hit.chapter] ?: "第 ${hit.chapter + 1} 章",
+                        sentence = hit.sentence,
+                        snippet = hit.snippet.take(80),
                     )
-                    if (out.size >= 200) {
-                        cut = true
-                        break
-                    }
-                }
+                )
             }
+            if (out.size >= 200) cut = true
             out to cut
         }
         hits = r.first
