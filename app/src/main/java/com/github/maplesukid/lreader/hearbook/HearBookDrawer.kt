@@ -381,14 +381,14 @@ private fun SettingsLayer(
         // 字号 / 行距
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("字号", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(46.dp))
-            StepChip("−") { onFontSize((fontSize - 1).coerceIn(HearBookProgress.FONT_MIN, HearBookProgress.FONT_MAX)) }
+            StepChip("−") { onFontSize((fontSize - 1).coerceIn(AppSettings.FONT_MIN, AppSettings.FONT_MAX)) }
             Text("$fontSize", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp))
-            StepChip("＋") { onFontSize((fontSize + 1).coerceIn(HearBookProgress.FONT_MIN, HearBookProgress.FONT_MAX)) }
+            StepChip("＋") { onFontSize((fontSize + 1).coerceIn(AppSettings.FONT_MIN, AppSettings.FONT_MAX)) }
             Spacer(Modifier.width(16.dp))
             Text("行距", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(46.dp))
-            StepChip("−") { onLineHeight((lineHeight - 1).coerceIn(HearBookProgress.LINE_MIN, HearBookProgress.LINE_MAX)) }
+            StepChip("−") { onLineHeight((lineHeight - 1).coerceIn(AppSettings.LINE_MIN, AppSettings.LINE_MAX)) }
             Text("$lineHeight", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp))
-            StepChip("＋") { onLineHeight((lineHeight + 1).coerceIn(HearBookProgress.LINE_MIN, HearBookProgress.LINE_MAX)) }
+            StepChip("＋") { onLineHeight((lineHeight + 1).coerceIn(AppSettings.LINE_MIN, AppSettings.LINE_MAX)) }
         }
 
         // 段间距：阅读（分页）和听书（滚动）共用同一个值

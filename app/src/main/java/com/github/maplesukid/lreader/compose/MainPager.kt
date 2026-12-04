@@ -32,10 +32,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,9 +63,11 @@ import kotlinx.coroutines.launch
 )
 @Composable
 fun MainPager() {
-    // 首页固定为「书架」
+    // 旋转/进程重建后回到同一个 tab，而不是一律回书架
+    var savedTab by rememberSaveable { mutableIntStateOf(0) }
     val pagerState =
-        rememberPagerState(initialPage = 0) { PagerDestination.routes.size }
+        rememberPagerState(initialPage = savedTab) { PagerDestination.routes.size }
+    LaunchedEffect(pagerState.currentPage) { savedTab = pagerState.currentPage }
     DisposableEffect(pagerState) {
         onDispose {
             AppConfig.fragmentIndex.value = pagerState.currentPage
@@ -72,8 +77,9 @@ fun MainPager() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 设置页的二级入口：0 无，2 日志，4 生成队列，5 章节音频
-    var subPage by remember { mutableStateOf(SettingsSubPage.NONE) }
+    // 设置页的二级入口：0 无，2 日志，4 生成队列，5 章节音频。
+    // rememberSaveable：旋转/进程重建后二级页还在，不会把用户踢回列表
+    var subPage by rememberSaveable { mutableStateOf(SettingsSubPage.NONE) }
 
     // 二级页打开时，返回键/侧滑返回 = 回上一级，而不是退出 App
     androidx.activity.compose.BackHandler(enabled = subPage != SettingsSubPage.NONE) {
@@ -85,8 +91,8 @@ fun MainPager() {
     val scrollBehavior = BottomAppBarDefaults.exitAlwaysScrollBehavior(canScroll = { false })
     ControlBottomBarVisibility(a11yTouchEnabled, scrollBehavior)
 
-    // 页面路由：书架 / 目录 / 正文。底栏显隐只看它
-    val screen by com.github.maplesukid.lreader.hearbook.HearBookSession.screen
+    // 页面路由：书架 / 目录 / 加载中 / 正文。底栏显隐只看它
+    val route by com.github.maplesukid.lreader.hearbook.HearBookSession.route
         .collectAsState()
     val openBookId by com.github.maplesukid.lreader.hearbook.HearBookSession.book
         .collectAsState()
@@ -98,7 +104,7 @@ fun MainPager() {
     ) {
         scope.launch { pagerState.scrollToPage(PagerDestination.Shelf.index) }
     }
-    val hideBottomBar = screen == com.github.maplesukid.lreader.hearbook.ReadingSession.Screen.Reader
+    val hideBottomBar = route is com.github.maplesukid.lreader.hearbook.ReadingSession.ReaderRoute.Reading
 
     Box(Modifier.fillMaxSize()) {
             Scaffold(

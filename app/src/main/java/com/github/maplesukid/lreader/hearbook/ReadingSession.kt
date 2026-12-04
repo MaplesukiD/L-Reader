@@ -10,12 +10,10 @@ import kotlinx.coroutines.flow.StateFlow
  * [HearBookSession] 通过属性代理读写这里的字段，播放与任务层只读它。
  */
 class ReadingSession {
-    /** 页面路由：书架 / 目录 / 正文。底栏与二级页显隐只看它 */
-    enum class Screen { Shelf, Catalog, Reader }
-
-    private val _screen = MutableStateFlow(Screen.Shelf)
-
-    /** 单一页面路由：书架 / 目录 / 加载中 / 正文。不再用 book==null/reader==null/openingChapter 四处拼 */
+    /** 单一页面路由：书架 / 目录 / 加载中 / 正文。
+     * 全工程只有这一个"在哪一屏"的状态（之前和 Screen 双轨并存，已合并）。
+     * 底栏显隐、二级页、返回键、加载占位只看它，
+     * 不再拼 book==null/reader==null，也不再另维护一套 enum。 */
     sealed interface ReaderRoute {
         data object Shelf : ReaderRoute
         data class Catalog(val bookId: String) : ReaderRoute
@@ -61,11 +59,6 @@ class ReadingSession {
         anchorBookId = ""
         anchorChapter = -1
         anchorSentence = 0
-    }
-    val screen: StateFlow<Screen> = _screen
-
-    fun setScreen(s: Screen) {
-        _screen.value = s
     }
 
     val book = MutableStateFlow<BookMeta?>(null)
@@ -118,14 +111,12 @@ class ReadingSession {
         setContent(chapter, parsed)
         setAnchor(bookId, chapter, ChapterLoader.sentenceIndexAt(parsed.sentenceStarts, savedOffset))
         reader.value = HearBookSession.ReaderState(chapter, ch.title, parsed.sentences, parsed.ranges, parsed.paragraphs, atEnd = atEnd)
-        setScreen(Screen.Reader)
         setRoute(ReaderRoute.Reading(bookId, chapter))
     }
 
-    /** 关闭正文回到目录 */
+    /** 关闭正文回到目录（路由由调用方按书设置，这里只清正文） */
     fun closeReader() {
         reader.value = null
-        setScreen(Screen.Catalog)
     }
 
     /** 换书/关书：清掉章节级状态，书本身由调用方决定是否清 */

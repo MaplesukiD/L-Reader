@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -118,7 +119,6 @@ fun HearBookScreen(
     // （以前设置页改了书架页不跟着变，就是镜像状态导致的）
     val hearMode by HearBookSession.hearMode.collectAsState()
     val bgPlay by HearBookSession.bgPlay.collectAsState()
-    val bookScreen by HearBookSession.screen.collectAsState()
     // 书架列表：Room Flow 推送，book 变动自动刷新，不再手写 reload。
     // 必须 remember：在组合里直接调 booksFlow() 每次重组都是新 Flow，订阅重启会重查整张表
     val booksFlow = remember(repo) { repo.booksFlow() }
@@ -129,7 +129,8 @@ fun HearBookScreen(
     /** 正在导入：任务 + (已导入章数, 总章数)，null = 没在导入 */
     var importJob by remember { mutableStateOf<Job?>(null) }
     var importProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var showEnginePicker by remember { mutableStateOf(false) }
+    // 音色弹窗开关：旋转/进程重建后保持打开，不把用户踢出去
+    var showEnginePicker by rememberSaveable { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
     val selected = remember { mutableStateMapOf<Int, Boolean>() }
     // 换书/回书架时清掉多选，避免旧选择带到下一本
@@ -137,8 +138,9 @@ fun HearBookScreen(
         selectMode = false
         selected.clear()
     }
-    var renameTarget by remember { mutableStateOf<BookMeta?>(null) }
-    var renameText by remember { mutableStateOf("") }
+    // 改名只存书 id + 输入框文字（BookMeta 存不进 saved state，id 就够了）
+    var renameBookId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameText by rememberSaveable { mutableStateOf("") }
 
     // 只刷阅读进度：回目录时「上次读到」和每章百分比不能是旧快照
     fun reloadReads() {
@@ -150,8 +152,8 @@ fun HearBookScreen(
     }
 
     LaunchedEffect(books) { reloadReads() }
-    LaunchedEffect(bookScreen) {
-        if (bookScreen == ReadingSession.Screen.Catalog) reloadReads()
+    LaunchedEffect(route) {
+        if (route is ReadingSession.ReaderRoute.Catalog) reloadReads()
     }
 
     // 切到设置 tab / 离开这本书才停声；正文 ↔ 目录不断播（边听边翻目录）。
@@ -278,6 +280,14 @@ fun HearBookScreen(
         scope.launch(Dispatchers.IO) {
             var tmp: File? = null
             try {
+                // 旋转导致预览对话框丢失时，tmp 会 orphan 在 cache 里：
+                // 没有导入任务在跑就顺手清掉超过 1 小时的（正在进行的导入不受影响）
+                if (importJob == null) {
+                    val cutoff = System.currentTimeMillis() - 3600_000
+                    context.cacheDir.listFiles { f ->
+                        f.isFile && f.name.startsWith("import_") && f.lastModified() < cutoff
+                    }?.forEach { runCatching { it.delete() } }
+                }
                 tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
                 context.contentResolver.openInputStream(uri)?.use { ins ->
                     tmp.outputStream().use { ins.copyTo(it) }
@@ -365,7 +375,7 @@ fun HearBookScreen(
                 onImport = { pickTxt.launch("text/plain") },
                 onSettings = { onSwitchTab(com.github.maplesukid.lreader.compose.PagerDestination.Settings.index) },
                 onRename = { b ->
-                    renameTarget = b
+                    renameBookId = b.id
                     renameText = b.name
                 },
                 onClearAudio = { b ->
@@ -666,9 +676,9 @@ fun HearBookScreen(
     }
 
     // ---------------- 改名 ----------------
-    renameTarget?.let { b ->
+    renameBookId?.let { bookId ->
         AlertDialog(
-            onDismissRequest = { renameTarget = null },
+            onDismissRequest = { renameBookId = null },
             title = { Text("改名") },
             text = {
                 TextField(value = renameText, onValueChange = { renameText = it }, singleLine = true)
@@ -676,10 +686,10 @@ fun HearBookScreen(
             confirmButton = {
                 TextButton(onClick = {
                     val name = renameText.trim()
-                    renameTarget = null
+                    renameBookId = null
                     if (name.isNotEmpty()) {
                         scope.launch(Dispatchers.IO) {
-                            repo.renameBook(b.id, name)
+                            repo.renameBook(bookId, name)
                             withContext(Dispatchers.Main) {
                                 // 书架列表由 booksFlow 自动推新，这里只刷新会话里的书名
                                 HearBookSession.refreshBooksOnly()
@@ -689,7 +699,7 @@ fun HearBookScreen(
                 }) { Text("确定") }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+                TextButton(onClick = { renameBookId = null }) { Text("取消") }
             }
         )
     }

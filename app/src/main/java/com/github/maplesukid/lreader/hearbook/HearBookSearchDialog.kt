@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,12 +64,13 @@ fun HearBookSearchDialog(
     val context = LocalContext.current
     val repo = remember { HearBookRepository(context) }
 
-    var query by remember { mutableStateOf("") }
+    // 搜索框与本章/全书切换跨旋转保留；结果列表重算即可，不保存
+    var query by rememberSaveable { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var truncated by remember { mutableStateOf(false) }
-    // false = 本章（默认，秒出），true = 全书（逐章流式搜，不建全量索引） */
-    var searchAll by remember { mutableStateOf(false) }
+    // false = 本章（默认，秒出），true = 全书（走 FTS 索引，不建全量索引） */
+    var searchAll by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(query, searchAll) {
         val q = query.trim()

@@ -37,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
@@ -160,17 +161,18 @@ internal fun ShelfPane(
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         } else {
-            // 书架滚动位置：下次回来接着上次的位置
-            val shelfPreference = LocalContext.current
-                .getSharedPreferences("hearbook_progress", android.content.Context.MODE_PRIVATE)
+            // 书架滚动位置：下次回来接着上次的位置，走 AppSettings 单一入口
+            val shelfContext = LocalContext.current
+            val shelfSettings = remember(shelfContext) { AppSettings.get(shelfContext) }
+            val savedShelfScroll by shelfSettings.shelfScroll.collectAsState()
             val shelfState = rememberLazyListState(
-                initialFirstVisibleItemIndex = shelfPreference.getInt("shelf_scroll", 0)
+                initialFirstVisibleItemIndex = savedShelfScroll
                     .coerceIn(0, (books.size - 1).coerceAtLeast(0))
             )
             LaunchedEffect(shelfState) {
                 snapshotFlow { shelfState.firstVisibleItemIndex }
                     .debounce(500)
-                    .collect { idx -> shelfPreference.edit().putInt("shelf_scroll", idx).apply() }
+                    .collect { idx -> shelfSettings.setShelfScroll(idx) }
             }
             LazyColumn(
                 state = shelfState,

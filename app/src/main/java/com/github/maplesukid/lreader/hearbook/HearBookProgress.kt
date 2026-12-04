@@ -8,16 +8,13 @@ import com.github.maplesukid.tts.local.TtsModels
 import kotlinx.coroutines.flow.first
 
 /**
- * 断点记忆 + 阅读/收听统计，全部落 Room：
- *   progress      阅读位置（chapterIndex + charOffset，sentenceIndex 只是渲染缓存）+ 播放组号
- *   chapter_read  每章读到百分之多少
- *   daily_stats   每天阅读 / 收听秒数
- *   annotation    划线（字符级区间）
+ * 断点记忆（progress / chapter_read / audio_progress）+ 开关与音色（SharedPreferences）。
+ *
+ * - 标注走 [AnnotationStore]，统计走 [ReadingStatsStore]，这里只做转发；
+ * - 阅读外观走 [AppSettings] 单一来源，这里不再有任何字号/主题/翻页的读写。
  *
  * **charOffset 是唯一定位依据**；sentenceIndex 只做渲染缓存，读的时候允许返回，但不能用它定位。
- *
- * 开关与外观配置（hear_mode、defaults_migrated_v1、字号、翻页方式……）继续留 SharedPreferences：
- * 它们是设备级偏好，不是阅读数据，迁库没有收益。
+ * 开关与音色（hear_mode、speed、tts_model……）是设备级偏好，继续放 SharedPreferences。
  *
  * 旧键 text_ / audio_ / tlast / pct_ / bm_ / rd_ / ls_ 一律不再读写。
  */
@@ -27,10 +24,7 @@ class HearBookProgress(context: Context) {
     private val sp = appCtx
         .getSharedPreferences("hearbook_progress", Context.MODE_PRIVATE)
 
-    /** 界面设置走 AppSettings 单一来源；这里只做委托，不再直读写 SP */
-    private val settings: AppSettings get() = AppSettings.get(appCtx)
-
-    /** 标注与统计各自独立，进度类只保留进度与设置 */
+    /** 标注与统计各自独立，进度类只保留进度与开关/音色 */
     private val annotationStore by lazy { AnnotationStore(appCtx) }
     private val statsStore by lazy { ReadingStatsStore(appCtx) }
 
@@ -65,13 +59,6 @@ class HearBookProgress(context: Context) {
     suspend fun textProgress(bookId: String): Pair<Int, Int>? =
         dao.progress(bookId)?.let { it.chapterIndex to it.sentenceIndex }
 
-    /** 最近在读的书 + 位置（book.lastReadAt 排序，进度取 progress 行） */
-    suspend fun lastText(): Triple<String, Int, Int>? {
-        val book = dao.books().first().firstOrNull() ?: return null
-        val p = dao.progress(book.id) ?: return Triple(book.id, 0, 0)
-        return Triple(book.id, p.chapterIndex, p.sentenceIndex)
-    }
-
     /** 每章读到百分之多少（目录里显示「已读 x%」） */
     suspend fun saveChapterPercent(bookId: String, chapter: Int, pct: Int) {
         val v = pct.coerceIn(0, 100)
@@ -88,9 +75,6 @@ class HearBookProgress(context: Context) {
         // 当前章的百分比顺手镜像到 progress.percent，避免两处对不上
         dao.mergePercent(bookId, chapter, v.toFloat(), System.currentTimeMillis())
     }
-
-    suspend fun chapterPercent(bookId: String, chapter: Int): Int =
-        dao.chapterReadPercent(bookId, chapter) ?: 0
 
     /** 整本每章百分比：一次查询，目录页别按章轮询 */
     suspend fun chapterPercents(bookId: String, chapterCount: Int): IntArray {
@@ -129,8 +113,6 @@ class HearBookProgress(context: Context) {
     suspend fun touchBook(bookId: String) {
         dao.touchBook(bookId, System.currentTimeMillis())
     }
-
-    suspend fun lastOpenAt(bookId: String): Long = dao.book(bookId)?.lastReadAt ?: 0L
 
     // ---------------- 划线（字符级，委托 AnnotationStore）----------------
 
@@ -200,90 +182,26 @@ class HearBookProgress(context: Context) {
     /** 一组多少字（首组之外），默认 400：本地引擎固定开销贵，组大一点调用次数少几倍 */
     fun groupSize(): Int = sp.getInt("group_size", 400)
 
+    /**
+     * 界面设置的只读取口（供 HearBookSession 内部判断用）。
+     * 写操作一律走 AppSettings；这里不提供 setter，避免出现第二个写入源。
+     */
+    private val settings: AppSettings get() = AppSettings.get(appCtx)
+
+    fun autoNext(): Boolean = settings.autoNext.value
+
+    fun prefetchAhead(): Int = settings.prefetchAhead.value
+
+    fun poolChapters(): Int = settings.poolChapters.value
+
+    fun skipBrackets(): Boolean = settings.skipBrackets.value
+
     /** 后台播放（前台服务 + 通知栏控制 + 锁屏继续） */
     fun bgPlay(): Boolean = sp.getBoolean("bg_play", true)
 
     fun setBgPlay(on: Boolean) {
         sp.edit().putBoolean("bg_play", on).apply()
     }
-
-    /** 本章播完自动接下一章 */
-    fun autoNext(): Boolean = settings.autoNext.value
-    fun setAutoNext(on: Boolean) { settings.setAutoNext(on) }
-
-    /** 当前章之后自动补几章音频（3/5/8/10） */
-    fun prefetchAhead(): Int = settings.prefetchAhead.value
-    fun setPrefetchAhead(v: Int) { settings.setPrefetchAhead(v) }
-
-    /** 音频池最多保留几章（0 = 不限） */
-    fun poolChapters(): Int = settings.poolChapters.value
-    fun setPoolChapters(v: Int) { settings.setPoolChapters(v) }
-
-    // ---------------- 阅读外观 ----------------
-
-    companion object {
-        /** 已迁移到 AppSettings；保留别名，外部统一改用 AppSettings */
-        const val FONT_MIN = AppSettings.FONT_MIN
-        const val FONT_MAX = AppSettings.FONT_MAX
-        const val LINE_MIN = AppSettings.LINE_MIN
-        const val LINE_MAX = AppSettings.LINE_MAX
-    }
-
-    /** 字号 sp */
-    fun fontSize(): Int = settings.fontSize.value
-    fun setFontSize(v: Int) { settings.setFontSize(v) }
-
-    /** 行距 sp */
-    fun lineHeight(): Int = settings.lineHeight.value
-    /** 段间距（dp），阅读/听书共用 */
-    fun paraGap(): Int = settings.paraGap.value
-    fun setParaGap(v: Int) { settings.setParaGap(v) }
-
-    fun setLineHeight(v: Int) { settings.setLineHeight(v) }
-
-    /** 主题：0 纸白 1 护眼米黄 2 夜间 */
-    fun readTheme(): Int = settings.readTheme.value
-    fun setReadTheme(v: Int) { settings.setReadTheme(v) }
-
-    /** 字体：0 系统默认 1 衬线 2 等宽 */
-    fun readFont(): Int = settings.readFont.value
-    fun setReadFont(v: Int) { settings.setReadFont(v) }
-
-    /** 自定义字体：系统字体路径，空 = 用上面的内置字体 */
-    fun fontPath(): String = settings.fontPath.value
-    fun setFontPath(path: String) { settings.setFontPath(path) }
-
-    /**
-     * 翻页方式（一个维度）：
-     * 0 滚动　1 覆盖　2 平移　3 无动画
-     * （仿真卷页已移除）
-     */
-    fun readMode(): Int = settings.readMode.value
-
-    fun setReadMode(v: Int) { settings.setReadMode(v) }
-
-    /** 书架滚动位置 */
-    fun shelfScroll(): Int = sp.getInt("shelf_scroll", 0)
-
-    fun setShelfScroll(v: Int) {
-        sp.edit().putInt("shelf_scroll", v.coerceAtLeast(0)).apply()
-    }
-
-    /** 自动翻页 */
-    fun autoPage(): Boolean = settings.autoPage.value
-    fun setAutoPage(on: Boolean) { settings.setAutoPage(on) }
-
-    /** 自动翻页间隔（秒）——翻页模式用 */
-    fun autoPageSec(): Int = settings.autoPageSec.value
-    fun setAutoPageSec(v: Int) { settings.setAutoPageSec(v) }
-
-    /** 自动滚动倍速（滚动模式用）：0.5 ~ 2.0 */
-    fun autoScrollSpeed(): Float = settings.autoScrollSpeed.value
-    fun setAutoScrollSpeed(v: Float) { settings.setAutoScrollSpeed(v) }
-
-    /** 朗读时跳过括号里的注释内容 */
-    fun skipBrackets(): Boolean = settings.skipBrackets.value
-    fun setSkipBrackets(on: Boolean) { settings.setSkipBrackets(on) }
 
     // ---------------- 朗读音色 ----------------
 

@@ -85,6 +85,10 @@ class AppSettings private constructor(context: Context) {
     val poolChapters = MutableStateFlow(sp.getInt("pool_chapters", 20))
     fun setPoolChapters(v: Int) = setInt("pool_chapters", v, poolChapters)
 
+    /** 书架滚动位置 */
+    val shelfScroll = MutableStateFlow(sp.getInt("shelf_scroll", 0))
+    fun setShelfScroll(v: Int) = setInt("shelf_scroll", v.coerceAtLeast(0), shelfScroll)
+
     // ---------------- 内部 ----------------
 
     private fun setInt(key: String, v: Int, flow: MutableStateFlow<Int>) {

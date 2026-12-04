@@ -87,7 +87,7 @@ object HearBookSession {
     /** 阅读锚点：绑定 bookId，换书后不会读到上一本的位置 */
     fun anchorFor(chapter: Int): Int? = reading.anchorFor(bookId, chapter)
 
-    val screen: StateFlow<ReadingSession.Screen> = reading.screen
+    /** 全工程唯一的"在哪一屏"状态：直接暴露 ReadingSession 的路由，不再另维护一份 */
     val route: StateFlow<ReadingSession.ReaderRoute> = reading.route
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -149,10 +149,10 @@ object HearBookSession {
     /**
      * 播放位置（组内毫秒）：4 次/秒连续变化。
      * 单独一条流，只有进度条/时间文字订阅它；
-     * [_play] 只在组/句/播放态等结构变化时才发射，正文区不再被位置Tick拖累重组。
+     * [play] 只在组/句/播放态等结构变化时才发射，正文区不再被位置Tick拖累重组。
+     * 状态本体在 PlaybackController，这里只做只读转发。
      */
-    private val _positionMs = MutableStateFlow(0)
-    val positionMs: StateFlow<Int> = _positionMs
+    val positionMs: StateFlow<Int> get() = playback.positionMs
 
     /** 章页数表变化计数：页脚的「已读/全书页数」靠它刷新 */
     private val _pageCountTick = MutableStateFlow(0)
@@ -166,8 +166,8 @@ object HearBookSession {
     suspend fun readChapterForPrefetch(bookId: String, chapter: Int): HearChapter? =
         withContext(Dispatchers.IO) { repo?.readChapter(bookId, chapter) }
 
-    private val _tasks = MutableStateFlow<Map<Int, ChapterTask>>(emptyMap())
-    val tasks: StateFlow<Map<Int, ChapterTask>> = _tasks
+    /** 各章生成任务：状态本体在 PlaybackController，这里只做只读转发 */
+    val tasks: StateFlow<Map<Int, ChapterTask>> get() = playback.tasks
 
     private val _ready = MutableStateFlow<Set<Int>>(emptySet())
     val ready: StateFlow<Set<Int>> = _ready
@@ -283,10 +283,23 @@ object HearBookSession {
             combine(p.curGroup, p.positionMs, p.playing) { g, pos, playing ->
                 Triple(g, pos, playing)
             }.collect { (g, pos, playing) ->
-                publishPlay(g, pos, playing)
+                playback.publishPlay(g, pos, playing, playbackSnapshot())
             }
         }
     }
+
+    /**
+     * publishPlay 需要的只读快照：章号、播放基址、每组时长、
+     * 每组内字数前缀和、分组区间。controller 不持有这些状态，
+     * 每次调用时由 Session 传一份当前值。
+     */
+    private fun playbackSnapshot() = PlaybackController.PlaybackSnapshot(
+        chapter = curCh,
+        playBase = playBase,
+        durations = curDurations,
+        charOffsets = curCharOffsets,
+        ranges = curRanges,
+    )
 
     val isInited: Boolean get() = repo != null
 
@@ -330,7 +343,7 @@ object HearBookSession {
         scope.launch {
             sig = prepareSig()
             _book.value = repo?.readMeta(bookId)
-            _tasks.value = emptyMap()
+            playback.clearTasks()
             refreshReady()
         }
     }
@@ -342,7 +355,7 @@ object HearBookSession {
         invalidateWorkers()
         scope.launch {
             sig = prepareSig()
-            _tasks.value = emptyMap()
+            playback.clearTasks()
             refreshReady()
             _status.value = "朗读选项已更新，旧音频会按新规则重新生成"
         }
@@ -356,7 +369,7 @@ object HearBookSession {
     /** 清空音频文件后，把内存里的"任务/已完成"状态也清掉，避免界面还显示已完成 */
     fun clearAudioState() {
         invalidateWorkers()
-        _tasks.value = emptyMap()
+        playback.clearTasks()
         _ready.value = emptySet()
         _play.update { it.copy(generated = 0, readyGroups = playBase) }
         scope.launch { refreshReady() }
@@ -434,9 +447,8 @@ object HearBookSession {
     fun openBook(id: String) {        stopAll()
         val gen = reading.beginOpen()
         reading.clearAnchor()
-        reading.setScreen(ReadingSession.Screen.Catalog)
         reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
-        _tasks.value = emptyMap()
+        playback.clearTasks()
         _play.value = PlayState()
         playBase = 0
         loadedCount = 0
@@ -478,10 +490,9 @@ object HearBookSession {
     fun backToShelf() {
         reading.beginOpen()
         reading.clearAnchor()
-        reading.setScreen(ReadingSession.Screen.Shelf)
         reading.setRoute(ReadingSession.ReaderRoute.Shelf)
         stopAll()
-        _tasks.value = emptyMap()
+        playback.clearTasks()
         _play.value = PlayState()
         playBase = 0
         loadedCount = 0
@@ -491,7 +502,7 @@ object HearBookSession {
         curCh = -1
         _reader.value = null
         _book.value = null
-        _tasks.value = emptyMap()
+        playback.clearTasks()
         _ready.value = emptySet()
         _status.value = ""
     }
@@ -681,7 +692,6 @@ object HearBookSession {
             )
             reading.setAnchor(bid, chapter, saved)
             _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
-            reading.setScreen(ReadingSession.Screen.Reader)
             reading.setRoute(ReadingSession.ReaderRoute.Reading(bid, chapter))
             _play.update { it.copy(
                 chapter = chapter,
@@ -742,10 +752,7 @@ object HearBookSession {
             runCatching { r.enforcePool(bid, chapter, chapter + ahead, maxChapters = maxCh) }
             // 淘汰会删章；同步刷新「已完成」标记，别让界面还显示已生成
             refreshReady()
-            val readyNow = _ready.value
-            _tasks.update { m ->
-                m.filterValues { it.state != TaskState.READY || it.chapter in readyNow }
-            }
+            playback.retainReady(_ready.value)
         }
     }
 
@@ -975,9 +982,7 @@ object HearBookSession {
             curGroup = pos,
             totalGroups = curRanges.size,
         )
-        _tasks.update { m ->
-            m.filterValues { it.state == TaskState.READY }
-        }
+        playback.retainOnlyReady()
     }
 
     // ---------------- 睡眠定时 ----------------
@@ -1137,13 +1142,7 @@ object HearBookSession {
 
     private fun request(chapter: Int, prio: AudioTaskManager.Prio, startFrom: Int = 0) {
         if (sig.isEmpty() || !engineReady) return
-        val cur = _tasks.value[chapter]
-        if (cur?.state != TaskState.READY) {
-            _tasks.update { m ->
-                m + (chapter to (m[chapter] ?: ChapterTask(chapter, 0, 0, TaskState.QUEUED))
-                        .copy(state = TaskState.QUEUED))
-            }
-        }
+        playback.ensureQueued(chapter)
         taskQueue.request(chapter, prio, startFrom)
     }
 
@@ -1190,7 +1189,7 @@ object HearBookSession {
                 return
             }
 
-            publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, TaskState.RUNNING)
+            playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, TaskState.RUNNING)
             val metas = mutableListOf<GroupMeta>()
             var haveAudio = 0
             val chapterT0 = SystemClock.elapsedRealtime()
@@ -1202,7 +1201,7 @@ object HearBookSession {
                         "第${ch + 1}章 中断于组${i + 1}/$total，已完成 $haveAudio 组"
                     )
                     if (metas.isNotEmpty()) r.writeGroups(bid, ch, metas)
-                    publishTask(ch, haveAudio, total, TaskState.QUEUED)
+                    playback.publishTask(ch, haveAudio, total, TaskState.QUEUED)
                     // 被更高优先级抢占：把本章按原优先级放回队列，从断点继续；
                     // 会话重置/切书则不回队（gen 或 bookId 已变）
                     // 已有同章新请求（比如远跳）时别再补一个旧起点，交给队列里的新起点
@@ -1253,7 +1252,7 @@ object HearBookSession {
                 // 丢数据风险很小——重跑时 exists 的音频会被复用，元数据可重算。
                 if (metas.size % 5 == 0) r.writeGroups(bid, ch, metas)
                 if (durMs > 0) haveAudio++
-                publishTask(ch, haveAudio, total, TaskState.RUNNING)
+                playback.publishTask(ch, haveAudio, total, TaskState.RUNNING)
                 onGroupReady(ch, i, file, durMs, myGen, bid, mySig)
                 if (ch == curCh) {
                     generatedCount = haveAudio
@@ -1267,11 +1266,11 @@ object HearBookSession {
             val allDone = haveAudio >= total
             if (allDone) {
                 r.markChapterReady(bid, ch, mySig)
-                publishTask(ch, total, total, TaskState.READY)
+                playback.publishTask(ch, total, total, TaskState.READY)
                 markReady(ch, myGen, bid, mySig)
             } else {
                 // 跳段生成：本章不完整，标记回"未完成"，下次从头补
-                publishTask(ch, haveAudio, total, TaskState.QUEUED)
+                playback.publishTask(ch, haveAudio, total, TaskState.QUEUED)
                 if (ch == curCh) _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
                 prefetchFrom(ch)
             }
@@ -1289,7 +1288,7 @@ object HearBookSession {
             if (taskQueue.generation() != myGen) return
             // 合成失败也要把「合成中」放掉，否则界面会一直转圈等一组永远不会来的音频
             if (ch == curCh) _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
-            publishTaskError(ch, e.message ?: "合成失败")
+            playback.publishTaskError(ch, e.message ?: "合成失败")
             HearBookLog.error("合成", "第 ${ch + 1} 章失败：${e.message}")
             _status.value = "第 ${ch + 1} 章合成失败：${e.message}"
         } finally {
@@ -1348,9 +1347,8 @@ object HearBookSession {
         if (taskQueue.generation() != expectGen) return
         synchronized(lock) { if (bookId != expectBook || sig != expectSig) return }
         _ready.update { it + ch }
-        val total = _tasks.value[ch]?.total ?: 0
-        publishTask(ch, total, total, TaskState.READY)
-        HearBookLog.info("完成", "第 ${ch + 1} 章已生成（$total 组）")
+        playback.markReady(ch)
+        HearBookLog.info("完成", "第 ${ch + 1} 章已生成")
         // 预取/批量生成的章也打一次访问戳：否则 LRU 淘汰会先把刚预取好的章删掉，
         // 用户顺着听下去反而要重新合成
         val bid = bookId
@@ -1400,61 +1398,7 @@ object HearBookSession {
         ensureService()
     }
 
-    /**
-     * 播放态分发：位置Tick只走 [_positionMs]；
-     * 组/句/播放态等结构变化才写 [_play]，且内容没变不发射（StateFlow 按 equals 去重）。
-     */
-    private fun publishPlay(mediaIndex: Int, pos: Int, playing: Boolean) {
-        val st = _play.value
-        if (st.chapter != curCh || curCh < 0) return
-        _positionMs.value = pos
-
-        val group = playBase + mediaIndex
-        val durations = curDurations
-        // 句级高亮：已播时长占该组时长的比例，换算成组内字数位置
-        val dur = durations.getOrNull(group) ?: 0
-        val offs = curCharOffsets.getOrNull(group)
-        val ranges = curRanges
-        var sentence = -1
-        if (dur > 0 && offs != null && offs.size > 1) {
-            val charPos = (pos.toLong() * offs.last() / dur).toInt()
-            val k = offs.indexOfLast { it <= charPos }.coerceIn(0, offs.size - 2)
-            val r = ranges.getOrNull(group)
-            if (r != null) sentence = r.first + k
-        }
-        // 组之前的时长和只在换组时重算（组内Tick不重算）
-        var base = st.groupBaseMs
-        if (group != st.curGroup) {
-            base = 0
-            for (i in 0 until minOf(group, durations.size)) base += durations[i]
-        }
-
-        val nextPhase = when {
-            playing -> PlaybackPhase.Playing
-            st.phase == PlaybackPhase.Playing -> PlaybackPhase.Paused
-            else -> st.phase
-        }
-        val next = st.copy(
-            phase = nextPhase,
-            curGroup = group,
-            curSentence = sentence,
-            groupBaseMs = base,
-        )
-        if (next != st) _play.value = next
-    }
-
-    private fun publishTask(ch: Int, done: Int, total: Int, state: TaskState) {
-        _tasks.update { m ->
-            val old = m[ch]
-            val t = if (total > 0) total else (old?.total ?: 0)
-            m + (ch to ChapterTask(ch, done, t, state, null))
-        }
-    }
-
-    private fun publishTaskError(ch: Int, msg: String) {
-        _tasks.update { m ->
-            val old = m[ch] ?: ChapterTask(ch, 0, 0, TaskState.QUEUED)
-            m + (ch to old.copy(state = TaskState.FAILED, error = msg))
-        }
-    }
+    // publishPlay / publishTask / publishTaskError 已搬进 PlaybackController，
+    // 调用方改走 playback.*。这里不留转发函数，避免多一层无意义的透传。
 }
+

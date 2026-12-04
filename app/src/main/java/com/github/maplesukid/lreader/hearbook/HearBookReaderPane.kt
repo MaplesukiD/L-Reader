@@ -99,6 +99,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -197,16 +198,25 @@ internal fun ReaderPane(
 ) {
     // 播放状态只让正文自己订阅：放顶层会跟着每句播放位置重跑整个页面
     val play by HearBookSession.play.collectAsState()
-    val listState = rememberLazyListState()
+    // 滚动位置：rememberSaveable 跨旋转保留，listState 用它做初始位置；
+    // 章节切换时 key 变化自动清零（进章定位会再按锚点滚到正确位置）。
+    // 不保存的话，旋转后列表从 0 开始，700ms 防抖一过还会把"读到第 0 段"写进进度。
+    var firstVisiblePara by rememberSaveable(bookId, reader.chapter) { mutableStateOf(0) }
+    val paraCount =
+        if (reader.paragraphs.isNotEmpty()) reader.paragraphs.size
+        else if (reader.sentences.isNotEmpty()) 1
+        else 0
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = firstVisiblePara.coerceIn(0, (paraCount - 1).coerceAtLeast(0))
+    )
     // 设置单一来源：各页面不再镜像 remember，设置页改了这里自动跟
     val settingsContext = LocalContext.current
     val settings = remember(settingsContext) { AppSettings.get(settingsContext) }
     var lastUserScrollAt by remember { mutableStateOf(0L) }
     var autoScrolling by remember { mutableStateOf(false) }
-    // 列表首个可见段落：只能从 snapshotFlow 拿。
+    // 列表首个可见段落：只能从 snapshotFlow 拿（上面已声明，这里只订阅）。
     // 原来在组合期直接读 listState.firstVisibleItemIndex，
     // 等于让整个阅读页订阅了滚动状态 → 每滚动一帧重组一次整页
-    var firstVisiblePara by remember { mutableStateOf(0) }
 
     // 阅读外观（即时生效 + 持久化）
     val committedFont by settings.fontSize.collectAsState()
@@ -234,7 +244,8 @@ internal fun ReaderPane(
     // 倍速从会话读：抽屉里改了这里要跟着变，不再镜像一份
     val speed by HearBookSession.speed.collectAsState()
     val readMode by settings.readMode.collectAsState()
-    var showSearch by remember { mutableStateOf(false) }
+    // 搜索框开关：旋转后保持打开（查询词在对话框内部同样 rememberSaveable）
+    var showSearch by rememberSaveable { mutableStateOf(false) }
     val autoPage by settings.autoPage.collectAsState()
     val autoPageSec by settings.autoPageSec.collectAsState()
     val autoScrollSpeed by settings.autoScrollSpeed.collectAsState()
@@ -310,7 +321,8 @@ internal fun ReaderPane(
     val totalPage = ((totalChars + charsPerPage - 1) / charsPerPage).coerceAtLeast(curPage)
 
     // 上拉抽屉
-    var sheetOpen by remember { mutableStateOf(false) }
+    // 抽屉开关：旋转后保持打开
+    var sheetOpen by rememberSaveable { mutableStateOf(false) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val chapterTitles = remember(bookMeta) {
         bookMeta?.chapters?.map { it.title } ?: emptyList()
