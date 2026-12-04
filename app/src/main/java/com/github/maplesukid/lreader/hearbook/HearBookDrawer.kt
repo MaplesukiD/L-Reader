@@ -21,7 +21,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Headphones
@@ -56,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -247,8 +254,11 @@ private fun ChapterSliderBar(
                 fontSize = 26.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .clickable { onPrev() }
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clickable(onClickLabel = "上一章", role = Role.Button, onClick = onPrev)
+                    .semantics { contentDescription = "上一章" }
                     .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .wrapContentSize(Alignment.Center),
             )
             Column(Modifier.weight(1f)) {
                 // 拖动时才显示小字号章节信息
@@ -276,8 +286,11 @@ private fun ChapterSliderBar(
                 fontSize = 26.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .clickable { onNext() }
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clickable(onClickLabel = "下一章", role = Role.Button, onClick = onNext)
+                    .semantics { contentDescription = "下一章" }
                     .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .wrapContentSize(Alignment.Center),
             )
         }
     }
@@ -331,11 +344,13 @@ private fun DrawerButton(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .background(
                 if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                 RoundedCornerShape(10.dp)
             )
-            .clickable { onClick() }
+            .clickable(onClickLabel = text, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = text }
             .padding(horizontal = 14.dp, vertical = 6.dp)
     ) {
         Icon(
@@ -747,33 +762,53 @@ private fun PlayerPill(text: String, onClick: () -> Unit) {
 
 @Composable
 private fun StepChip(text: String, onClick: () -> Unit) {
-    Text(
-        text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(8.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-    )
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable(onClickLabel = text, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = text }
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable
 private fun Chip(text: String, active: Boolean, onClick: () -> Unit) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = if (active) MaterialTheme.colorScheme.onPrimary
-        else MaterialTheme.colorScheme.onSurfaceVariant,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(9.dp))
             .background(
                 if (active) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.surfaceContainerHighest,
-                RoundedCornerShape(9.dp)
             )
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-    )
+            .clickable(onClickLabel = text, role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = text
+                stateDescription = if (active) "已选中" else "未选中"
+            }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (active) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**
