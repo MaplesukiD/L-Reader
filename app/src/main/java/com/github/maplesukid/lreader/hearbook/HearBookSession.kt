@@ -2,7 +2,6 @@ package com.github.maplesukid.lreader.hearbook
 
 import android.content.Context
 import androidx.media3.common.MediaMetadata
-import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,10 +15,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.github.maplesukid.tts.local.TtsModels
-import java.io.File
-import kotlin.math.abs
 
 /**
  * 听书会话：进程级单例，音频状态不依赖 Composable。
@@ -27,7 +23,7 @@ import kotlin.math.abs
  *
  * 合成优先级：HIGH(当前章，用户点了播放/打开了本章) > NORMAL(往后10章预取) > LOW(批量选章)
  */
-object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDeps {
+object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDeps, BookOpener.Deps {
 
     enum class TaskState { QUEUED, RUNNING, READY, FAILED }
 
@@ -79,7 +75,6 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             get() = phase == PlaybackPhase.Preparing || phase == PlaybackPhase.WaitingAudio
     }
 
-    private val lock = Any()
     private val reading = ReadingSession()
 
     /** 阅读锚点：绑定 bookId，换书后不会读到上一本的位置 */
@@ -168,7 +163,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
     /** 给后台预分页读一章正文（不开章、不碰播放器） */
     suspend fun readChapterForPrefetch(bookId: String, chapter: Int): HearChapter? =
-        withContext(Dispatchers.IO) { repo?.readChapter(bookId, chapter) }
+        opener.readChapterForPrefetch(bookId, chapter)
 
     /** 各章生成任务：状态本体在 PlaybackController，这里只做只读转发 */
     val tasks: StateFlow<Map<Int, ChapterTask>> get() = playback.tasks
@@ -184,7 +179,10 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         get() = reading.bookId
         set(value) { reading.bookId = value }
 
-    @Volatile override var sig: String = ""
+    /** 签名与引擎状态住在 BookOpener（开书开章拥有它们），这里只留委托 */
+    override var sig: String
+        get() = opener.sig
+        set(value) { opener.sig = value }
     override var groupSize: Int
         get() = reading.groupSize
         set(value) { reading.groupSize = value }
@@ -274,8 +272,29 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
     override fun disarmSleep() = sleepTimer.disarmForResume()
 
-    @Volatile private var savedAudioChapter: Int = -1
-    @Volatile private var savedAudioGroup: Int = 0
+    // ---- BookOpener.Deps：开书开章编排需要的宿主能力 ----
+
+    private val opener by lazy {
+        BookOpener(scope, reading, playback, scheduler, object : BookOpener.Deps {
+            override val repo get() = this@HearBookSession.repo
+            override val tts get() = this@HearBookSession.tts
+            override val player get() = this@HearBookSession.player
+            override val progress get() = this@HearBookSession.progress
+            override val hearOn get() = this@HearBookSession.hearOn
+            override val voiceLabel get() = this@HearBookSession.voiceLabel
+            override suspend fun computeSigState(first: Int, rest: Int) =
+                prepareSigState(first, rest)
+            override fun applyHearFlag(on: Boolean) = this@HearBookSession.applyHearFlag(on)
+            override fun stopAll() = this@HearBookSession.stopAll()
+            override fun reportStatus(text: String) {
+                _status.value = text
+            }
+            override fun ensureService() = this@HearBookSession.ensureService()
+        })
+    }
+
+    override suspend fun computeSigState(first: Int, rest: Int): BookOpener.SigState =
+        prepareSigState(first, rest)
 
     // ---------------- 初始化 ----------------
 
@@ -308,7 +327,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         _speed.value = pr.speed()
         groupSize = pr.groupSize()
         p.setSpeed(pr.speed())
-        p.onEnded = { onChapterEnded() }
+        p.onEnded = { opener.onChapterEnded() }
         p.onGroupChanged = { g -> onPlayerGroupChanged(g) }
         p.onChapterBoundary = { bid, ch -> onChapterBoundary(bid, ch) }
         p.onError = { msg ->
@@ -340,51 +359,13 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         sampledStarts = playback.sampledStarts,
     )
 
-    /** 整章合并文件的内存表示：文件 + 各组起始毫秒前缀和 */
-    private data class MergedAudio(val file: File, val prefix: List<Int>)
-
-    /**
-     * 整章合并播放入口：全部组有效 + 合并文件校验通过才用。
-     * 校验三件套：组元信息齐（durMs 全 >0）+ 磁盘组文件全在 +
-     * 合并时长 ≈ 组时长和（容差只盖毫秒舍入，组被重写过的差得远，直接判过期删掉）。
-     * 老章（整章早就齐了但没合并文件）：后台补拼一个，这次打开仍用分组播。
-     */
-    private fun useMergedChapter(
-        bid: String,
-        chapter: Int,
-        bucket: String,
-        groupCount: Int,
-        info: HearBookRepository.ChapterAudioInfo,
-    ): MergedAudio? {
-        val r = repo ?: return null
-        val metas = info.metas
-        if (metas.size != groupCount || metas.any { it.durMs <= 0 }) return null
-        if (metas.indices.any { !info.existing.contains(it) }) return null
-        val mergedFile = r.mergedChapterFile(bid, chapter, bucket)
-        if (!mergedFile.isFile) {
-            scope.launch { runCatching { r.tryMergeChapter(bid, chapter, bucket, groupCount, sig) } }
-            return null
-        }
-        val total = metas.sumOf { it.durMs.toLong() }
-        val ms = WavUtils.durationMsOf(mergedFile).toLong()
-        if (ms <= 0 || abs(ms - total) > maxOf(500L, groupCount * 2L)) {
-            runCatching { mergedFile.delete() }
-            return null
-        }
-        val prefix = ArrayList<Int>(groupCount)
-        var acc = 0
-        for (m in metas) {
-            prefix.add(acc)
-            acc += m.durMs
-        }
-        return MergedAudio(mergedFile, prefix)
-    }
 
     val isInited: Boolean get() = repo != null
 
-    /** 本地引擎是否可用：进书时加载模型，失败则整条音频链路降级为只读 */
-    @Volatile
-    override var engineReady: Boolean = false
+    /** 本地引擎是否可用：进书时加载模型，失败整条音频链路降级为只读（状态住 BookOpener） */
+    override var engineReady: Boolean
+        get() = opener.engineReady
+        set(value) { opener.engineReady = value }
 
     /** 当前朗读音色 */
     @Volatile private var ttsModel: String = TtsModels.MELO
@@ -400,7 +381,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     private val _voice = MutableStateFlow(VoiceState(TtsModels.MELO, 0, -1))
     val voice: StateFlow<VoiceState> = _voice
 
-    val voiceLabel: String
+    override val voiceLabel: String
         get() = _voice.value.label
 
     /** 音色页读当前状态：(modelId, voiceId, dialogVoiceId) */
@@ -456,151 +437,27 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
      * 音频管理页的「播放」：语义就是出声，不受当前阅读/听书模式影响。
      * 直接打开听书模式再开章，避免纯阅读状态下点播放却跳正文。
      */
-    fun playBookChapter(id: String, chapter: Int) {
-        // 只改标志，不调用 setHearMode：否则会先给旧书当前章起一次合成
-        if (!hearOn) applyHearFlag(true)
-        // openBook 自己会把路由设成目录，Loading 必须放在它之后，否则永远被覆盖
-        openBook(id)
-        reading.setRoute(ReadingSession.ReaderRoute.Loading(id))
-        val gen = reading.currentOpen()
-        scope.launch {
-            repeat(60) {
-                val bk = _book.value
-                if (bk?.id == id) {
-                    withContext(Dispatchers.Main) {
-                        if (chapter !in bk.chapters.indices) {
-                            // 越界不能卡在"正在打开"
-                            if (reading.isCurrentOpen(gen)) {
-                                reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
-                            }
-                        } else {
-                            // 音频管理页的播放：显式从该章开头出声
-                            open(chapter, OpenIntent.Listen(0))
-                        }
-                    }
-                    return@launch
-                }
-                delay(100)
-            }
-            // 超时没开成，别把界面卡在"加载中"（只复位自己这一代）
-            if (reading.isCurrentOpen(gen)) {
-                reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
-            }
-        }
-    }
+    fun playBookChapter(id: String, chapter: Int) = opener.playBookChapter(id, chapter)
 
-    fun openBookChapter(id: String, chapter: Int) {
-        // 同上：Loading 必须在 openBook 之后设置
-        openBook(id)
-        reading.setRoute(ReadingSession.ReaderRoute.Loading(id))
-        val gen = reading.currentOpen()
-        scope.launch {
-            repeat(60) {
-                val bk = _book.value
-                if (bk?.id == id) {
-                    withContext(Dispatchers.Main) {
-                        if (chapter !in bk.chapters.indices) {
-                            // 越界：清 loading 并把路由退回目录，别停在"正在打开"
-                            if (reading.isCurrentOpen(gen)) {
-                                reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
-                            }
-                        } else {
-                            // Listen(null) = 读 audio_progress 续播，不要从章首重来
-                            open(chapter, if (hearOn) OpenIntent.Listen() else OpenIntent.Read())
-                        }
-                    }
-                    return@launch
-                }
-                delay(100)
-            }
-            // 超时没开成，别把界面卡在"加载中"（只复位自己这一代）
-            if (reading.isCurrentOpen(gen)) {
-                reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
-            }
-        }
-    }
+    fun openBookChapter(id: String, chapter: Int) = opener.openBookChapter(id, chapter)
 
-    fun openBook(id: String) {
-        stopAll()
-        // 换书清播放列表：别书的条目留着没用，还会干扰章节边界判断
-        player?.reset()
-        val gen = reading.beginOpen()
-        reading.clearAnchor()
-        reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
-        playback.clearTasks()
-        _play.value = PlayState()
-        playBase = 0
-        loadedCount = 0
-        generatedCount = 0
-        synchronized(lock) { bookId = id }
-        _reader.value = null
-        scope.launch {
-            val r = repo ?: return@launch
-            val meta = r.readMeta(id) ?: return@launch
-            // 用户快速换了另一本书：旧协程不许再写任何全局状态
-            if (!reading.isCurrentOpen(gen) || bookId != id) return@launch
+    fun openBook(id: String) = opener.openBook(id)
 
-            // 两次挂起（读收听进度、准备签名）都放在写回之前，签名用传参不与全局字段竞争
-            val ap = progress?.audioProgress(id)
-            val newFirst = if (meta.firstGroupSize > 0) meta.firstGroupSize else 120
-            val sigState = prepareSigState(first = newFirst, rest = meta.groupSize)
-            if (!reading.isCurrentOpen(gen) || bookId != id) return@launch
+    fun backToShelf() = opener.backToShelf()
 
-            // 最后一次校验之后只做非挂起写回
-            groupSize = meta.groupSize
-            firstGroupSize = newFirst
-            savedAudioChapter = ap?.first ?: -1
-            savedAudioGroup = ap?.second ?: 0
-            sig = sigState.sig
-            engineReady = sigState.engineReady
-            _book.value = meta
-            curCh = -1
-            scheduler.refreshReady()
-            // 老书（v2 时代导入的）没有 FTS 行：后台补一次，不挡开书
-            scope.launch { runCatching { r.ensureFts(id) } }
-            _status.value = if (engineReady) {
-                "共 ${meta.chapters.size} 章 · 朗读音色：$voiceLabel"
-            } else {
-                "共 ${meta.chapters.size} 章 · 本地引擎不可用（模型加载失败），当前只能阅读"
-            }
-        }
-    }
-
-    fun backToShelf() {
-        reading.beginOpen()
-        reading.clearAnchor()
-        reading.setRoute(ReadingSession.ReaderRoute.Shelf)
-        stopAll()
-        playback.clearTasks()
-        _play.value = PlayState()
-        playBase = 0
-        loadedCount = 0
-        generatedCount = 0
-        synchronized(lock) { bookId = "" }
-        sig = ""
-        curCh = -1
-        _reader.value = null
-        _book.value = null
-        playback.clearTasks()
-        scheduler.clearReady()
-        _status.value = ""
-    }
-
-    fun refreshBooksOnly() {
-        scope.launch { _book.value = repo?.readMeta(bookId) }
-    }
-
-    /** 一期单模型：签名只看组大小 / 括号策略 / 解析版本，与书无关 */
-    private data class SigState(val sig: String, val engineReady: Boolean)
+    fun refreshBooksOnly() = opener.refreshBooksOnly()
 
     /** 只算签名与引擎状态，不写全局字段（由调用方在校验后写入） */
-    private suspend fun prepareSigState(first: Int = firstGroupSize, rest: Int = groupSize): SigState {
-        val t = tts ?: return SigState("", false)
+    private suspend fun prepareSigState(
+        first: Int = firstGroupSize,
+        rest: Int = groupSize,
+    ): BookOpener.SigState {
+        val t = tts ?: return BookOpener.SigState("", false)
         val skip = progress?.skipBrackets() ?: true
         t.configure(ttsModel, ttsVoice, dialogVoice, skip)
         // 纯阅读模式不加载语音模型；开听书/播放时再按需加载
         val ready = hearOn && t.ensure()
-        return SigState(
+        return BookOpener.SigState(
             sig = HearBookRepository.signature(
                 modelId = ttsModel,
                 voiceId = ttsVoice,
@@ -639,260 +496,32 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     }
 
     /** 统一开章入口：目录、搜索、划线、抽屉、书架「继续」都走这里 */
-    fun open(chapter: Int, intent: OpenIntent) {
-        when (intent) {
-            is OpenIntent.Read -> openChapterForReading(chapter, intent.atEnd)
-            is OpenIntent.Listen -> openChapter(chapter, intent.autoPlayGroup, intent.offsetMs)
-        }
-    }
+    fun open(chapter: Int, intent: OpenIntent) = opener.open(chapter, intent)
 
-    fun openChapter(chapter: Int, autoPlayGroup: Int? = null, autoPlayOffsetMs: Int = 0) {
-        val r = repo ?: return
-        val b = _book.value ?: return
-        if (chapter < 0 || chapter >= b.chapters.size) return
-
-        val openGen = reading.beginOpen()
-        val bid = bookId
-        // 纯阅读不该动播放器：上一本书还在播时不能因为翻章被静默切断。
-        // （切章不再 reset：播放列表按章保留，openChapterInternal 里 ensure + seek。）
-        curCh = chapter
-        // 没显式指定起点时，听书模式下回到上次听到的组（不自动出声，点播放才响）
-        val resumeGroup = autoPlayGroup
-            ?: if (hearOn && chapter == savedAudioChapter && savedAudioGroup > 0) savedAudioGroup else null
-        playBase = resumeGroup?.coerceAtLeast(0) ?: 0
-        loadedCount = 0
-        readyGroups = playBase
-        generatedCount = 0
-        pendingSeek = autoPlayGroup?.let { it to autoPlayOffsetMs }
-        waitingNext = false
-        _play.value = PlayState(
-            chapter = chapter,
-            phase = if (hearOn) PlaybackPhase.Preparing else PlaybackPhase.Paused,
-            playBase = playBase,
-        )
-
-        scope.launch {
-            var opened = false
-            try {
-                opened = openChapterInternal(r, b, bid, chapter, openGen)
-            } finally {
-                // 失败兜底：读章失败/过期都不能卡在"正在打开"和 Preparing
-                if (!opened && bookId == bid && reading.isCurrentOpen(openGen)) {
-                    reading.setRoute(ReadingSession.ReaderRoute.Catalog(bid))
-                    _play.update {
-                        if (it.chapter == chapter && it.phase == PlaybackPhase.Preparing)
-                            it.copy(phase = PlaybackPhase.Paused)
-                        else it
-                    }
-                }
-            }
-        }
-    }
+    fun openChapter(chapter: Int, autoPlayGroup: Int? = null, autoPlayOffsetMs: Int = 0) =
+        opener.openChapter(chapter, autoPlayGroup, autoPlayOffsetMs)
 
     /**
      * openChapter 的异步体：返回 true 表示正文确实打开了。
      * 读章失败 / 代次过期都返回 false，由调用方 finally 复位 loading 与 Preparing，
      * 不能靠"正常返回"当成功——早退也是正常返回。
      */
-    private suspend fun openChapterInternal(
-        r: HearBookRepository,
-        b: BookMeta,
-        bid: String,
-        chapter: Int,
-        openGen: Int,
-    ): Boolean {
-            val ch = r.readChapter(bid, chapter) ?: return false
-            if (bookId != bid || !reading.isCurrentOpen(openGen)) return false
-            val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
-            if (bookId != bid || !reading.isCurrentOpen(openGen)) return false
-            val sents = parsed.sentences
-            val paras = parsed.paragraphs
-            val ranges = parsed.ranges
-            reading.setContent(chapter, parsed)
-
-            // 听书：先加载引擎，签名里才会有真实采样率。
-            // 顺序反了会出现「WAV 按真实采样率写、签名记着模型常量」，下次开书整章判废重生成。
-            if (hearOn && !engineReady) {
-                engineReady = tts?.ensure() == true
-                if (engineReady) {
-                    val fresh = prepareSig()
-                    if (fresh != sig && bookId == bid && reading.isCurrentOpen(openGen)) sig = fresh
-                }
-            }
-
-            // 一次读盘拿全（_sig + groups.json + 组文件），不再各自读一遍
-            val info = r.loadChapterAudio(bookId, chapter, sig)
-            // 缺失/异常时长按字数插值补齐（只影响高亮与总时长显示，不写库）：
-            // 跳段占位组（chars=0）自然保持 0，不会被估出奇怪的值
-            val charCounts = ranges.map { rg -> rg.sumOf { sents.getOrNull(it)?.length ?: 0 } }
-            val rawDurs = ranges.indices.map { i -> info.metas.getOrNull(i)?.durMs ?: 0 }
-            curDurations = WavUtils.resolveDurations(charCounts, rawDurs)
-            generatedCount = info.generated
-            r.touchChapter(bookId, chapter)
-
-            val cover = r.coverFile(bookId).takeIf { it.exists() }
-            curMediaMeta = MediaMetadata.Builder()
-                .setTitle("${b.name} · ${ch.title}")
-                .setArtist(b.name)
-                .apply { if (cover != null) setArtworkUri(android.net.Uri.fromFile(cover)) }
-                .build()
-
-            // 只把 playBase 起连续存在的组列出来，前面的组不占位。
-            // 文件存在性来自 loadChapterAudio 的一次目录扫描，不再逐组 open 读头
-            var n = 0
-            while (playBase + n < ranges.size && info.existing.contains(playBase + n)) n++
-            loadedCount = n
-            readyGroups = playBase + n
-            val bucket = HearBookRepository.bucketFor(sig)
-            val chapterFiles = (0 until n).map { i ->
-                (playBase + i) to r.groupFile(bookId, chapter, playBase + i, bucket)
-            }
-
-            val saved = ChapterLoader.sentenceIndexAt(
-                parsed.sentenceStarts,
-                progress?.savedOffset(bid, chapter) ?: 0,
-            )
-            reading.setAnchor(bid, chapter, saved)
-            _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
-            reading.setRoute(ReadingSession.ReaderRoute.Reading(bid, chapter))
-            _play.update { it.copy(
-                chapter = chapter,
-                totalGroups = ranges.size,
-                readyGroups = readyGroups,
-                generated = generatedCount,
-                knownMs = curDurations.take(readyGroups.coerceAtMost(curDurations.size)).sum(),
-            ) }
-
-            // 播放列表是持久的：ensure 该章条目连续存在（快速切章直接复用），
-            // 然后定位过去。pendingSeek 的目标还没生成就不清，等 onGroupReady 到了再跳。
-            val want = pendingSeek
-            val key = HearBookPlayer.keyOf(bid, chapter)
-            val merged = useMergedChapter(bid, chapter, bucket, ranges.size, info)
-            if (merged != null) {
-                // 整章合并：单条目播整章，通知栏/锁屏进度条 natural 就是章粒度，可拖。
-                // 起点按同一前缀和换算：pendingSeek 落目标组内，平时落 playBase 组起点。
-                // （合并有效的充要条件就是全部组都在，want 目标一定在范围内）
-                val startMs = if (want != null) {
-                    pendingSeek = null
-                    val g = want.first.coerceIn(merged.prefix.indices)
-                    (merged.prefix[g] + want.second).toLong()
-                } else {
-                    merged.prefix.getOrElse(playBase.coerceIn(merged.prefix.indices)) { 0 }.toLong()
-                }
-                player?.openChapterMerged(key, merged.file, curMediaMeta, merged.prefix, startMs)
-                if (want != null) {
-                    player?.play()
-                    ensureService()
-                    _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
-                }
-            } else if (want != null) {
-                val idx = want.first - playBase
-                if (idx in 0 until loadedCount) {
-                    pendingSeek = null
-                    player?.openChapter(key, chapterFiles, curMediaMeta, idx, want.second.toLong())
-                    player?.play()
-                    ensureService()
-                    _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
-                } else {
-                    player?.openChapter(key, chapterFiles, curMediaMeta, 0, 0)
-                }
-            } else {
-                player?.openChapter(key, chapterFiles, curMediaMeta, 0, 0)
-            }
-
-            // 句起点采样：后台从组 wav 能量包络里量每句起点，高亮/从句播直接用。
-            // 开章不同步等：先线性顶着，量出来自动换更准的（snapshot 每次现取）。
-            // 合并播不影响：采样对象是组文件，合并只是换了条目组织，音频是同一批
-            playback.sampledStarts = emptyMap()
-            scope.launch(Dispatchers.IO) {
-                val map = HashMap<Int, IntArray>()
-                for (g in ranges.indices) {
-                    if (bookId != bid || !reading.isCurrentOpen(openGen)) break
-                    val n = ranges[g].last - ranges[g].first + 1
-                    if (n <= 0) continue
-                    val f = r.groupFile(bid, chapter, g, bucket)
-                    if (!f.isFile) continue
-                    val pcm = WavUtils.readPcmData(f) ?: continue
-                    WavUtils.sentenceStartMs(pcm, n)?.let { map[g] = it }
-                }
-                if (bookId == bid && reading.isCurrentOpen(openGen)) {
-                    playback.sampledStarts = map
-                }
-            }
-
-            if (!hearOn) {
-                _status.value = "阅读模式：${ch.title}"
-                return true
-            }
-            if (!engineReady) {
-                // 不许卡在「合成中」：引擎不可用就直接退回可阅读状态
-                _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
-                _status.value = "本地引擎不可用：模型加载失败，暂不出声"
-                return true
-            }
-            val allReady = generatedCount >= ranges.size
-            _status.value = if (allReady) "「${ch.title}」音频已备好（${ranges.size} 组），点播放"
-            else "「${ch.title}」先看着，音频后台生成中…"
-
-            // 从 playBase 开始生成（跳段时前面的组不再补）
-            // 用户主动开章：同优先级的旧任务也立刻让位，别等它跑完
-            scheduler.invalidateIfRunningOther(chapter)
-            scheduler.request(chapter, AudioTaskManager.Prio.HIGH, playBase)
-            if (allReady) scheduler.prefetchFrom(chapter)
-            scheduler.enforcePoolLater(chapter)
-            return true
-    }
 
     /**
      * 按字符偏移跳章：进度条拖动用。先把偏移换算成句号，再走 jumpTo。
      */
-    suspend fun jumpToOffset(chapter: Int, charOffset: Int, intent: OpenIntent) {
-        val bid = bookId
-        val r = repo
-        if (bid.isEmpty() || r == null) return
-        val sentence = if (chapter == reading.curCh) {
-            reading.sentenceIndexAt(charOffset)
-        } else {
-            val ch = r.readChapter(bid, chapter) ?: return
-            val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
-            ChapterLoader.sentenceIndexAt(parsed.sentenceStarts, charOffset)
-        }
-        jumpTo(chapter, sentence, intent)
-    }
+    suspend fun jumpToOffset(chapter: Int, charOffset: Int, intent: OpenIntent) =
+        opener.jumpToOffset(chapter, charOffset, intent)
 
     /**
      * 跳到某章某句：先把目标章的句号换算成字符偏移再落盘，最后开章。
      * 跨章跳转不能只写句号——偏移若为 0，开章会落在章首而不是命中的那句。
      */
-    suspend fun jumpTo(chapter: Int, sentence: Int, intent: OpenIntent) {
-        val bid = bookId
-        val r = repo
-        if (bid.isNotEmpty() && r != null) {
-            val offset = if (chapter == reading.curCh) {
-                // 当前章已经解析过，O(1)
-                reading.offsetOfSentence(sentence)
-            } else {
-                // 跨章：只读一次目标章，把句号换成字符偏移
-                val ch = r.readChapter(bid, chapter)
-                if (ch == null) 0 else {
-                    val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
-                    parsed.sentenceStarts.getOrElse(sentence) { 0 }
-                }
-            }
-            reading.setAnchor(bid, chapter, sentence)
-            progress?.saveText(bid, chapter, sentence, offset)
-        }
-        withContext(Dispatchers.Main) { open(chapter, intent) }
-    }
+    suspend fun jumpTo(chapter: Int, sentence: Int, intent: OpenIntent) =
+        opener.jumpTo(chapter, sentence, intent)
 
     /** 阅读位置落盘：统一出口，UI 不直接操作 prefs（偏移取自当前章的分句结果，O(1)） */
-    fun saveReadingPosition(chapter: Int, sentence: Int) {
-        val bid = bookId
-        reading.setAnchor(bid, chapter, sentence)
-        if (bid.isEmpty()) return
-        val offset = if (chapter == reading.curCh) reading.offsetOfSentence(sentence) else 0
-        scope.launch { progress?.saveText(bid, chapter, sentence, offset) }
-    }
+    fun saveReadingPosition(chapter: Int, sentence: Int) = opener.saveReadingPosition(chapter, sentence)
 
     /**
      * 只换正文，完全不碰播放器和播放状态。
@@ -902,50 +531,17 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
      * （主流阅读器都是这个行为）。该标记随 [ReaderState.atEnd] 传给分页器，
      * 不再用可写全局变量——组合期读普通 var 会读到过期值。
      */
-    fun openChapterForReading(chapter: Int, atEnd: Boolean = false) {
-        val r = repo ?: return
-        val b = _book.value ?: return
-        if (chapter < 0 || chapter >= b.chapters.size) return
-        val gen = reading.beginOpen()
-        val bid = bookId
-        scope.launch {
-            val savedOffset = progress?.savedOffset(bid, chapter) ?: 0
-            if (bookId != bid || !reading.isCurrentOpen(gen)) return@launch
-            reading.openChapterForReading(
-                chapter = chapter,
-                atEnd = atEnd,
-                bookId = bid,
-                savedOffset = savedOffset,
-                gen = gen,
-                loadChapter = { r.readChapter(bid, it) },
-                touch = { r.touchChapter(bid, it) },
-            )
-        }
-    }
+    fun openChapterForReading(chapter: Int, atEnd: Boolean = false) = opener.openChapterForReading(chapter, atEnd)
 
     /**
      * 简繁切换：写库 + 是当前打开的书就刷新书信息并重开当前章。
      * 新签名进新桶按需重合成；旧桶保留，切回去不用重新合成。
      * 阅读/听书按当前模式走。
      */
-    suspend fun switchScript(bookId: String, script: String) {
-        if (!ScriptConverter.isValid(script)) return
-        repo?.setScript(bookId, script)
-        if (bookId == this.bookId) {
-            _book.value = repo?.readMeta(bookId)
-            val ch = reading.reader.value?.chapter ?: return
-            if (hearOn) open(ch, OpenIntent.Listen()) else openChapterForReading(ch)
-        }
-    }
+    suspend fun switchScript(bookId: String, script: String) = opener.switchScript(bookId, script)
 
     /** 回到目录：保留声音（按需求：切页不连播，但声音不断） */
-    fun closeReader() {
-        reading.setRoute(ReadingSession.ReaderRoute.Catalog(reading.bookId))
-        reading.closeReader()
-        waitingNext = false
-        // 关键：清掉"待自动开播"，否则后台补音频到那一组会突然自己响起来
-        pendingSeek = null
-    }
+    fun closeReader() = opener.closeReader()
 
     // ---------------- 播放（实现见 PlaybackController，这里只留转发） ----------------
 
@@ -978,7 +574,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
      * 播放器不释放（MediaSession 不断开），只暂停 + 丢掉当前章条目；
      * 其它章的条目保留，下次切章直接 seek，不用重建列表。
      */
-    fun stopAll() = playback.stopAll(this)
+    override fun stopAll() = playback.stopAll(this)
 
     // ---------------- 睡眠定时（实现见 SleepTimer，这里只留转发） ----------------
 
@@ -1012,7 +608,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     }
 
     /** 只改听书标志并落盘，不触发开章 */
-    private fun applyHearFlag(on: Boolean) {
+    override fun applyHearFlag(on: Boolean) {
         hearOn = on
         _hearMode.value = on
         progress?.setHearMode(on)
@@ -1092,38 +688,9 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         val b = _book.value ?: return
         if (chapter < 0 || chapter >= b.chapters.size) return
         HearBookLog.info("播放", "播到第 ${curCh + 1} 章末尾（列表里还有别的章）")
-        onChapterEnded()
+        opener.onChapterEnded()
     }
 
-    private fun onChapterEnded() {
-        if (!hearOn) return
-        val ch = curCh
-        if (ch < 0) return
-        val total = curRanges.size
-        if (total == 0) return
-
-        if (readyGroups < total) {
-            waitingNext = true
-            _play.update { it.copy(phase = PlaybackPhase.WaitingAudio) }
-            _status.value = "等后面音频生成…"
-            return
-        }
-        // 只有还停在阅读页听书时才连播
-        if (_reader.value?.chapter != ch) return
-        if (progress?.autoNext() == false) {
-            _status.value = "本章播完（已关闭自动连播）"
-            return
-        }
-        val b = _book.value ?: return
-        val next = ch + 1
-        if (next >= b.chapters.size) {
-            _status.value = "全书播完了"
-            return
-        }
-        _status.value = "自动播放第 ${next + 1} 章"
-        openChapter(next, 0)
-        ensureService()
-    }
 
     // publishPlay / publishTask / publishTaskError 已搬进 PlaybackController，
     // 调用方改走 playback.*。这里不留转发函数，避免多一层无意义的透传。
