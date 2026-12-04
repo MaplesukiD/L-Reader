@@ -214,9 +214,11 @@ internal fun ChapterPane(
                                                 val (_, paras) = TxtParser.splitByParagraph(ch.content)
                                                 paras.getOrNull(an.startParagraph)?.first ?: 0
                                             } else 0
-                                            HearBookSession.saveReadingPosition(an.chapter, firstSentence)
-                                            HearBookSession.open(
+                                            // 跨章必须走 jumpTo：它会先读目标章、把句号换成字符偏移再落盘；
+                                            // 直接 saveReadingPosition + open 会把偏移写成 0，落到章首
+                                            HearBookSession.jumpTo(
                                                 an.chapter,
+                                                firstSentence,
                                                 if (hearMode) HearBookSession.OpenIntent.Listen()
                                                 else HearBookSession.OpenIntent.Read(),
                                             )
