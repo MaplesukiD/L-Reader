@@ -13,9 +13,6 @@ import java.util.Locale
  */
 class ReadingStatsStore(context: Context) {
 
-    @Suppress("unused")
-    private val ctx = context.applicationContext
-
     private val dao get() = hdb.dao()
 
     /** 统计日期键：daily_stats 主键格式 yyyy-MM-dd */

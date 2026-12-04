@@ -404,18 +404,16 @@ private fun SettingsLayer(
             StepChip("＋") { onParaGap((paraGap + 2).coerceIn(0, 40)) }
         }
 
-        // 听书时强制连续滚动，翻页方式直接不给
-        if (!hearMode) {
-            Spacer(Modifier.height(12.dp))
-            Text("翻页方式", style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("滚动", "覆盖", "平移", "无动画").forEachIndexed { i, name ->
-                    Chip(name, readMode == i) { onReadMode(i) }
-                }
+        // 听书也允许选翻页方式：分页模式下靠跟读自动翻页
+        Spacer(Modifier.height(12.dp))
+        Text("翻页方式", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("滚动", "覆盖", "平移", "无动画").forEachIndexed { i, name ->
+                Chip(name, readMode == i) { onReadMode(i) }
             }
         }
 

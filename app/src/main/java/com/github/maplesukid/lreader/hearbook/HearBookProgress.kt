@@ -57,10 +57,6 @@ class HearBookProgress(context: Context) {
         )
     }
 
-    /** 阅读位置（章 + 字符偏移）：定位用这个 */
-    suspend fun textOffset(bookId: String): Pair<Int, Int>? =
-        dao.progress(bookId)?.let { it.chapterIndex to it.charOffset }
-
     /** 某章的阅读偏移（章内字符）：恢复位置用这个，句号只是渲染缓存 */
     suspend fun savedOffset(bookId: String, chapter: Int): Int =
         dao.progress(bookId)?.takeIf { it.chapterIndex == chapter }?.charOffset ?: 0

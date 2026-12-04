@@ -125,8 +125,6 @@ object HearBookSession {
     val reader: StateFlow<ReaderState?> = reading.reader
 
     /** 正在「开书直达某章」：为 true 时界面别先闪一下目录 */
-    private val _openingChapter: MutableStateFlow<Boolean> get() = reading.openingChapter
-    val openingChapter: StateFlow<Boolean> = reading.openingChapter
 
     /** 播放状态与播放器相关的可变字段集中在这里，Session 只做代理 */
     private val playback = PlaybackController()
@@ -366,7 +364,6 @@ object HearBookSession {
     fun playBookChapter(id: String, chapter: Int) {
         // 只改标志，不调用 setHearMode：否则会先给旧书当前章起一次合成
         if (!hearOn) applyHearFlag(true)
-        _openingChapter.value = true
         // openBook 自己会把路由设成目录，Loading 必须放在它之后，否则永远被覆盖
         openBook(id)
         reading.setRoute(ReadingSession.ReaderRoute.Loading(id))
@@ -379,7 +376,6 @@ object HearBookSession {
                         if (chapter !in bk.chapters.indices) {
                             // 越界不能卡在"正在打开"
                             if (reading.isCurrentOpen(gen)) {
-                                _openingChapter.value = false
                                 reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
                             }
                         } else {
@@ -393,14 +389,12 @@ object HearBookSession {
             }
             // 超时没开成，别把界面卡在"加载中"（只复位自己这一代）
             if (reading.isCurrentOpen(gen)) {
-                _openingChapter.value = false
                 reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
             }
         }
     }
 
     fun openBookChapter(id: String, chapter: Int) {
-        _openingChapter.value = true
         // 同上：Loading 必须在 openBook 之后设置
         openBook(id)
         reading.setRoute(ReadingSession.ReaderRoute.Loading(id))
@@ -413,7 +407,6 @@ object HearBookSession {
                         if (chapter !in bk.chapters.indices) {
                             // 越界：清 loading 并把路由退回目录，别停在"正在打开"
                             if (reading.isCurrentOpen(gen)) {
-                                _openingChapter.value = false
                                 reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
                             }
                         } else {
@@ -427,7 +420,6 @@ object HearBookSession {
             }
             // 超时没开成，别把界面卡在"加载中"（只复位自己这一代）
             if (reading.isCurrentOpen(gen)) {
-                _openingChapter.value = false
                 reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
             }
         }
@@ -476,7 +468,6 @@ object HearBookSession {
     }
 
     fun backToShelf() {
-        _openingChapter.value = false
         reading.beginOpen()
         reading.clearAnchor()
         reading.setScreen(ReadingSession.Screen.Shelf)
@@ -613,7 +604,6 @@ object HearBookSession {
             } finally {
                 // 失败兜底：读章失败/过期都不能卡在"正在打开"和 Preparing
                 if (!opened && bookId == bid && reading.isCurrentOpen(openGen)) {
-                    _openingChapter.value = false
                     reading.setRoute(ReadingSession.ReaderRoute.Catalog(bid))
                     _play.update {
                         if (it.chapter == chapter && it.phase == PlaybackPhase.Preparing)
@@ -646,6 +636,16 @@ object HearBookSession {
             val ranges = parsed.ranges
             reading.setContent(chapter, parsed)
 
+            // 听书：先加载引擎，签名里才会有真实采样率。
+            // 顺序反了会出现「WAV 按真实采样率写、签名记着模型常量」，下次开书整章判废重生成。
+            if (hearOn && !engineReady) {
+                engineReady = tts?.ensure() == true
+                if (engineReady) {
+                    val fresh = prepareSig()
+                    if (fresh != sig && bookId == bid && reading.isCurrentOpen(openGen)) sig = fresh
+                }
+            }
+
             // 一次读盘拿全（_sig + groups.json + 组文件），不再各自读一遍
             val info = r.loadChapterAudio(bookId, chapter, sig)
             curDurations = ranges.indices.map { i -> info.metas.getOrNull(i)?.durMs ?: 0 }
@@ -675,7 +675,6 @@ object HearBookSession {
             _reader.value = ReaderState(chapter, ch.title, sents, ranges, paras)
             reading.setScreen(ReadingSession.Screen.Reader)
             reading.setRoute(ReadingSession.ReaderRoute.Reading(bid, chapter))
-            _openingChapter.value = false
             _play.update { it.copy(
                 chapter = chapter,
                 totalGroups = ranges.size,
@@ -699,10 +698,6 @@ object HearBookSession {
             if (!hearOn) {
                 _status.value = "阅读模式：${ch.title}"
                 return true
-            }
-            if (!engineReady && hearOn) {
-                // 首次开听书时才加载模型（纯阅读不会走到这里）
-                engineReady = tts?.ensure() == true
             }
             if (!engineReady) {
                 // 不许卡在「合成中」：引擎不可用就直接退回可阅读状态
@@ -744,6 +739,31 @@ object HearBookSession {
                 m.filterValues { it.state != TaskState.READY || it.chapter in readyNow }
             }
         }
+    }
+
+    /**
+     * 跳到某章某句：先把目标章的句号换算成字符偏移再落盘，最后开章。
+     * 跨章跳转不能只写句号——偏移若为 0，开章会落在章首而不是命中的那句。
+     */
+    suspend fun jumpTo(chapter: Int, sentence: Int, intent: OpenIntent) {
+        val bid = bookId
+        val r = repo
+        if (bid.isNotEmpty() && r != null) {
+            val offset = if (chapter == reading.curCh) {
+                // 当前章已经解析过，O(1)
+                reading.offsetOfSentence(sentence)
+            } else {
+                // 跨章：只读一次目标章，把句号换成字符偏移
+                val ch = r.readChapter(bid, chapter)
+                if (ch == null) 0 else {
+                    val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
+                    parsed.sentenceStarts.getOrElse(sentence) { 0 }
+                }
+            }
+            reading.setAnchor(bid, chapter, sentence)
+            progress?.saveText(bid, chapter, sentence, offset)
+        }
+        withContext(Dispatchers.Main) { open(chapter, intent) }
     }
 
     /** 阅读位置落盘：统一出口，UI 不直接操作 prefs（偏移取自当前章的分句结果，O(1)） */
@@ -791,30 +811,6 @@ object HearBookSession {
         waitingNext = false
         // 关键：清掉"待自动开播"，否则后台补音频到那一组会突然自己响起来
         pendingSeek = null
-    }
-
-    /** 从书架/目录的迷你播放条回到阅读页：只恢复界面，不动播放器 */
-    fun showReader() {
-        val ch = curCh
-        if (ch < 0) return
-        val r = repo ?: return
-        if (curSentences.isNotEmpty() && curRanges.isNotEmpty()) {
-            val title = _book.value?.chapters?.getOrNull(ch)?.title ?: "第 ${ch + 1} 章"
-            reading.showReader(bookId, title)
-            reading.setRoute(ReadingSession.ReaderRoute.Reading(bookId, ch))
-            return
-        }
-        scope.launch {
-            val chapter = r.readChapter(bookId, ch) ?: return@launch
-            val parsed = ChapterLoader.parse(chapter.title, chapter.content, firstGroupSize, groupSize)
-            val saved = ChapterLoader.sentenceIndexAt(
-                parsed.sentenceStarts,
-                progress?.savedOffset(bookId, ch) ?: 0,
-            )
-            reading.setAnchor(bookId, ch, saved)
-            reading.setChapterContent(ch, parsed)
-            reading.setRoute(ReadingSession.ReaderRoute.Reading(bookId, ch))
-        }
     }
 
     // ---------------- 播放 ----------------

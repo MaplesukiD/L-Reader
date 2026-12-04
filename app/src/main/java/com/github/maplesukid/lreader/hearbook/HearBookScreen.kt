@@ -127,7 +127,6 @@ fun HearBookScreen(
     /** 正在导入：任务 + (已导入章数, 总章数)，null = 没在导入 */
     var importJob by remember { mutableStateOf<Job?>(null) }
     var importProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var showSettings by remember { mutableStateOf(false) }
     var showEnginePicker by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
     val selected = remember { mutableStateMapOf<Int, Boolean>() }
@@ -464,20 +463,7 @@ fun HearBookScreen(
     }
 
     // ---------------- 设置面板 ----------------
-    if (showSettings) {
-        HearBookSettingsSheet(
-            hearMode = hearMode,
-            bgPlay = bgPlay,
-            onDismiss = { showSettings = false },
-            onHearMode = { HearBookSession.setHearMode(it) },
-            onBgPlay = { on ->
-                HearBookSession.setBgPlay(on)
-                if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    runCatching { notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                }
-            },
-        )
-    }
+
 
     // ---------------- 朗读音色（Melo / Kokoro，多角色）----------------
     if (showEnginePicker) {

@@ -12,9 +12,6 @@ import com.github.maplesukid.database.hearbook.hdb
  */
 class AnnotationStore(context: Context) {
 
-    @Suppress("unused")
-    private val ctx = context.applicationContext
-
     private val dao get() = hdb.dao()
 
     suspend fun list(bookId: String): List<HearAnnotation> =

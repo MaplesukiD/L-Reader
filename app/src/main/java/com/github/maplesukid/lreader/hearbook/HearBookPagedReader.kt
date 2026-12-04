@@ -391,13 +391,14 @@ fun PagedReader(
                             }
                         }
 
+                        val wasZooming = zooming
                         if (zooming) {
                             zooming = false
                             onFontZoomEnd()
                         }
                         // 按住超过长按时长 = 长按，交给段落自己的检测器，这里不要再翻页
                         val held = endTime - down.uptimeMillis
-                        if (zooming) {
+                        if (wasZooming) {
                             // 双指手势：不翻页也不点击
                         } else if (dragging) {
                             // 按"离哪一页最近"吸附

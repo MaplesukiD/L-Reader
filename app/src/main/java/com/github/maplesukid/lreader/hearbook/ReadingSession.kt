@@ -70,8 +70,6 @@ class ReadingSession {
 
     val book = MutableStateFlow<BookMeta?>(null)
     val reader = MutableStateFlow<HearBookSession.ReaderState?>(null)
-    val openingChapter = MutableStateFlow(false)
-
     @Volatile
     var bookId: String = ""
 
@@ -112,48 +110,22 @@ class ReadingSession {
         loadChapter: suspend (Int) -> HearChapter?,
         touch: suspend (Int) -> Unit,
     ) {
-        openingChapter.value = true
-        try {
-            val ch = loadChapter(chapter) ?: return
-            if (!isCurrentOpen(gen)) return
-            val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
-            if (!isCurrentOpen(gen)) return
-            touch(chapter)
-            setContent(chapter, parsed)
-            setAnchor(bookId, chapter, ChapterLoader.sentenceIndexAt(parsed.sentenceStarts, savedOffset))
-            reader.value = HearBookSession.ReaderState(chapter, ch.title, parsed.sentences, parsed.ranges, parsed.paragraphs, atEnd = atEnd)
-            setScreen(Screen.Reader)
-            setRoute(ReaderRoute.Reading(bookId, chapter))
-        } finally {
-            // 只有自己仍是当前代次时才关 loading，别把后一次开章的 loading 关掉
-            if (isCurrentOpen(gen)) openingChapter.value = false
-        }
+        val ch = loadChapter(chapter) ?: return
+        if (!isCurrentOpen(gen)) return
+        val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
+        if (!isCurrentOpen(gen)) return
+        touch(chapter)
+        setContent(chapter, parsed)
+        setAnchor(bookId, chapter, ChapterLoader.sentenceIndexAt(parsed.sentenceStarts, savedOffset))
+        reader.value = HearBookSession.ReaderState(chapter, ch.title, parsed.sentences, parsed.ranges, parsed.paragraphs, atEnd = atEnd)
+        setScreen(Screen.Reader)
+        setRoute(ReaderRoute.Reading(bookId, chapter))
     }
 
     /** 关闭正文回到目录 */
     fun closeReader() {
-        openingChapter.value = false
         reader.value = null
         setScreen(Screen.Catalog)
-    }
-
-    /** 从目录回到正文：复用已解析的分句 */
-    fun showReader(bookId: String, title: String) {
-        if (curCh < 0) return
-        openingChapter.value = false
-        if (anchorFor(bookId, curCh) == null) setAnchor(bookId, curCh, 0)
-        reader.value = HearBookSession.ReaderState(curCh, title, curSentences, curRanges, curParagraphs)
-        setScreen(Screen.Reader)
-    }
-
-    /** 缓存没有分句时，从库里重新解析后重建正文 */
-    fun setChapterContent(chapter: Int, parsed: ChapterContent) {
-        setContent(chapter, parsed)
-        reader.value = HearBookSession.ReaderState(
-            chapter, parsed.title, parsed.sentences, parsed.ranges, parsed.paragraphs,
-        )
-        openingChapter.value = false
-        setScreen(Screen.Reader)
     }
 
     /** 换书/关书：清掉章节级状态，书本身由调用方决定是否清 */

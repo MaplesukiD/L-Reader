@@ -1,7 +1,6 @@
 package com.github.maplesukid.lreader.compose.theme
 
 import android.content.Context
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -9,7 +8,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import com.github.maplesukid.lreader.conf.AppConfig
 
 /**
@@ -60,7 +58,6 @@ fun AppTheme(
     // AppConfig 的值变化会直接触发重组，不再每帧回写
     val theme = AppConfig.theme.value
     val targetTheme = appTheme(themeType = theme)
-    val activity = LocalView.current.context as ComponentActivity
 
     MaterialTheme(
         // 不再做 29 个颜色的逐帧动画：切主题瞬时生效，

@@ -28,7 +28,6 @@
     <string name="confirm">确定</string>
     <string name="dynamic_color_not_support">动态主题需要 安卓12及以上版本</string>
     <string name="open_source_license">开源许可</string>
-    <string name="add_shortcut_if_fail_tips">如果失败，请授予【添加快捷方式权限】</string>
     <string name="male">男</string>
     <string name="female">女</string>
     </resources>

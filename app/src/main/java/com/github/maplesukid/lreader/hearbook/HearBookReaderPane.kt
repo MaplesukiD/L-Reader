@@ -703,11 +703,16 @@ internal fun ReaderPane(
                         // 不依赖播放状态（纯阅读时 curCh 是 -1，调 prevChapter/nextChapter 没反应）
                         onPrevChapter = {
                             if (reader.chapter > 0) {
-                                // 切上一章：看它的结尾，不是开头
-                                HearBookSession.openChapterForReading(
-                                    reader.chapter - 1,
-                                    atEnd = true
-                                )
+                                if (hearMode) {
+                                    // 听书中：切章要连播放一起换，否则文字走了声音还在原章
+                                    HearBookSession.open(reader.chapter - 1, HearBookSession.OpenIntent.Listen(0))
+                                } else {
+                                    // 切上一章：看它的结尾，不是开头
+                                    HearBookSession.openChapterForReading(
+                                        reader.chapter - 1,
+                                        atEnd = true
+                                    )
+                                }
                             } else {
                                 android.widget.Toast.makeText(
                                     context, "已经是全书开头了",
@@ -718,7 +723,11 @@ internal fun ReaderPane(
                         onNextChapter = {
                             val total = HearBookSession.book.value?.chapters?.size ?: 0
                             if (reader.chapter + 1 < total) {
-                                HearBookSession.openChapterForReading(reader.chapter + 1)
+                                if (hearMode) {
+                                    HearBookSession.open(reader.chapter + 1, HearBookSession.OpenIntent.Listen(0))
+                                } else {
+                                    HearBookSession.openChapterForReading(reader.chapter + 1)
+                                }
                             } else {
                                 android.widget.Toast.makeText(
                                     context, "已经是全书最后一章了",
@@ -1074,8 +1083,8 @@ internal fun ReaderPane(
                 onDismiss = { showSearch = false },
                 onJump = { ch, sent ->
                     holdAnchor = true
-                    HearBookSession.saveReadingPosition(ch, sent)
                     if (ch == reader.chapter) {
+                        HearBookSession.saveReadingPosition(ch, sent)
                         if (isPaged) {
                             // 分页模式：用新起点重建分页器，落到包含该句的那一页
                             savedSentence = sent
@@ -1088,11 +1097,14 @@ internal fun ReaderPane(
                             }
                         }
                     } else {
-                        HearBookSession.open(
-                            ch,
-                            if (hearMode) HearBookSession.OpenIntent.Listen()
-                            else HearBookSession.OpenIntent.Read(),
-                        )
+                        // 跨章：先按目标章正文换算偏移，否则会落到章首
+                        paneScope.launch {
+                            HearBookSession.jumpTo(
+                                ch, sent,
+                                if (hearMode) HearBookSession.OpenIntent.Listen()
+                                else HearBookSession.OpenIntent.Read(),
+                            )
+                        }
                     }
                 }
             )
