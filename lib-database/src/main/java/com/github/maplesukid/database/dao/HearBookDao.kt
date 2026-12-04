@@ -10,6 +10,7 @@ import com.github.maplesukid.database.entities.hearbook.AudioChapterEntity
 import com.github.maplesukid.database.entities.hearbook.AudioGroupEntity
 import com.github.maplesukid.database.entities.hearbook.AudioProgressEntity
 import com.github.maplesukid.database.entities.hearbook.BookEntity
+import com.github.maplesukid.database.entities.hearbook.BookmarkEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterFtsEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterIndexRow
@@ -47,6 +48,9 @@ abstract class HearBookDao {
 
     @Query("UPDATE book SET title = :title WHERE id = :id")
     abstract suspend fun renameBook(id: String, title: String)
+
+    @Query("UPDATE book SET script = :script WHERE id = :id")
+    abstract suspend fun updateBookScript(id: String, script: String)
 
     // ---------------- chapter ----------------
 
@@ -151,6 +155,23 @@ abstract class HearBookDao {
     @Query("DELETE FROM annotation WHERE id = :id")
     abstract suspend fun deleteAnnotation(id: Long)
 
+    @Query("UPDATE annotation SET note = :note WHERE chapterIndex = :chapter AND bookId = :bookId AND startSentence = :startSentence AND startChar = :startChar AND endSentence = :endSentence AND endChar = :endChar")
+    abstract suspend fun updateAnnotationNote(bookId: String, chapter: Int, startSentence: Int, startChar: Int, endSentence: Int, endChar: Int, note: String)
+
+    // ---------------- bookmark ----------------
+
+    @Insert
+    abstract suspend fun insertBookmark(bookmark: BookmarkEntity): Long
+
+    @Query("SELECT * FROM bookmark WHERE bookId = :bookId ORDER BY chapter, charOffset")
+    abstract suspend fun bookmarks(bookId: String): List<BookmarkEntity>
+
+    @Query("DELETE FROM bookmark WHERE id = :id")
+    abstract suspend fun deleteBookmark(id: Long)
+
+    @Query("DELETE FROM bookmark WHERE bookId = :bookId")
+    abstract suspend fun deleteBookmarksOfBook(bookId: String)
+
     // ---------------- audio_chapter ----------------
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -189,7 +210,8 @@ abstract class HearBookDao {
     // ---------------- 删除协议 ----------------
 
     /**
-     * 固定顺序：audio_group → audio_chapter → annotation → chapter_read → progress → chapter → book。
+     * 固定顺序：audio_group → audio_chapter → annotation → bookmark →
+     * chapter_read → progress → chapter → book。
      *
      * 任何子表都不允许单独直删；wav / 封面目录由 Repository 在同一个调用链里删除。
      */
@@ -199,6 +221,7 @@ abstract class HearBookDao {
         deleteAudioChaptersOfBook(bookId)
         deleteAudioProgressOfBook(bookId)
         deleteAnnotationsOfBook(bookId)
+        deleteBookmarksOfBook(bookId)
         deleteChapterReadsOfBook(bookId)
         deleteProgress(bookId)
         deleteFtsOfBook(bookId)

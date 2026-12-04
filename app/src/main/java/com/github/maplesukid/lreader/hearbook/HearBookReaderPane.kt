@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
@@ -774,6 +775,23 @@ internal fun ReaderPane(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                IconButton(onClick = {
+                    // 在当前位置钉一个书签：读到哪钉到哪，回目录"书签"tab可跳回
+                    val sent = posInChapter
+                    val off = reader.sentences.take(sent).sumOf { it.length }
+                    val snip = reader.sentences.getOrNull(sent).orEmpty()
+                    paneScope.launch {
+                        progress.addBookmark(
+                            bookId,
+                            HearBookmark(reader.chapter, off, snip, System.currentTimeMillis()),
+                        )
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(context, "已添加书签", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) {
+                    Icon(Icons.Rounded.BookmarkBorder, "加书签", tint = palette.sub)
+                }
                 IconButton(onClick = { showSearch = true }) {
                     Icon(Icons.Rounded.Search, "书内搜索", tint = palette.sub)
                 }
@@ -1198,6 +1216,23 @@ internal fun ReaderPane(
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(selText))
                     clearSelection()
                 },
+                onBookmark = {
+                    // 书签记在"选区起点所在句"：跳转时按句落位，和搜索/目录行为一致
+                    val lo = if (s0 <= e0) s0 else e0
+                    val firstSent = paras.getOrNull(lo.paragraph)?.first ?: 0
+                    val off = reader.sentences.take(firstSent).sumOf { it.length } + lo.char
+                    val snip = reader.sentences.getOrNull(firstSent).orEmpty()
+                    paneScope.launch {
+                        progress.addBookmark(
+                            bookId,
+                            HearBookmark(reader.chapter, off, snip, System.currentTimeMillis()),
+                        )
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(context, "已添加书签", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    clearSelection()
+                },
                 onPlayFrom = {
                     // 从选区起点所在的第一句开始播
                     val si = paras.getOrNull(s0.paragraph)?.first ?: 0
@@ -1275,6 +1310,19 @@ internal fun ReaderPane(
             onOrientation = { v -> settings.setOrientation(v) },
             fullscreen = fullscreen,
             onFullscreen = { fullscreen = it },
+            script = bookMeta?.script ?: ScriptConverter.ORIG,
+            onScript = { v ->
+                paneScope.launch {
+                    HearBookSession.switchScript(bookId, v)
+                    withContext(Dispatchers.Main) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "已切换为${ScriptConverter.label(v)}，旧划线位置可能轻微漂移",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            },
         )
     }
 
@@ -1317,13 +1365,14 @@ internal fun ReaderPane(
     }
 }
 
-/** 选区操作条：划线 / 复制 / 从此播 / 取消 */
+/** 选区操作条：划线 / 书签 / 复制 / 从此播 / 取消 */
 @Composable
 internal fun SelectionActionBar(
     charCount: Int,
     hearMode: Boolean,
     modifier: Modifier = Modifier,
     onUnderline: () -> Unit,
+    onBookmark: () -> Unit,
     onCopy: () -> Unit,
     onPlayFrom: () -> Unit,
     onCancel: () -> Unit,
@@ -1351,6 +1400,7 @@ internal fun SelectionActionBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 SelAction("划线", onUnderline)
+                SelAction("书签", onBookmark)
                 SelAction("复制", onCopy)
                 SelAction("分享", onShare)
                 SelAction("全选", onSelectAll)

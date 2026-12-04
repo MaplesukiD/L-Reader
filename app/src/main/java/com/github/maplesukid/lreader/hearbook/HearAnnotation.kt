@@ -22,6 +22,8 @@ data class HearAnnotation(
     /** 摘录文本（起点处原文） */
     val text: String,
     val time: Long = 0L,
+    /** 备注：附在划线上的一句话，随划线一起删除 */
+    val note: String = "",
 ) {
     val start: TextPos get() = TextPos(startParagraph, startChar)
     val end: TextPos get() = TextPos(endParagraph, endChar)

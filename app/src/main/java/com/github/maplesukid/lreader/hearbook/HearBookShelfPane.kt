@@ -109,6 +109,7 @@ internal fun ShelfPane(
     onRename: (BookMeta) -> Unit,
     onClearAudio: (BookMeta) -> Unit,
     onDelete: (BookMeta) -> Unit,
+    onScriptCycle: (BookMeta) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         HearTopBar(
@@ -192,6 +193,7 @@ internal fun ShelfPane(
                         onRename = { onRename(b) },
                         onClearAudio = { onClearAudio(b) },
                         onDelete = { onDelete(b) },
+                        onScriptCycle = { onScriptCycle(b) },
                     )
                 }
             }
@@ -213,6 +215,7 @@ internal fun BookCard(
     onPickCover: () -> Unit,
     onClearAudio: () -> Unit,
     onDelete: () -> Unit,
+    onScriptCycle: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     // 0 = 无，1 = 清空音频，2 = 删除书
@@ -330,6 +333,11 @@ internal fun BookCard(
                     DropdownMenuItem(
                         text = { Text("设置封面") },
                         onClick = { menu = false; onPickCover() }
+                    )
+                    // 点一次换下一个：原文 → 简体 → 繁体 → 原文
+                    DropdownMenuItem(
+                        text = { Text("简繁：${ScriptConverter.label(book.script)}") },
+                        onClick = { menu = false; onScriptCycle() }
                     )
                     DropdownMenuItem(
                         text = { Text("清空音频") },

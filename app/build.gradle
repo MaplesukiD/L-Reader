@@ -192,6 +192,7 @@ dependencies {
 
     implementation(libs.splitties.systemservices)
     implementation(libs.juniversalchardet)
+    implementation(libs.opencc4j)
     implementation(libs.splitties.appctx)
 
 

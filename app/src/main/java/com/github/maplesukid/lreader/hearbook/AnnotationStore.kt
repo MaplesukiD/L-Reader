@@ -44,6 +44,17 @@ class AnnotationStore(context: Context) {
         chapterIndex == an.chapter && startSentence == an.startParagraph &&
             startChar == an.startChar && endSentence == an.endParagraph && endChar == an.endChar
 
+    /** 备注追加/修改：按区间定位到同一条（同一套匹配规则，和删除一致） */
+    suspend fun updateNote(bookId: String, an: HearAnnotation, note: String) {
+        for (e in dao.annotations(bookId)) {
+            if (!e.sameSpan(an)) continue
+            dao.updateAnnotationNote(
+                bookId, e.chapterIndex, e.startSentence, e.startChar,
+                e.endSentence, e.endChar, note,
+            )
+        }
+    }
+
     private fun AnnotationEntity.toModel(): HearAnnotation = HearAnnotation(
         chapter = chapterIndex,
         startParagraph = startSentence,
@@ -52,6 +63,7 @@ class AnnotationStore(context: Context) {
         endChar = endChar,
         text = text,
         time = createdAt,
+        note = note,
     )
 
     private fun HearAnnotation.toEntity(bookId: String): AnnotationEntity = AnnotationEntity(
@@ -64,5 +76,6 @@ class AnnotationStore(context: Context) {
         text = text,
         style = 0,
         createdAt = if (time > 0L) time else System.currentTimeMillis(),
+        note = note,
     )
 }

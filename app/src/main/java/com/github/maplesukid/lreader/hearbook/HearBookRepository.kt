@@ -60,6 +60,8 @@ data class BookMeta(
      */
     val chapters: List<ChapterMeta> = emptyList(),
     val chapterCount: Int = 0,
+    /** 简繁设置：orig=原文（不转换），hans=简体，hant=繁体 */
+    val script: String = "orig",
 )
 
 /** FTS 命中：章号 + 句号（可直接跳） + 去标记的片段 */
@@ -151,6 +153,8 @@ class HearBookRepository(context: Context) {
             firstSize: Int,
             restSize: Int,
             skipBrackets: Boolean,
+        /** 简繁：转换后的文本不同，音频必须分开存 */
+        script: String = ScriptConverter.ORIG,
         ): String = buildString {
             append(modelId).append('|')
             append(modelVersion).append('|')
@@ -159,13 +163,14 @@ class HearBookRepository(context: Context) {
             append(dialogVoiceId).append('|')
             append(parserV).append('|')
             append(firstSize).append('_').append(restSize).append('|')
-            append(if (skipBrackets) 1 else 0)
+            append(if (skipBrackets) 1 else 0).append('|')
+        append(script)
         }
 
         /**
          * 签名反查分桶名：把签名里决定音频内容的每一项都编进目录名，
          * 同一配置落同一个桶，不同配置互不覆盖（换音色不再删别人的文件）。
-         * 例：MpKokoro_v1_v0d1_g120_400_p4_s24000_b1。
+         * 例：MpKokoro_v1_v0d1_g120_400_p4_s24000_b1_worig（末尾 w 接 script：orig/hans/hant）。
          * 组名只用内部常量拼出来，不含用户输入；解析失败回退到 MpUnknown（不抛）。
          */
         fun bucketFor(sig: String): String {
@@ -175,7 +180,8 @@ class HearBookRepository(context: Context) {
             }
             return runCatching {
                 val p = sig.split('|')
-                require(p.size == 8)
+                // 9 段是新签名（含末尾 script）；8 段是升级前的老签名，按原文处理
+                require(p.size == 8 || p.size == 9)
                 val modelId = safe(p[0])
                 val modelVersion = safe(p[1])
                 val sampleRate = p[2].toInt()
@@ -187,8 +193,9 @@ class HearBookRepository(context: Context) {
                 val first = sizes[0].toInt()
                 val rest = sizes[1].toInt()
                 val skip = p[7].toInt()
+                val script = if (p.size > 8) safe(p[8]) else "orig"
                 require(sampleRate in 8000..96000 && parserV >= 0 && first > 0 && rest > 0)
-                "Mp${modelId}_${modelVersion}_v${voiceId}d${dialogId}_g${first}_${rest}_p${parserV}_s${sampleRate}_b${skip}"
+                "Mp${modelId}_${modelVersion}_v${voiceId}d${dialogId}_g${first}_${rest}_p${parserV}_s${sampleRate}_b${skip}_w${script}"
             }.getOrDefault("MpUnknown")
         }
     }
@@ -344,6 +351,7 @@ class HearBookRepository(context: Context) {
             parserV = TxtParser.PARSER_VERSION,
             chapters = metas,
             chapterCount = e.chapterCount,
+            script = e.script,
         )
     }
 
@@ -376,6 +384,12 @@ class HearBookRepository(context: Context) {
 
     suspend fun renameBook(bookId: String, newName: String) {
         dao.renameBook(bookId, newName)
+    }
+
+    /** 简繁设置：只写 book 行；下次打开按新签名走新桶，旧音频保留可回退 */
+    suspend fun setScript(bookId: String, script: String) {
+        dao.updateBookScript(bookId, script)
+        bumpAudioGeneration()
     }
 
     /**
@@ -710,23 +724,54 @@ class HearBookRepository(context: Context) {
         if (batch.isNotEmpty()) dao.insertFts(batch)
     }
 
-    /** 全书搜索走倒排索引：毫秒级，不再逐章读盘。返回 (章, 句, 片段)。 */
+    /**
+     * 全书搜索走倒排索引：毫秒级，不再逐章读盘。返回 (章, 句, 片段)。
+     * 索引建在原文上；开了简繁显示时，用户输入的可能是另一边的写法，
+     * 两种都查一遍按 (章, 句) 去重（多一次毫秒级查询，无感）。
+     */
     suspend fun searchFts(bookId: String, rawQuery: String, limit: Int = 200): List<FtsHit> {
-        val match = TxtParser.buildFtsQuery(rawQuery) ?: return emptyList()
-        return dao.searchFts(bookId, match, limit).map { row ->
-            FtsHit(
-                chapter = row.idx,
-                // 标题行 sent = -1：跳到该章第 0 句
-                sentence = row.sent.coerceAtLeast(0),
-                snippet = row.snippet,
-            )
+        val script = dao.book(bookId)?.script ?: ScriptConverter.ORIG
+        val queries = ScriptConverter.queryVariants(rawQuery, script)
+            .mapNotNull { TxtParser.buildFtsQuery(it) }
+            .distinct()
+        if (queries.isEmpty()) return emptyList()
+        val seen = HashSet<Pair<Int, Int>>()
+        val out = ArrayList<FtsHit>()
+        for (match in queries) {
+            if (out.size >= limit) break
+            for (row in dao.searchFts(bookId, match, limit)) {
+                val key = row.idx to row.sent.coerceAtLeast(0)
+                if (seen.add(key)) {
+                    out.add(
+                        FtsHit(
+                            chapter = row.idx,
+                            // 标题行 sent = -1：跳到该章第 0 句
+                            sentence = row.sent.coerceAtLeast(0),
+                            snippet = row.snippet,
+                        )
+                    )
+                }
+            }
         }
+        return out
     }
 
-    /** 读一章：标题 + 正文（懒加载，一次只读一章） */
+    /**
+     * 读一章：标题 + 正文（懒加载，一次只读一章）。
+     * 按本书的 script 设置做简繁转换：显示、朗读、后台合成都走这里，
+     * 组界自然一致；库里永远存原文，索引也建在原文上。
+     */
     suspend fun readChapter(bookId: String, index: Int): HearChapter? {
         val content = dao.chapterContent(bookId, index) ?: return null
         val title = dao.chapterTitle(bookId, index) ?: "第 ${index + 1} 章"
+        val script = dao.book(bookId)?.script ?: ScriptConverter.ORIG
+        if (script != ScriptConverter.ORIG) {
+            return HearChapter(
+                index,
+                ScriptConverter.convert(title, script),
+                ScriptConverter.convert(content, script),
+            )
+        }
         return HearChapter(index, title, content)
     }
 

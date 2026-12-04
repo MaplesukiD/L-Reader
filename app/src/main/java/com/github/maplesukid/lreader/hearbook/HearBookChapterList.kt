@@ -27,8 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -80,14 +83,19 @@ internal fun ChapterPane(
     val playingChapter by HearBookSession.playingChapter.collectAsState()
     // 划线列表：和目录同级的一个 tab。进页面/切章后异步读库，保证刚画的线也在
     var annotations by remember(book.id) { mutableStateOf(emptyList<HearAnnotation>()) }
+    // 书签列表：和目录同级的第三个 tab
+    var bookmarks by remember(book.id) { mutableStateOf(emptyList<HearBookmark>()) }
     // 每章「已读 %」：和划线一起异步读，组合期不碰数据库
     var chapterPercents by remember(book.id) { mutableStateOf(IntArray(0)) }
-    // false = 目录，true = 划线
-    var showAnnotations by remember { mutableStateOf(false) }
+    // 0 = 目录，1 = 标注，2 = 书签
+    var tab by remember { mutableStateOf(0) }
+    // 正在写备注的划线：非空时弹出编辑框
+    var editingNote by remember { mutableStateOf<HearAnnotation?>(null) }
     val paneScope = rememberCoroutineScope()
 
     LaunchedEffect(book.id, textProgress) {
         annotations = progress.annotationsOf(book.id)
+        bookmarks = progress.bookmarksOf(book.id)
         // 一次查询拿整本真实百分比，不再按章轮询
         chapterPercents = progress.chapterPercents(book.id, book.chapters.size)
     }
@@ -107,8 +115,9 @@ internal fun ChapterPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PaneTab("目录", !showAnnotations) { showAnnotations = false }
-            PaneTab("标注 ${annotations.size}", showAnnotations) { showAnnotations = true }
+            PaneTab("目录", tab == 0) { tab = 0 }
+            PaneTab("标注 ${annotations.size}", tab == 1) { tab = 1 }
+            PaneTab("书签 ${bookmarks.size}", tab == 2) { tab = 2 }
             Spacer(Modifier.weight(1f))
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -154,7 +163,7 @@ internal fun ChapterPane(
             )
         }
 
-        if (showAnnotations) {
+        if (tab == 1) {
             // ===== 标注列表：和目录同级，点击跳转到划线所在位置 =====
             if (annotations.isEmpty()) {
                 Text(
@@ -209,7 +218,126 @@ internal fun ChapterPane(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    an.text,
+                                    // 摘录按当前简繁展示（库里存原文）
+                                    ScriptConverter.convert(an.text, book.script),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (an.note.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        "备注：${an.note}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Text(
+                                "备注",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { editingNote = an }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                            Text(
+                                "删除",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        paneScope.launch {
+                                            progress.removeAnnotation(book.id, an)
+                                            annotations = progress.annotationsOf(book.id)
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                }
+            }
+            // 备注编辑框：保存后刷新列表；删划线时备注跟着消失（同一行）
+            editingNote?.let { target ->
+                var draft by remember(target) { mutableStateOf(target.note) }
+                AlertDialog(
+                    onDismissRequest = { editingNote = null },
+                    title = { Text("备注") },
+                    text = {
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            placeholder = { Text("给这条划线留句话…") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val t = target
+                            editingNote = null
+                            paneScope.launch {
+                                progress.updateAnnotationNote(book.id, t, draft.trim())
+                                annotations = progress.annotationsOf(book.id)
+                            }
+                        }) { Text("保存") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { editingNote = null }) { Text("取消") }
+                    }
+                )
+            }
+        } else if (tab == 2) {
+            // ===== 书签：点一行跳回去（按 charOffset 换算成句）=====
+            if (bookmarks.isEmpty()) {
+                Text(
+                    "还没有书签。\n在正文里长按选中文字点「书签」，或点正文顶部「＋书签」钉住当前位置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+                )
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                ) {
+                    itemsIndexed(
+                        bookmarks,
+                        key = { _, b -> "${b.chapter}_${b.charOffset}" },
+                    ) { _, bm ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        paneScope.launch {
+                                            HearBookSession.jumpToOffset(
+                                                bm.chapter, bm.charOffset,
+                                                if (hearMode) HearBookSession.OpenIntent.Listen()
+                                                else HearBookSession.OpenIntent.Read(),
+                                            )
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp),
+                            ) {
+                                Text(
+                                    "第 ${bm.chapter + 1} 章",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    // 列表里按当前简繁设置展示（库里存的永远是原文）
+                                    ScriptConverter.convert(bm.snippet, book.script),
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -223,8 +351,8 @@ internal fun ChapterPane(
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
                                         paneScope.launch {
-                                            progress.removeAnnotation(book.id, an)
-                                            annotations = progress.annotationsOf(book.id)
+                                            progress.removeBookmark(book.id, bm)
+                                            bookmarks = progress.bookmarksOf(book.id)
                                         }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -298,7 +426,7 @@ internal fun ChapterPane(
         } // end: 目录分支（showAnnotations == false）
 
         // 底部批量条：多选时一定要出现，否则没法退出
-        if (!showAnnotations && (hearMode || selectMode)) {
+        if (tab == 0 && (hearMode || selectMode)) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 tonalElevation = 3.dp,

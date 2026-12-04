@@ -132,6 +132,7 @@ logback-android = { module = "com.github.tony19:logback-android", version.ref = 
 hanlp = { group = "com.hankcs", name = "hanlp", version.ref = "hanlp" }
 juniversalchardet = { module = "com.github.albfernandez:juniversalchardet", version = "2.5.0" }
 mozilla-rhino = { module = "org.mozilla:rhino", version.ref = "rhino" }
+opencc4j = { module = "com.github.houbb:opencc4j", version = "1.14.0" }
 
 # logic-build
 android-gradlePlugin = { group = "com.android.tools.build", name = "gradle", version.ref = "agp" }

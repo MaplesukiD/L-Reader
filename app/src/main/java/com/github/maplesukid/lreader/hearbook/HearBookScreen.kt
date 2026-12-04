@@ -397,6 +397,19 @@ fun HearBookScreen(
                         }
                     }
                 },
+                onScriptCycle = { b ->
+                    val next = when (b.script) {
+                        ScriptConverter.HANS -> ScriptConverter.HANT
+                        ScriptConverter.HANT -> ScriptConverter.ORIG
+                        else -> ScriptConverter.HANS
+                    }
+                    scope.launch(Dispatchers.IO) {
+                        HearBookSession.switchScript(b.id, next)
+                        withContext(Dispatchers.Main) {
+                            toast = "已切换为${ScriptConverter.label(next)}，旧划线位置可能轻微漂移"
+                        }
+                    }
+                },
             )
             }
 

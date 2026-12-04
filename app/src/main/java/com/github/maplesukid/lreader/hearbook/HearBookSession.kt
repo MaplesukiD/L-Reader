@@ -536,6 +536,8 @@ object HearBookSession : GenerationScheduler.Deps {
                 firstSize = first,
                 restSize = rest,
                 skipBrackets = skip,
+                // 简繁：转换后的文本不同，音频必须分桶存放
+                script = _book.value?.script ?: ScriptConverter.ORIG,
             ),
             engineReady = ready,
         )
@@ -806,6 +808,21 @@ object HearBookSession : GenerationScheduler.Deps {
                 loadChapter = { r.readChapter(bid, it) },
                 touch = { r.touchChapter(bid, it) },
             )
+        }
+    }
+
+    /**
+     * 简繁切换：写库 + 是当前打开的书就刷新书信息并重开当前章。
+     * 新签名进新桶按需重合成；旧桶保留，切回去不用重新合成。
+     * 阅读/听书按当前模式走。
+     */
+    suspend fun switchScript(bookId: String, script: String) {
+        if (!ScriptConverter.isValid(script)) return
+        repo?.setScript(bookId, script)
+        if (bookId == this.bookId) {
+            _book.value = repo?.readMeta(bookId)
+            val ch = reading.reader.value?.chapter ?: return
+            if (hearOn) open(ch, OpenIntent.Listen()) else openChapterForReading(ch)
         }
     }
 

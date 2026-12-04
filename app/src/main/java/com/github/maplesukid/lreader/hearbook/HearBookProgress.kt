@@ -24,8 +24,9 @@ class HearBookProgress(context: Context) {
     private val sp = appCtx
         .getSharedPreferences("hearbook_progress", Context.MODE_PRIVATE)
 
-    /** 标注与统计各自独立，进度类只保留进度与开关/音色 */
+    /** 标注、书签与统计各自独立，进度类只保留进度与开关/音色 */
     private val annotationStore by lazy { AnnotationStore(appCtx) }
+    private val bookmarkStore by lazy { BookmarkStore(appCtx) }
     private val statsStore by lazy { ReadingStatsStore(appCtx) }
 
     private val dao get() = hdb.dao()
@@ -132,6 +133,23 @@ class HearBookProgress(context: Context) {
 
     suspend fun removeAnnotation(bookId: String, an: HearAnnotation) {
         annotationStore.remove(bookId, an)
+    }
+
+    suspend fun updateAnnotationNote(bookId: String, an: HearAnnotation, note: String) {
+        annotationStore.updateNote(bookId, an, note)
+    }
+
+    // ---------------- 书签 ----------------
+
+    suspend fun bookmarksOf(bookId: String): List<HearBookmark> =
+        bookmarkStore.list(bookId)
+
+    suspend fun addBookmark(bookId: String, b: HearBookmark) {
+        bookmarkStore.add(bookId, b)
+    }
+
+    suspend fun removeBookmark(bookId: String, b: HearBookmark) {
+        bookmarkStore.remove(bookId, b)
     }
 
     // ---------------- 阅读 / 收听统计（委托 ReadingStatsStore）----------------

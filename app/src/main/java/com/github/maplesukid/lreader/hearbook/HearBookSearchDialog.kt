@@ -88,11 +88,15 @@ fun HearBookSearchDialog(
             var cut = false
 
             if (!searchAll) {
-                // 本章：内存里直接匹配，零 IO
+                // 本章：内存里直接匹配，零 IO。正文已按当前简繁转换过，
+                // 查询词也转一份再比，用户用哪种写法输入都能命中。
+                val qDisplay = ScriptConverter.convert(q, book.script)
                 if (chapter >= 0) {
                     val title = book.chapters.getOrNull(chapter)?.title ?: ""
                     for ((i, s) in chapterSentences.withIndex()) {
-                        if (!s.contains(q, ignoreCase = true)) continue
+                        if (!s.contains(q, ignoreCase = true) &&
+                            (qDisplay == q || !s.contains(qDisplay, ignoreCase = true))
+                        ) continue
                         out.add(SearchHit(chapter, title, i, s.take(80)))
                         if (out.size >= 200) {
                             cut = true
@@ -105,15 +109,18 @@ fun HearBookSearchDialog(
 
             // 全书：走 FTS 倒排索引（毫秒级），不再逐章读盘。
             // 索引是按句建的，直接给出 (章, 句)；snippet 自带命中位置。
+            // 索引建在原文上，repo 内部已用原文/转换两种写法各查一遍；
+            // 这里只把展示用的标题与片段转成当前简繁。
             val titleOf = book.chapters.associate { it.index to it.title }
             for (hit in repo.searchFts(book.id, q, 200)) {
                 coroutineContext.ensureActive()
+                val rawTitle = titleOf[hit.chapter] ?: "第 ${hit.chapter + 1} 章"
                 out.add(
                     SearchHit(
                         chapter = hit.chapter,
-                        chapterTitle = titleOf[hit.chapter] ?: "第 ${hit.chapter + 1} 章",
+                        chapterTitle = ScriptConverter.convert(rawTitle, book.script),
                         sentence = hit.sentence,
-                        snippet = hit.snippet.take(80),
+                        snippet = ScriptConverter.convert(hit.snippet.take(80), book.script),
                     )
                 )
             }

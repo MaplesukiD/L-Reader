@@ -129,6 +129,8 @@ fun ReaderDrawer(
     onOrientation: (Int) -> Unit,
     fullscreen: Boolean,
     onFullscreen: (Boolean) -> Unit,
+    script: String,
+    onScript: (String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // 1 = 章节滑块层，2 = 设置层（覆盖上层，下层不变）
@@ -203,6 +205,8 @@ fun ReaderDrawer(
                     onOrientation = onOrientation,
                     fullscreen = fullscreen,
                     onFullscreen = onFullscreen,
+                    script = script,
+                    onScript = onScript,
                 )
             }
 
@@ -381,6 +385,8 @@ private fun SettingsLayer(
     onTogglePlay: () -> Unit,
     onSleep: (Int) -> Unit,
     onSkipBrackets: (Boolean) -> Unit,
+    script: String,
+    onScript: (String) -> Unit,
     brightness: Float?,
     onBrightness: (Float?) -> Unit,
     orientation: Int,
@@ -550,6 +556,20 @@ private fun SettingsLayer(
             }
             Switch(checked = fullscreen, onCheckedChange = onFullscreen)
         }
+
+        Spacer(Modifier.height(12.dp))
+        Text("简繁", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("原文" to "orig", "简体" to "hans", "繁体" to "hant").forEach { (name, v) ->
+                Chip(name, script == v) { if (script != v) onScript(v) }
+            }
+        }
+        Text(
+            "切换后正文/朗读按新文字走，旧音频作废重合成；旧划线位置可能轻微漂移",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         Spacer(Modifier.height(12.dp))
     }

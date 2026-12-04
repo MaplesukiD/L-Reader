@@ -12,6 +12,7 @@ import com.github.maplesukid.database.entities.hearbook.AudioChapterEntity
 import com.github.maplesukid.database.entities.hearbook.AudioGroupEntity
 import com.github.maplesukid.database.entities.hearbook.AudioProgressEntity
 import com.github.maplesukid.database.entities.hearbook.BookEntity
+import com.github.maplesukid.database.entities.hearbook.BookmarkEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterFtsEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
@@ -23,12 +24,13 @@ import splitties.init.appCtx
  * 阅读域数据库。
  *
  * - v3 新增 `chapter_fts` 虚拟表（全文索引，P3）：一句一行，标题占 sent = -1。
+ * - v4（P6）：`bookmark` 新表；`annotation` 加 `note` 列；`book` 加 `script` 列。
  * - **新文件名** `hearbook.db`：旧 `systts.db` 不迁移，由 [cleanupLegacy] 在二期接线时物理删除，
  *   避免打开旧库触发 Room 校验崩溃。
  * - 不建外键、不用 CASCADE；删除只走 [HearBookDao.deleteBookCascade]。
  */
 @Database(
-    version = 3,
+    version = 4,
     exportSchema = true,
     entities = [
         BookEntity::class,
@@ -36,6 +38,7 @@ import splitties.init.appCtx
         ProgressEntity::class,
         ChapterReadEntity::class,
         AnnotationEntity::class,
+        BookmarkEntity::class,
         DailyStatsEntity::class,
         AudioChapterEntity::class,
         AudioGroupEntity::class,
@@ -55,7 +58,7 @@ abstract class HearBookDatabase : RoomDatabase() {
          * 迁移本身不做数据搬运——虚拟表没有可迁移的行。
          *
          * CREATE 语句必须和 schemas/3.json 里 Room 生成的完全一致，
-         * 由单测 [FtsMigrationTest] 锁死，改了任何一边都会红。
+         * 由单测 MigrationTest 锁死，改了任何一边都会红。
          */
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -67,6 +70,30 @@ abstract class HearBookDatabase : RoomDatabase() {
             "CREATE VIRTUAL TABLE IF NOT EXISTS `chapter_fts` USING FTS4(" +
                 "`bookId` TEXT NOT NULL, `idx` INTEGER NOT NULL, " +
                 "`sent` INTEGER NOT NULL, `text` TEXT NOT NULL, `raw` TEXT NOT NULL)"
+
+        /**
+         * v3 → v4：只做加法，不碰已有数据。
+         * - bookmark 新表（书签）；
+         * - annotation 加 note 列（划线备注，默认空）；
+         * - book 加 script 列（简繁设置，默认 orig = 原文）。
+         *
+         * CREATE 语句必须和 schemas/4.json 里 Room 生成的完全一致，
+         * 由单测 MigrationTest 锁死，改了任何一边都会红。
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(CREATE_BOOKMARK)
+                db.execSQL("ALTER TABLE `annotation` ADD COLUMN `note` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `book` ADD COLUMN `script` TEXT NOT NULL DEFAULT 'orig'")
+            }
+        }
+
+        const val CREATE_BOOKMARK =
+            "CREATE TABLE IF NOT EXISTS `bookmark` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`bookId` TEXT NOT NULL, `chapter` INTEGER NOT NULL, " +
+                "`charOffset` INTEGER NOT NULL, `snippet` TEXT NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL)"
 
         @Volatile
         private var instance: HearBookDatabase? = null
@@ -80,7 +107,7 @@ abstract class HearBookDatabase : RoomDatabase() {
                 // 不再「升级即清库」：未来的 schema 变更必须显式写 Migration，
                 // 否则打开时直接抛异常（宁可打不开，也不静默删掉书和划线）。
                 // 降级仍允许重建（装回旧版本才会遇到）。
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build().also { instance = it }
         }

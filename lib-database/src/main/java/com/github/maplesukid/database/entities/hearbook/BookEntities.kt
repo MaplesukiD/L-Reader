@@ -23,6 +23,11 @@ data class BookEntity(
     val lastReadAt: Long,
     val groupSize: Int = 400,
     val firstGroupSize: Int = 120,
+    /**
+     * 简繁设置：orig=原文（不转换），hans=简体，hant=繁体。
+     * 只决定"读出来"的样子（正文/朗读），库里永远存原文。
+     */
+    val script: String = "orig",
 )
 
 @Entity(tableName = "chapter", primaryKeys = ["bookId", "idx"])
@@ -88,6 +93,24 @@ data class AnnotationEntity(
     /** 摘录文本（起点处原文），划线列表展示用 */
     val text: String = "",
     val style: Int,
+    val createdAt: Long,
+    /** 笔记：附在划线上的备注，随划线一起删除 */
+    val note: String = "",
+)
+
+/**
+ * 书签：长按选句或页脚按钮添加，目录页"书签"tab 跳回。
+ * 定位用 charOffset（章内字符偏移，和阅读进度同一套坐标），
+ * 跳转时换算成句号再开章。
+ */
+@Entity(tableName = "bookmark", indices = [Index("bookId")])
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val bookId: String,
+    val chapter: Int,
+    val charOffset: Int,
+    /** 所在句原文（最多一句），列表展示用 */
+    val snippet: String = "",
     val createdAt: Long,
 )
 
