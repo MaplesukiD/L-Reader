@@ -182,16 +182,9 @@ abstract class HearBookDao {
     @Query("SELECT COALESCE(SUM(bytes), 0) FROM audio_group")
     abstract suspend fun allAudioBytes(): Long
 
-    @Query("SELECT COALESCE(SUM(bytes), 0) FROM audio_group WHERE bookId = :bookId AND idx = :idx")
-    abstract suspend fun chapterAudioBytes(bookId: String, idx: Int): Long
-
     /** 整本音频章的访问时间：一次查询，替代按章 N+1 轮询 */
     @Query("SELECT idx, updatedAt FROM audio_chapter WHERE bookId = :bookId")
     abstract suspend fun audioChapterTouches(bookId: String): List<ChapterTouchRow>
-
-    /** 整本每章音频字节数：一次查询按章聚合 */
-    @Query("SELECT idx, COALESCE(SUM(bytes), 0) AS bytes FROM audio_group WHERE bookId = :bookId GROUP BY idx")
-    abstract suspend fun audioGroupBytes(bookId: String): List<ChapterBytesRow>
 
     // ---------------- 删除协议 ----------------
 
@@ -306,13 +299,7 @@ data class ChapterTouchRow(
     val updatedAt: Long,
 )
 
-/** audio_group 按章聚合的字节数 */
-data class ChapterBytesRow(
-    val idx: Int,
-    val bytes: Long,
-)
-
-/** FTS 命中行：snippet 里 \u0001 \u0002 之间是命中词 */
+/** FTS 命中行：snippet 是命中的那句原文（未分词，可直接展示） */
 data class FtsHitRow(
     val bookId: String,
     val idx: Int,

@@ -667,8 +667,9 @@ object HearBookSession : GenerationScheduler.Deps {
             while (playBase + n < ranges.size && info.existing.contains(playBase + n)) n++
             loadedCount = n
             readyGroups = playBase + n
+            val bucket = HearBookRepository.bucketFor(sig)
             val chapterFiles = (0 until n).map { i ->
-                (playBase + i) to r.groupFile(bookId, chapter, playBase + i)
+                (playBase + i) to r.groupFile(bookId, chapter, playBase + i, bucket)
             }
 
             val saved = ChapterLoader.sentenceIndexAt(

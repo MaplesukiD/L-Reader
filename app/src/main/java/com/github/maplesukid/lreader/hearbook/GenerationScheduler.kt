@@ -256,6 +256,8 @@ class GenerationScheduler(
         val mySig = deps.sig
         val myFirst = deps.firstGroupSize
         val mySize = deps.groupSize
+        // 本轮写进哪个桶：签名定，整轮不变（中途换签名会触发代次作废）
+        val bucket = HearBookRepository.bucketFor(mySig)
         val startFrom = req.startFrom
         val myGen = taskQueue.beginRun(ch, req.prio)
 
@@ -301,7 +303,7 @@ class GenerationScheduler(
                         "合成",
                         "第${ch + 1}章 中断于组${i + 1}/$total，已完成 $haveAudio 组"
                     )
-                    if (metas.isNotEmpty()) r.writeGroups(bid, ch, metas)
+                    if (metas.isNotEmpty()) r.writeGroups(bid, ch, metas, bucket)
                     playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.QUEUED)
                     // 被更高优先级抢占：把本章按原优先级放回队列，从断点继续；
                     // 会话重置/切书则不回队（gen 或 bookId 已变）
@@ -312,7 +314,7 @@ class GenerationScheduler(
                     return
                 }
                 val range = ranges[i]
-                val file = r.groupFile(bid, ch, i)
+                val file = r.groupFile(bid, ch, i, bucket)
                 val text = range.joinToString("") { sentences.getOrNull(it) ?: "" }
                 val chars = text.length
                 // 文件有效性用 WAV 头校验（替代原来的长度启发式）：
@@ -358,7 +360,7 @@ class GenerationScheduler(
                 metas.add(GroupMeta(i, range.first, range.last, chars, durMs))
                 // 每 5 组落一次盘：原来每组都重写整个列表，一章 N 组是 O(N²)。
                 // 丢数据风险很小——重跑时 exists 的音频会被复用，元数据可重算。
-                if (metas.size % 5 == 0) r.writeGroups(bid, ch, metas)
+                if (metas.size % 5 == 0) r.writeGroups(bid, ch, metas, bucket)
                 if (durMs > 0) haveAudio++
                 playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.RUNNING)
                 onGroupReady(ch, i, file, durMs, myGen, bid, mySig)
@@ -369,7 +371,7 @@ class GenerationScheduler(
             }
 
             // 章末兜底落盘（配合循环里每 5 组的增量写）
-            r.writeGroups(bid, ch, metas)
+            r.writeGroups(bid, ch, metas, bucket)
 
             val allDone = haveAudio >= total
             if (allDone) {

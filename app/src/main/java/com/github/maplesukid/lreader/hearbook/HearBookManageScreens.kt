@@ -122,7 +122,8 @@ private suspend fun scanAllAudio(repo: HearBookRepository): List<AudioItem> {
         for (d in dirs) {
             if (!d.isDirectory || !d.name.startsWith("a")) continue
             val ch = d.name.removePrefix("a").toIntOrNull() ?: continue
-            val files = d.listFiles()?.filter { it.extension == "wav" } ?: continue
+            // 只统计分桶内的文件：桶外散文件是旧版本遗留，等池淘汰/清缓存时整章删掉
+            val files = repo.bucketAudioFiles(m.id, ch)
             if (files.isEmpty()) continue
             out.add(
                 AudioItem(
@@ -411,9 +412,10 @@ fun exportChapterAudio(
     chapter: Int,
     fileName: String,
 ): ExportedAudio? = runCatching {
-    val dir = repo.audioDir(bookId, chapter)
-    val files = dir.listFiles()
-        ?.filter { it.extension == "wav" && it.length() > 44 }
+    // 只导出最近用过的桶（当前音色/引擎）：多桶混拼是不同声音的乱烩
+    val bucket = repo.newestBucket(bookId, chapter) ?: return null
+    val files = repo.bucketDir(bookId, chapter, bucket).listFiles()
+        ?.filter { it.isFile && it.extension == "wav" && it.length() > 44 }
         ?.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }
     if (files.isNullOrEmpty()) return null
 

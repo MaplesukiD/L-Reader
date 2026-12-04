@@ -42,6 +42,38 @@ class ChapterLoaderTest {
     }
 
     @Test
+    fun bucketNameSeparatesVoices() {
+        fun sig(voice: Int, dialog: Int): String = HearBookRepository.signature(
+            modelId = "kokoro", voiceId = voice, dialogVoiceId = dialog,
+            firstSize = 120, restSize = 400, skipBrackets = true,
+        )
+        val a = HearBookRepository.bucketFor(sig(0, -1))
+        val b = HearBookRepository.bucketFor(sig(1, -1))
+        val c = HearBookRepository.bucketFor(sig(0, 5))
+        // 同一配置稳定，不同音色/对白音色分桶
+        assertEquals(a, HearBookRepository.bucketFor(sig(0, -1)))
+        assertTrue(a != b)
+        assertTrue(a != c)
+        assertTrue(a.startsWith("Mp"))
+    }
+
+    @Test
+    fun bucketNameRejectsGarbage() {
+        assertEquals("MpUnknown", HearBookRepository.bucketFor(""))
+        assertEquals("MpUnknown", HearBookRepository.bucketFor("not-a-signature"))
+        // 只有一个字段不一样（组大小）也要分桶，否则旧组号对不上新文本
+        val base = HearBookRepository.signature(
+            modelId = "melo", voiceId = 0, dialogVoiceId = -1,
+            firstSize = 120, restSize = 400, skipBrackets = true,
+        )
+        val other = HearBookRepository.signature(
+            modelId = "melo", voiceId = 0, dialogVoiceId = -1,
+            firstSize = 200, restSize = 400, skipBrackets = true,
+        )
+        assertTrue(HearBookRepository.bucketFor(base) != HearBookRepository.bucketFor(other))
+    }
+
+    @Test
     fun signatureChangesWithSampleRate() {
         val base = HearBookRepository.signature(
             modelId = "melo", voiceId = 0, dialogVoiceId = -1,

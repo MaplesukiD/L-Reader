@@ -161,6 +161,36 @@ class HearBookRepository(context: Context) {
             append(firstSize).append('_').append(restSize).append('|')
             append(if (skipBrackets) 1 else 0)
         }
+
+        /**
+         * 签名反查分桶名：把签名里决定音频内容的每一项都编进目录名，
+         * 同一配置落同一个桶，不同配置互不覆盖（换音色不再删别人的文件）。
+         * 例：MpKokoro_v1_v0d1_g120_400_p4_s24000_b1。
+         * 组名只用内部常量拼出来，不含用户输入；解析失败回退到 MpUnknown（不抛）。
+         */
+        fun bucketFor(sig: String): String {
+            fun safe(s: String): String {
+                val t = s.ifBlank { "x" }.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+                return t.ifEmpty { "x" }
+            }
+            return runCatching {
+                val p = sig.split('|')
+                require(p.size == 8)
+                val modelId = safe(p[0])
+                val modelVersion = safe(p[1])
+                val sampleRate = p[2].toInt()
+                val voiceId = p[3].toInt()
+                val dialogId = p[4].toInt()
+                val parserV = p[5].toInt()
+                val sizes = p[6].split('_')
+                require(sizes.size == 2)
+                val first = sizes[0].toInt()
+                val rest = sizes[1].toInt()
+                val skip = p[7].toInt()
+                require(sampleRate in 8000..96000 && parserV >= 0 && first > 0 && rest > 0)
+                "Mp${modelId}_${modelVersion}_v${voiceId}d${dialogId}_g${first}_${rest}_p${parserV}_s${sampleRate}_b${skip}"
+            }.getOrDefault("MpUnknown")
+        }
     }
 
     private val ctx = context.applicationContext
@@ -179,17 +209,46 @@ class HearBookRepository(context: Context) {
     fun audioDir(bookId: String, chapter: Int): File = File(bookDir(bookId), "a$chapter")
 
     /**
-     * 组音频文件布局：一章一个目录 `a{chapter}/`，组号即文件名 `{group}.wav`。
+     * 签名分桶目录：同一章按签名分桶存放，多音色/多引擎共存，互不覆盖。
+     * 例：a12/MpKokoro_v1_v0d1_g120_400_p4_s24000_b1/ 。
+     * 老版本（无分桶）的组文件直接躺在 a{chapter}/ 下，桶化后不再读写，
+     * 只等池淘汰/清缓存时整章删掉。
+     */
+    fun bucketDir(bookId: String, chapter: Int, bucket: String): File =
+        File(audioDir(bookId, chapter), bucket)
+
+    /**
+     * 组音频文件布局：一章一个目录 `a{chapter}/`，桶内组号即文件名 `{group}.wav`。
      * 播放列表的条目 id 与之对应："B{bookId}C{chapter}G{group}"
      * （见 [HearBookPlayer.mediaIdFor]），同一章共享前缀，可按章查找/删除。
-     * 签名变化（换音色/改分组）时整章作废重下，见 [beginChapterAudio]。
+     * 签名变化（换音色/改分组）时换桶重下，旧桶保留可回退，见 [beginChapterAudio]。
      */
-    fun groupFile(bookId: String, chapter: Int, group: Int): File =
-        File(audioDir(bookId, chapter), "$group.wav")
+    fun groupFile(bookId: String, chapter: Int, group: Int, bucket: String): File =
+        File(bucketDir(bookId, chapter, bucket), "$group.wav")
 
-    /** 签名变化时的旧音频暂存目录：a{i}.old */
-    private fun staleDir(bookId: String, chapter: Int): File =
-        File(bookDir(bookId), "a$chapter.old")
+    /** 该章各桶里真实存在的 wav（递归，不含已废弃的桶外散文件） */
+    fun bucketAudioFiles(bookId: String, chapter: Int): List<File> {
+        val root = audioDir(bookId, chapter)
+        if (!root.isDirectory) return emptyList()
+        val out = ArrayList<File>()
+        root.listFiles()?.forEach { bucket ->
+            if (!bucket.isDirectory || !bucket.name.startsWith("Mp")) return@forEach
+            bucket.listFiles()?.forEach { f ->
+                if (f.isFile && f.extension == "wav") out.add(f)
+            }
+        }
+        return out.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }
+    }
+
+    /** 该章最近用过的桶（按目录修改时间）；导出/管理页用它定位"当前"音色 */
+    fun newestBucket(bookId: String, chapter: Int): String? {
+        val root = audioDir(bookId, chapter)
+        if (!root.isDirectory) return null
+        return root.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith("Mp") }
+            ?.maxByOrNull { it.lastModified() }
+            ?.name
+    }
 
 
 
@@ -198,8 +257,14 @@ class HearBookRepository(context: Context) {
         if (!f.deleteRecursively()) HearBookLog.warn("文件", "删除失败：${f.absolutePath}")
     }
 
-    private fun dirBytes(dir: File): Long =
-        dir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+    /** 递归统计（含各签名桶）；章节不多，stat 开销可忽略 */
+    private fun dirBytes(dir: File): Long {
+        var total = 0L
+        dir.listFiles()?.forEach {
+            total += if (it.isDirectory) dirBytes(it) else it.length()
+        }
+        return total
+    }
 
     /** 所有书音频占用的总字节数（设置页显示用）：按磁盘实际占用统计 */
     fun totalAudioBytes(): Long {
@@ -673,21 +738,16 @@ class HearBookRepository(context: Context) {
         dao.audioChapterSignature(bookId, chapter)
 
     /**
-     * 开始生成某章前的准备：签名不一致就把旧音频整目录挪走并作废旧组元信息。
-     * @return true = 清过（已从头开始）；false = 可以直接续传
+     * 开始生成某章前的准备：按签名分桶存放，多音色/多引擎共存，互不覆盖。
+     * 同一签名第二次进来直接续传（返回 false）；签名变了换新桶从头开始（返回 true），
+     * 旧桶的文件原地保留，切回旧音色时不用重新合成。
+     * 组元信息跟着签名一起作废（库里只记当前签名的组），避免旧组的 s0/s1 对新音频生效。
+     * @return true = 换桶从头开始；false = 可以直接续传
      */
     suspend fun beginChapterAudio(bookId: String, chapter: Int, sig: String): Boolean {
         bumpAudioGeneration()
         if (audioSig(bookId, chapter) == sig) return false
-        // 签名变了：不立刻删，先改名成 a{ch}.old 兜底。
-        // 新音频就绪后由 markChapterReady() 清理，避免签名抖动一次就把用户几小时的成果删光。
-        val dir = audioDir(bookId, chapter)
-        val stale = staleDir(bookId, chapter)
-        deleteTree(stale)
-        if (dir.exists() && !dir.renameTo(stale)) {
-            HearBookLog.warn("音频", "第 ${chapter + 1} 章旧音频暂存失败：${dir.absolutePath}")
-        }
-        dir.mkdirs()
+        bucketDir(bookId, chapter, bucketFor(sig)).mkdirs()
         // 组元信息跟着签名一起作废，避免旧组的 s0/s1 对新音频生效
         resetChapterAudioRows(bookId, chapter)
         dao.upsertAudioChapter(
@@ -696,7 +756,7 @@ class HearBookRepository(context: Context) {
                 done = false, updatedAt = System.currentTimeMillis(),
             )
         )
-        HearBookLog.warn("音频", "第 ${chapter + 1} 章签名变化，旧音频暂存为 ${stale.name}")
+        HearBookLog.info("音频", "第 ${chapter + 1} 章签名变化，换桶：${bucketFor(sig)}")
         return true
     }
 
@@ -714,8 +774,6 @@ class HearBookRepository(context: Context) {
                 done = true, updatedAt = System.currentTimeMillis(),
             )
         )
-        // 新音频已经完整，上一代的 .old 就没用了
-        deleteTree(staleDir(bookId, chapter))
     }
 
     // ---------------- 组元信息 ----------------
@@ -729,15 +787,16 @@ class HearBookRepository(context: Context) {
     /**
      * 增量落盘：每完成一组写一次，断点续传靠它。
      * 一期不再有 groups.json 的原子替换问题：Room 的 upsert 本身就是事务级写入。
+     * bytes 按本桶文件实际大小写（同章别的桶不影响这一桶的统计）。
      */
-    suspend fun writeGroups(bookId: String, chapter: Int, groups: List<GroupMeta>) {
+    suspend fun writeGroups(bookId: String, chapter: Int, groups: List<GroupMeta>, bucket: String) {
         if (groups.isEmpty()) return
         val rows = ArrayList<AudioGroupEntity>(groups.size)
         for (g in groups) {
             rows += AudioGroupEntity(
                 bookId = bookId, idx = chapter, g = g.g, s0 = g.s0, s1 = g.s1,
                 chars = g.chars, durMs = g.durMs,
-                bytes = groupFile(bookId, chapter, g.g).length(),
+                bytes = groupFile(bookId, chapter, g.g, bucket).length(),
             )
         }
         dao.upsertAudioGroups(rows)
@@ -756,9 +815,10 @@ class HearBookRepository(context: Context) {
         if (sig.isEmpty()) return empty
         if (audioSig(bookId, chapter) != sig) return empty
         val metas = readGroups(bookId, chapter) ?: return empty
-        // 一次列目录拿到整章文件，不再逐组 open 读 12 字节头。
-        // WAV 都是先写 .tmp 再 rename，出现的 .wav 必然是完整的
-        val existing = audioDir(bookId, chapter).listFiles()
+        // 一次列目录拿到本桶文件，不再逐组 open 读头。
+        // WAV 都是先写 .tmp 再 rename，出现的 .wav 必然是完整的。
+        // 别桶的文件不管（别的音色/引擎的，混进来会串音）。
+        val existing = bucketDir(bookId, chapter, bucketFor(sig)).listFiles()
             ?.asSequence()
             ?.filter { it.isFile && it.extension == "wav" }
             ?.mapNotNull { it.nameWithoutExtension.toIntOrNull() }
@@ -784,18 +844,15 @@ class HearBookRepository(context: Context) {
     private data class PoolEntry(val ch: Int, val touch: Long, val size: Long)
 
     private suspend fun poolEntries(bookId: String): List<PoolEntry> {
-        // 两次聚合查询拿整本索引，不再按章 N+1 轮询
+        // 按章列一次 touch 索引，不再按章 N+1 轮询；
+        // 大小直接递归统计磁盘（多桶共存，库内 bytes 只记了当前桶，会漏算）。
         val touches = dao.audioChapterTouches(bookId)
         if (touches.isEmpty()) return emptyList()
-        val bytesByChapter = dao.audioGroupBytes(bookId).associate { it.idx to it.bytes }
         val out = ArrayList<PoolEntry>(touches.size)
         for (t in touches) {
             val dir = audioDir(bookId, t.idx)
             if (!dir.isDirectory) continue
-            // bytes 以库内索引为准；个别历史目录没写 bytes 时退回磁盘统计
-            val dbBytes = bytesByChapter[t.idx] ?: 0L
-            val size = if (dbBytes > 0) dbBytes else dirBytes(dir)
-            out += PoolEntry(t.idx, if (t.updatedAt > 0) t.updatedAt else dir.lastModified(), size)
+            out += PoolEntry(t.idx, if (t.updatedAt > 0) t.updatedAt else dir.lastModified(), dirBytes(dir))
         }
         return out
     }
@@ -846,7 +903,6 @@ class HearBookRepository(context: Context) {
         resetChapterAudioRows(bookId, chapter)
         dao.deleteAudioProgressOfChapter(bookId, chapter)
         deleteTree(audioDir(bookId, chapter))
-        deleteTree(staleDir(bookId, chapter))
     }
 
     suspend fun clearAudio(bookId: String) {
