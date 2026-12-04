@@ -114,7 +114,7 @@ fun HearBookSettingsPane(
             .padding(bottom = 32.dp)
     ) {
         Text(
-            "设置",
+            "我的",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)

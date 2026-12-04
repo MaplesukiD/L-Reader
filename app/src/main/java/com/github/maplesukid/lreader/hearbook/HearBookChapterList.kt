@@ -87,8 +87,15 @@ internal fun ChapterPane(
     var bookmarks by remember(book.id) { mutableStateOf(emptyList<HearBookmark>()) }
     // 每章「已读 %」：和划线一起异步读，组合期不碰数据库
     var chapterPercents by remember(book.id) { mutableStateOf(IntArray(0)) }
-    // 0 = 目录，1 = 标注，2 = 书签
-    var tab by remember { mutableStateOf(0) }
+    // 0 = 目录，1 = 标注，2 = 书签。
+    // 书架卡片"标注/书签"入口通过 pendingChapterTab 指定首屏，进来消费一次就清零
+    var tab by remember(book.id) {
+        mutableStateOf(
+            HearBookSession.pendingChapterTab
+                .takeIf { it in 0..2 }
+                .also { HearBookSession.pendingChapterTab = -1 } ?: 0
+        )
+    }
     // 正在写备注的划线：非空时弹出编辑框
     var editingNote by remember { mutableStateOf<HearAnnotation?>(null) }
     val paneScope = rememberCoroutineScope()

@@ -62,6 +62,8 @@ data class BookMeta(
     val chapterCount: Int = 0,
     /** 简繁设置：orig=原文（不转换），hans=简体，hant=繁体 */
     val script: String = "orig",
+    val author: String = "",
+    val totalChars: Int = 0,
 )
 
 /** FTS 命中：章号 + 句号（可直接跳） + 去标记的片段 */
@@ -352,6 +354,8 @@ class HearBookRepository(context: Context) {
             chapters = metas,
             chapterCount = e.chapterCount,
             script = e.script,
+            author = e.author,
+            totalChars = e.totalChars,
         )
     }
 

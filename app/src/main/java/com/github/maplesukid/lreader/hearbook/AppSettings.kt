@@ -136,38 +136,4 @@ class AppSettings private constructor(context: Context) {
         return sp.getInt("read_mode", 0).coerceIn(0, 3)
     }
 
-    /** 供不需要订阅的调用方（签名计算、导入）直接读当前值 */
-    fun snapshot(): Snapshot = Snapshot(
-        fontSize = fontSize.value,
-        lineHeight = lineHeight.value,
-        paraGap = paraGap.value,
-        readTheme = readTheme.value,
-        readFont = readFont.value,
-        fontPath = fontPath.value,
-        readMode = readMode.value,
-        autoPage = autoPage.value,
-        autoPageSec = autoPageSec.value,
-        autoScrollSpeed = autoScrollSpeed.value,
-        skipBrackets = skipBrackets.value,
-        autoNext = autoNext.value,
-        prefetchAhead = prefetchAhead.value,
-        poolChapters = poolChapters.value,
-    )
-
-    data class Snapshot(
-        val fontSize: Int,
-        val lineHeight: Int,
-        val paraGap: Int,
-        val readTheme: Int,
-        val readFont: Int,
-        val fontPath: String,
-        val readMode: Int,
-        val autoPage: Boolean,
-        val autoPageSec: Int,
-        val autoScrollSpeed: Float,
-        val skipBrackets: Boolean,
-        val autoNext: Boolean,
-        val prefetchAhead: Int,
-        val poolChapters: Int,
-    )
 }

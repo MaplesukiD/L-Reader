@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -37,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -50,18 +52,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.Image
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ReadingEmptyHint() {
@@ -110,6 +107,7 @@ internal fun ShelfPane(
     onClearAudio: (BookMeta) -> Unit,
     onDelete: (BookMeta) -> Unit,
     onScriptCycle: (BookMeta) -> Unit,
+    onOpenTab: (BookMeta, Int) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         HearTopBar(
@@ -194,6 +192,7 @@ internal fun ShelfPane(
                         onClearAudio = { onClearAudio(b) },
                         onDelete = { onDelete(b) },
                         onScriptCycle = { onScriptCycle(b) },
+                        onOpenTab = { tab -> onOpenTab(b, tab) },
                     )
                 }
             }
@@ -216,10 +215,12 @@ internal fun BookCard(
     onClearAudio: () -> Unit,
     onDelete: () -> Unit,
     onScriptCycle: () -> Unit,
+    onOpenTab: (Int) -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     // 0 = 无，1 = 清空音频，2 = 删除书
     var confirmAction by remember { mutableStateOf(0) }
+    var showInfo by remember { mutableStateOf(false) }
     val color = coverColor(book.name)
 
     Card(
@@ -235,53 +236,34 @@ internal fun BookCard(
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val coverBmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
-                initialValue = null,
-                key1 = coverPath
-            ) {
-                val p = coverPath
-                if (p == null) {
-                    value = null
-                    return@produceState
-                }
-                coverCache.get(p)?.let {
-                    value = it.asImageBitmap()
-                    return@produceState
-                }
-                val bmp = withContext(Dispatchers.IO) {
-                    runCatching { android.graphics.BitmapFactory.decodeFile(p) }.getOrNull()
-                }
-                if (bmp != null) coverCache.put(p, bmp)
-                value = bmp?.asImageBitmap()
-            }
             Box(
                 Modifier
                     .size(width = 54.dp, height = 74.dp)
                     .clip(RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                val cover = coverBmp
-                if (cover != null) {
-                    Image(
-                        bitmap = cover,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                // 底：首字占位（没封面/加载失败时露出来）
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.72f)))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        book.name.take(1),
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                } else {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.72f)))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            book.name.take(1),
-                            color = Color.White,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                }
+                // 封面：Coil 负责内存/磁盘两级缓存 + 后台解码，不再手写 LruCache
+                if (coverPath != null) {
+                    coil3.compose.AsyncImage(
+                        model = coverPath,
+                        contentDescription = "封面",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
             Spacer(Modifier.width(14.dp))
@@ -326,6 +308,18 @@ internal fun BookCard(
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
+                        text = { Text("书籍详情") },
+                        onClick = { menu = false; showInfo = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("标注") },
+                        onClick = { menu = false; onOpenTab(1) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("书签") },
+                        onClick = { menu = false; onOpenTab(2) }
+                    )
+                    DropdownMenuItem(
                         text = { Text("改名") },
                         leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                         onClick = { menu = false; onRename() }
@@ -369,6 +363,25 @@ internal fun BookCard(
                 confirmText = "删除",
                 onConfirm = { confirmAction = 0; onDelete() },
                 onDismiss = { confirmAction = 0 }
+            )
+        }
+        if (showInfo) {
+            AlertDialog(
+                onDismissRequest = { showInfo = false },
+                title = { Text(book.name) },
+                text = {
+                    Column {
+                        if (book.author.isNotBlank()) Text("作者：${book.author}")
+                        Text("共 ${book.chapterCount} 章 · 约${book.totalChars / 10000}万字")
+                        Text("简繁：${ScriptConverter.label(book.script)}")
+                        lastRead?.let { (ch, _) ->
+                            Text("上次读到：第 ${ch + 1} 章")
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showInfo = false }) { Text("关闭") }
+                }
             )
         }
     }

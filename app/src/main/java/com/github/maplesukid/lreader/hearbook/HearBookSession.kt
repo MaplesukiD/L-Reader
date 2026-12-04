@@ -86,6 +86,12 @@ object HearBookSession : GenerationScheduler.Deps {
 
     /** 全工程唯一的"在哪一屏"状态：直接暴露 ReadingSession 的路由，不再另维护一份 */
     val route: StateFlow<ReadingSession.ReaderRoute> = reading.route
+
+    /**
+     * 打开书时直接落到目录页的哪个 tab（0=目录，1=标注，2=书签）。
+     * 一次性的：ChapterPane 建组合时消费一次就清零，避免切书回来还停在旧 tab。
+     */
+    var pendingChapterTab: Int = -1
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 

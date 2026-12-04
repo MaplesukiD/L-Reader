@@ -66,9 +66,6 @@ internal val COVER_COLORS = listOf(
 internal fun coverColor(name: String): Color =
     COVER_COLORS[abs(name.hashCode()) % COVER_COLORS.size]
 
-/** 封面位图缓存：滚动书架时不用反复解码 */
-internal val coverCache = android.util.LruCache<String, android.graphics.Bitmap>(8)
-
 // ---------------- 阅读外观 ----------------
 
 internal data class ReadPalette(val name: String, val bg: Color, val text: Color, val sub: Color)
@@ -409,6 +406,10 @@ fun HearBookScreen(
                             toast = "已切换为${ScriptConverter.label(next)}，旧划线位置可能轻微漂移"
                         }
                     }
+                },
+                onOpenTab = { b, tab ->
+                    HearBookSession.pendingChapterTab = tab
+                    HearBookSession.openBook(b.id)
                 },
             )
             }
