@@ -115,6 +115,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -190,6 +192,8 @@ internal fun ReaderPane(
     onBack: () -> Unit,
     onSettings: () -> Unit,
     onHearMode: (Boolean) -> Unit,
+    /** 二级页是否打开：打开时音量键交还系统，不再翻页 */
+    contentBlocked: Boolean = false,
 ) {
     // 播放状态只让正文自己订阅：放顶层会跟着每句播放位置重跑整个页面
     val play by HearBookSession.play.collectAsState()
@@ -283,6 +287,7 @@ internal fun ReaderPane(
     // 听书不再强制滚动：保留用户选的翻页方式，跟读靠 followPlaying 自动翻页
     val isPaged = readMode >= 1
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
 
     // 章内进度：分页模式按页算，滚动模式按句子算
     val withinChapter = if (isPaged) {
@@ -454,6 +459,24 @@ internal fun ReaderPane(
     val measurer = rememberTextMeasurer()
     var viewportW by remember { mutableStateOf(0f) }
     var viewportH by remember { mutableStateOf(0f) }
+
+    // 音量键归属：搜索/抽屉/选区/二级页打开时交还系统音量，否则阅读页独占翻页。
+    // 用 DisposableEffect：页面销毁（回目录/切 tab）时必须交还，
+    // 否则切走后按音量键会被吞掉（Activity 还以为阅读页在消费）。
+    // 放这里是因为 sheetOpen/viewportH 在上面才声明。
+    DisposableEffect(showSearch, sheetOpen, selectionActive, contentBlocked) {
+        HearBookSession.volumeKeysArmed =
+            !showSearch && !sheetOpen && !selectionActive && !contentBlocked
+        onDispose { HearBookSession.volumeKeysArmed = false }
+    }
+
+    // 滚动模式音量键翻页：一次滚一屏（分页模式由 PagedReader 自己消费同一份请求）
+    LaunchedEffect(isPaged) {
+        if (isPaged) return@LaunchedEffect
+        HearBookSession.pageTurnRequests.collect { dir ->
+            runCatching { listState.scrollBy(dir * viewportH) }
+        }
+    }
     val pageCountTick by HearBookSession.pageCountTick.collectAsState()
     // 本章页数入表 + 通知页脚刷新
     val onChapterPageCount: (Int) -> Unit = { count ->
@@ -695,6 +718,7 @@ internal fun ReaderPane(
                         onCenterTap = { sheetOpen = true },
                         onLongPress = { paraIdx, absChar ->
                             // 长按 = 从按下那个字开始选（两端手柄出现，可拖）
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             selStart = TextPos(paraIdx, absChar)
                             selEnd = TextPos(paraIdx, absChar)
                         },
@@ -902,6 +926,7 @@ internal fun ReaderPane(
                                             // 段内字符偏移即选区位置（滚动模式一块就是整段）
                                             val abs = lr.getOffsetForPosition(pos)
                                                 .coerceIn(0, lr.getLineEnd(lr.lineCount - 1))
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             selStart = TextPos(pi, abs)
                                             selEnd = TextPos(pi, abs)
                                         }
@@ -984,6 +1009,26 @@ internal fun ReaderPane(
                 charCount = selText.length,
                 hearMode = hearMode,
                 modifier = Modifier.align(Alignment.BottomCenter),
+                onSelectAll = {
+                    // 全选本章：起点第 0 段第 0 字，终点最后一段末尾
+                    val lastPi = paras.lastIndex.coerceAtLeast(0)
+                    val lastLen = paras.getOrNull(lastPi)
+                        ?.sumOf { reader.sentences.getOrNull(it)?.length ?: 0 } ?: 0
+                    selStart = TextPos(0, 0)
+                    selEnd = TextPos(lastPi, lastLen)
+                },
+                onShare = {
+                    runCatching {
+                        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, selText)
+                        }
+                        context.startActivity(
+                            android.content.Intent.createChooser(intent, "分享选区")
+                        )
+                    }
+                    clearSelection()
+                },
                 onUnderline = {
                     val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
                     val an = HearAnnotation(
@@ -1133,6 +1178,8 @@ internal fun SelectionActionBar(
     onCopy: () -> Unit,
     onPlayFrom: () -> Unit,
     onCancel: () -> Unit,
+    onShare: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1156,6 +1203,8 @@ internal fun SelectionActionBar(
             ) {
                 SelAction("划线", onUnderline)
                 SelAction("复制", onCopy)
+                SelAction("分享", onShare)
+                SelAction("全选", onSelectAll)
                 if (hearMode) SelAction("从此播", onPlayFrom)
                 SelAction("取消", onCancel)
             }

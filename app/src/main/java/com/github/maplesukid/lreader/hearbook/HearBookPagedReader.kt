@@ -25,22 +25,14 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.foundation.focusable
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -211,11 +203,6 @@ fun PagedReader(
         val scope = rememberCoroutineScope()
 
         // 音量键翻页：需要一个焦点
-        val focusReq = remember { FocusRequester() }
-        LaunchedEffect(pageMode) {
-            runCatching { focusReq.requestFocus() }
-        }
-
         // 章节切换 / 排版参数变化后回到对应页。
         // 后台分页期间不跟随：此时 startPage 还是按旧 pages 算的，跟了会跳到旧页码
         // 初始页落定前不落盘：pages 从空变为有值时 currentPage 还是 0，
@@ -301,160 +288,46 @@ fun PagedReader(
         }
 
 
+        // 滑到头/尾还继续拖 = 切章。Pager 原生滚动到边只会回弹，
+        // 用" settle 时仍在边缘 + 峰值偏移"判断用户还想往后翻
+        // （之前是手写位移累计 dx > 15% 宽，现在用 0.2 页偏移等价）。
+        LaunchedEffect(chapter, pages.size) {
+            var peak = 0f
+            snapshotFlow {
+                Triple(
+                    pagerState.currentPage,
+                    pagerState.currentPageOffsetFraction,
+                    pagerState.isScrollInProgress,
+                )
+            }.collect { (page, frac, scrolling) ->
+                val last = pages.lastIndex
+                if (scrolling) {
+                    peak = when {
+                        page == 0 && frac > 0f -> maxOf(peak, frac)
+                        page == last && last >= 0 && frac < 0f -> minOf(peak, frac)
+                        else -> 0f
+                    }
+                } else if (peak != 0f) {
+                    val p = peak
+                    peak = 0f
+                    if (page == 0 && p > 0.2f) goPage.value(-1)
+                    else if (page == last && last >= 0 && p < -0.2f) goPage.value(1)
+                }
+            }
+        }
+
+        // 音量键翻页：Activity.onKeyDown 统一收，焦点在哪都能翻，不再抢 focusRequester
+        LaunchedEffect(Unit) {
+            HearBookSession.pageTurnRequests.collect { dir ->
+                if (pages.isNotEmpty()) goPage.value(dir)
+            }
+        }
+
         HorizontalPager(
             state = pagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                // 音量键翻页
-                .focusRequester(focusReq)
-                .focusable()
-                .onKeyEvent { e ->
-                    if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
-                    when (e.key) {
-                        Key.VolumeDown -> {
-                            goPage.value(1); true
-                        }
-
-                        Key.VolumeUp -> {
-                            goPage.value(-1); true
-                        }
-
-                        else -> false
-                    }
-                }
-                // 单一手势源：拖动跟手、松手吸附、点击分区，全在这一处处理。
-                // Pager 自己不接收手势，避免和点击/长按互相抢事件。
-                .pointerInput(pageMode, pages.size) {
-                    val slop = viewConfiguration.touchSlop
-                    val longPressMs = viewConfiguration.longPressTimeoutMillis
-                    awaitEachGesture {
-                        // 后台分页中：不消费任何手势，避免误翻页/误切章
-                        if (pages.isEmpty()) return@awaitEachGesture
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var dx = 0f
-                        var dragging = false
-                        // 双指缩放中：放弃本次翻页手势，并把已应用的位移还回去
-                        var zooming = false
-                        var pinchDist = 0f
-                        var endTime = down.uptimeMillis
-                        var lastX = down.position.x
-                        var lastT = down.uptimeMillis
-                        var vx = 0f
-
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val pressed = ev.changes.filter { it.pressed }
-                            if (pressed.size >= 2) {
-                                // 双指 = 缩放字号：撤销翻页位移，吞掉事件，等手指抬起
-                                if (!zooming && dragging) {
-                                    // 每帧应用的是 -delta，累计就是 -dx，撤销用 +dx
-                                    runCatching { pagerState.dispatchRawDelta(dx) }
-                                    dx = 0f
-                                    dragging = false
-                                }
-                                zooming = true
-                                val d = (pressed[0].position - pressed[1].position).getDistance()
-                                if (pinchDist > 0f && d > 0f) {
-                                    val zoom = d / pinchDist
-                                    if (zoom > 0f && zoom != 1f) onFontZoom(zoom)
-                                }
-                                pinchDist = d
-                                ev.changes.forEach { it.consume() }
-                                continue
-                            }
-                            pinchDist = 0f
-                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            endTime = ch.uptimeMillis
-                            if (!ch.pressed) break
-                            val delta = ch.positionChange().x
-                            dx += delta
-                            // 记录速度（px/ms），用于甩动判定
-                            val dt = ch.uptimeMillis - lastT
-                            if (dt > 0) vx = (ch.position.x - lastX) / dt
-                            lastX = ch.position.x
-                            lastT = ch.uptimeMillis
-                            if (!dragging && kotlin.math.abs(dx) > slop) dragging = true
-                            if (dragging) {
-                                ch.consume()
-                                pagerState.dispatchRawDelta(-delta)
-                            }
-                        }
-
-                        val wasZooming = zooming
-                        if (zooming) {
-                            zooming = false
-                            onFontZoomEnd()
-                        }
-                        // 按住超过长按时长 = 长按，交给段落自己的检测器，这里不要再翻页
-                        val held = endTime - down.uptimeMillis
-                        if (wasZooming) {
-                            // 双指手势：不翻页也不点击
-                        } else if (dragging) {
-                            // 按"离哪一页最近"吸附
-                            val pos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                            var target = kotlin.math.round(pos).toInt()
-                            // 甩动：即使没超过半页，也给一页的方向
-                            if (vx < -0.6f) {
-                                target = target.coerceAtLeast(pagerState.currentPage + 1)
-                            } else if (vx > 0.6f) {
-                                target = target.coerceAtMost(pagerState.currentPage - 1)
-                            }
-                            val atLast = pagerState.currentPage >= pages.lastIndex
-                            val atFirst = pagerState.currentPage <= 0
-                            when {
-                                target < 0 -> {
-                                    onUserPageTurn()
-                                    scope.launch { pagerState.scrollToPage(0) }
-                                    goPage.value(-1)
-                                }
-
-                                target >= pages.size -> {
-                                    onUserPageTurn()
-                                    scope.launch {
-                                        pagerState.scrollToPage((pages.size - 1).coerceAtLeast(0))
-                                    }
-                                    goPage.value(1)
-                                }
-
-                                // 已在末页还往左拖：pager 自身会夹住，scrollPos 过不去，
-                                // 只能靠累计位移判断"用户还想往后翻"
-                                atLast && dx < -size.width * 0.15f -> {
-                                    onUserPageTurn()
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(pages.lastIndex.coerceAtLeast(0))
-                                    }
-                                    goPage.value(1)
-                                }
-
-                                atFirst && dx > size.width * 0.15f -> {
-                                    onUserPageTurn()
-                                    scope.launch { pagerState.animateScrollToPage(0) }
-                                    goPage.value(-1)
-                                }
-
-                                else -> {
-                                    // 只有真翻了页才关跟读；拖一半又弹回原页不算
-                                    if (target != pagerState.currentPage) onUserPageTurn()
-                                    scope.launch {
-                                        if (pageMode == 3) pagerState.scrollToPage(target)
-                                        else pagerState.animateScrollToPage(target)
-                                    }
-                                }
-                            }
-                        } else if (held < longPressMs) {
-                            // 没有拖动 = 点击：按 x 分区
-                            val w = size.width.toFloat()
-                            val frac = if (w > 0f) down.position.x / w else 0.5f
-                            when {
-                                frac < 0.30f -> goPage.value(-1)
-                                frac > 0.70f -> goPage.value(1)
-                                else -> onCenterTap()
-                            }
-                        }
-                    }
-                },
-            // 手势全部自己处理，Pager 只负责布局
-            userScrollEnabled = false,
+            modifier = Modifier.fillMaxSize(),
+            // 拖动/吸附/甩动全交给 Pager 原生：跟手和回弹都比手写状态机稳
+            userScrollEnabled = true,
         ) { pageIndex ->
              val indices = pages.getOrNull(pageIndex) ?: emptyList()
 
@@ -464,6 +337,62 @@ fun PagedReader(
             Box(
                 Modifier
                     .fillMaxSize()
+                    // 本页手势只剩两件事（拖动归 Pager 原生）：
+                    // 1) 双指捏合调字号——后代先消费，Pager 不会跟着滚；
+                    // 2) 单击按 30/70 分区——被 Pager 滚走、被选区吞掉、
+                    //    按住超过长按时间的都不算点击（长按交给段落自己的选字）。
+                    .pointerInput(pageMode, pages.size) {
+                        val longPressMs = viewConfiguration.longPressTimeoutMillis
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            // 后台分页中：不消费任何手势，避免误翻页/误切章
+                            if (pages.isEmpty()) return@awaitEachGesture
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var pinchDist = 0f
+                            var zooming = false
+                            var moved = false
+                            var consumed = false
+                            var upTime = down.uptimeMillis
+                            do {
+                                val ev = awaitPointerEvent()
+                                val pressed = ev.changes.filter { it.pressed }
+                                if (pressed.size >= 2) {
+                                    zooming = true
+                                    val d = (pressed[0].position - pressed[1].position)
+                                        .getDistance()
+                                    if (pinchDist > 0f && d > 0f) {
+                                        val zoom = d / pinchDist
+                                        if (zoom > 0f && zoom != 1f) onFontZoom(zoom)
+                                    }
+                                    pinchDist = d
+                                    ev.changes.forEach { it.consume() }
+                                    consumed = true
+                                    continue
+                                }
+                                pinchDist = 0f
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (ch.isConsumed) consumed = true
+                                if ((ch.position - down.position).getDistance() > slop) {
+                                    moved = true
+                                }
+                                upTime = ch.uptimeMillis
+                                if (!ch.pressed) break
+                            } while (ev.changes.any { it.pressed })
+                            // 双指松手只落盘字号，不产生点击（wasZooming 必须保留到分支判断）
+                            val wasZooming = zooming
+                            if (wasZooming) onFontZoomEnd()
+                            if (!wasZooming && !moved && !consumed &&
+                                upTime - down.uptimeMillis < longPressMs
+                            ) {
+                                val frac = if (widthPx > 0f) down.position.x / widthPx else 0.5f
+                                when {
+                                    frac < 0.30f -> goPage.value(-1)
+                                    frac > 0.70f -> goPage.value(1)
+                                    else -> onCenterTap()
+                                }
+                            }
+                        }
+                    }
                     // 覆盖模式下当前页要压在新页上面
                     .zIndex(if (pageMode == 1 && isCurrentPage) 1f else 0f)
                     // graphicsLayer 必须放在 background 前面：

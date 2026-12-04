@@ -97,6 +97,8 @@ fun HearBookScreen(
     tab: Int = 0,
     onOpenSub: (Int) -> Unit = {},
     onSwitchTab: (Int) -> Unit = {},
+    /** 二级页是否打开：打开时音量键交还系统，不再翻页 */
+    contentBlocked: Boolean = false,
 ) {
     val context = LocalContext.current
     LaunchedEffect(context) { HearBookSession.init(context) }
@@ -454,6 +456,7 @@ fun HearBookScreen(
                         onBack = { HearBookSession.closeReader() },
                         onSettings = { },
                         onHearMode = { HearBookSession.setHearMode(it) },
+                        contentBlocked = contentBlocked,
                     )
                 }
             }

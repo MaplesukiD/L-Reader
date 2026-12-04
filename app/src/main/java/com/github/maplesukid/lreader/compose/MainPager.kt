@@ -128,6 +128,7 @@ fun MainPager() {
                     HearBookScreen(
                         // 底栏只有两个 tab：书架(0) / 设置(2)
                         tab = if (index == PagerDestination.Settings.index) 2 else 0,
+                        contentBlocked = subPage != SettingsSubPage.NONE,
                         onOpenSub = { sub -> subPage = sub },
                         onSwitchTab = { target ->
                             subPage = SettingsSubPage.NONE

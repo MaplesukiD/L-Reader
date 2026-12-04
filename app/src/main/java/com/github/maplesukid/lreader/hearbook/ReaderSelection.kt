@@ -1,10 +1,16 @@
 package com.github.maplesukid.lreader.hearbook
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.magnifier
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -176,26 +182,28 @@ internal fun hitTestText(
  * 全部几何计算都做了 clamp + try/catch：宁可画不到手柄，也绝不让阅读页崩
  * （之前用 getBoundingBox，offset 落在文本流末尾时越界 → 长按闪退）。
  */
+/**
+ * 选区端点 → root 坐标（该段当前不可见则返回 null，不画手柄）。
+ *
+ * 全部几何计算包在一层 runCatching 里：宁可画不到手柄，也绝不让阅读页崩
+ * （之前用 getBoundingBox，offset 落在文本流末尾时越界 → 长按闪退）。
+ */
 internal fun anchorOf(
     pos: TextPos,
     layouts: Map<Int, BlockLayout>,
     paras: List<IntRange>,
     sentences: List<String>,
-): Offset? {
+): Offset? = runCatching {
     val pi = pos.paragraph
-    if (pi !in paras.indices) return null
+    if (pi !in paras.indices) return@runCatching null
     val abs = pos.char
     // 同段可能被切到两页（两个块），取真正包含这个偏移的那个
-    val v = runCatching {
-        layouts.entries.firstOrNull { (p, b) ->
-            p == pi && abs >= b.startAbs && abs <= b.startAbs + b.length
-        }?.value ?: layouts[pi]
-    }.getOrNull() ?: return null
-    val local = runCatching {
-        v.layout.getCursorRect((abs - v.startAbs).coerceIn(0, v.length))
-    }.getOrNull() ?: return null
-    return runCatching { v.root + Offset(local.left, local.top) }.getOrNull()
-}
+    val v = layouts.entries.firstOrNull { (p, b) ->
+        p == pi && abs >= b.startAbs && abs <= b.startAbs + b.length
+    }?.value ?: layouts[pi] ?: return@runCatching null
+    val local = v.layout.getCursorRect((abs - v.startAbs).coerceIn(0, v.length))
+    v.root + Offset(local.left, local.top)
+}.getOrNull()
 
 /**
  * 画波浪线（划线）。[segments] 每项是（起, 止, 重叠层数）：
@@ -263,6 +271,7 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWavyUnderlines
  *  - 调整完松手选区保持，操作栏还在，可以直接点划线
  * 因为它在最上层且消费事件，选中状态下不会误触发翻页/呼出抽屉。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SelectionLayer(
     layouts: Map<Int, BlockLayout>,
@@ -276,16 +285,27 @@ internal fun SelectionLayer(
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val touchRadius = with(density) { 30.dp.toPx() }
     val startAnchor = anchorOf(selStart, layouts, paras, sentences)
     val endAnchor = anchorOf(selEnd, layouts, paras, sentences)
     // 手势协程 key 是 Unit，必须通过 updatedState 读最新手柄位置，否则拖一次后命中判定失效
     val startAnchorNow = androidx.compose.runtime.rememberUpdatedState(startAnchor)
     val endAnchorNow = androidx.compose.runtime.rememberUpdatedState(endAnchor)
+    // 放大镜跟随手指：只在拖手柄时出现，API 28 以下直接不挂（minSdk 26）
+    val spyglass = remember { mutableStateOf<Offset?>(null) }
+    val spyglassModifier =
+        if (spyglass.value != null && android.os.Build.VERSION.SDK_INT >= 28) {
+            Modifier.magnifier(
+                sourceCenter = { spyglass.value ?: Offset.Zero },
+                zoom = 1.5f,
+            )
+        } else Modifier
 
     Canvas(
         modifier
             .fillMaxSize()
+            .then(spyglassModifier)
             // key 固定为 Unit：拖动过程中选区一直在变，
             // 若把 selStart/selEnd 放进 key，手势会被反复取消重启
             .pointerInput(Unit) {
@@ -302,6 +322,12 @@ internal fun SelectionLayer(
                     else if (eAnchor != null &&
                         (down.position - eAnchor).getDistance() < touchRadius
                     ) which = 1
+                    if (which >= 0) {
+                        haptic.performHapticFeedback(
+                            androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
+                        )
+                        spyglass.value = down.position
+                    }
 
                     while (true) {
                         val ev = awaitPointerEvent()
@@ -309,11 +335,13 @@ internal fun SelectionLayer(
                         ch.consume()
                         if (!ch.pressed) break
                         if (which >= 0) {
+                            spyglass.value = ch.position
                             hitTestText(ch.position, layouts, paras, sentences)?.let {
                                 onDragHandle(which == 0, it)
                             }
                         }
                     }
+                    spyglass.value = null
                     // 没抓手柄 = 取消选区。调整范围只能拖手柄，点击不移动手柄
                     if (which < 0) onDismiss()
                 }

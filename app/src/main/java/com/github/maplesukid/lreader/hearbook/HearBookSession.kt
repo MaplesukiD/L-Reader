@@ -135,6 +135,12 @@ object HearBookSession {
      * 只暴露"正在播第几章"：目录/书架订阅这个，
      * 不再让它俩跟着每句播放位置一起重组。
      */
+    /** 音量键翻页请求：Activity.onKeyDown 发射，阅读页消费（+1 下一页 / -1 上一页） */
+    val pageTurnRequests = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 1)
+
+    /** 音量键当前是否归阅读页：搜索/抽屉/选区/二级页打开时交还系统音量 */
+    @Volatile var volumeKeysArmed: Boolean = false
+
     val playingChapter: StateFlow<Int> = _play
         .map { it.chapter }
         .distinctUntilChanged()
