@@ -143,6 +143,10 @@ class GenerationScheduler(
             // 淘汰会删章；同步刷新「已完成」标记，别让界面还显示已生成
             refreshReady()
             playback.retainReady(_ready.value)
+            // 播放列表同步清理：只留已完成 + 当前章，正在播的不动
+            val keep = _ready.value.mapTo(mutableSetOf()) { HearBookPlayer.keyOf(bid, it) }
+            keep.add(HearBookPlayer.keyOf(bid, deps.curCh))
+            deps.player?.trimExcept(keep)
         }
     }
 
@@ -207,9 +211,10 @@ class GenerationScheduler(
         // 快速切书时旧书的合成回调可能晚到：gen/book/sig 任一变化都丢弃
         if (taskQueue.generation() != expectGen) return
         if (deps.bookId != expectBook || deps.sig != expectSig) return
-        // 播放列表从 playBase 开始连续追加，前面的组不占位
+        // 播放列表从 playBase 开始连续追加，前面的组不占位。
+        // 列表是持久的：只往尾部续，乱序到达的丢弃（文件已落盘，开章时补齐）。
         if (group == playback.base + playback.loaded) {
-            deps.player?.append(file, playback.mediaMeta)
+            deps.player?.appendGenerated(HearBookPlayer.keyOf(expectBook, ch), group, file, playback.mediaMeta)
             playback.loaded += 1
             playback.ready = playback.base + playback.loaded
         }
@@ -276,7 +281,8 @@ class GenerationScheduler(
                 playback.loaded = 0
                 playback.ready = playback.base
                 playback.durations = List(total) { 0 }
-                deps.player?.reset()
+                // 签名变了旧条目作废：只删本章的，不动列表里别的章
+                deps.player?.dropChapter(HearBookPlayer.keyOf(bid, ch))
             }
             val saved = if (restarted) null else r.readGroups(bid, ch)
 

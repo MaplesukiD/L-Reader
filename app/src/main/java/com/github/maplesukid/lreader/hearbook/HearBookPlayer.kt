@@ -23,14 +23,39 @@ import java.io.File
  * 组级播放器：一组一个 wav，边合成边 append 进播放列表。
  * 所有 ExoPlayer 操作都塞到主线程队列，调用顺序即执行顺序。
  * 带音频焦点 + 拔耳机自动暂停，不会再和别的 App 抢声音。
+ *
+ * 播放列表是持久的：切章不再 clear + 重建，而是按章保留条目段，
+ * 切章 = 找到该章的段 + seek 过去。旧章的条目由 trimExcept 按需淘汰
+ * （只删文件，不删正在播的条目；播到空列表时自动重新 prepare）。
+ * 条目 id 形如 "B{bookId}C{chapter}G{group}"，同一章共享前缀，可按章查找。
  */
 class HearBookPlayer(context: Context) {
+
+    companion object {
+        /** 条目 id：同一章共享 "B{bid}C{ch}G" 前缀 */
+        fun mediaIdFor(bookId: String, chapter: Int, group: Int) =
+            "B${bookId}C${chapter}G${group}"
+
+        fun keyOf(bookId: String, chapter: Int) = "B${bookId}C${chapter}G"
+
+        /** 从条目 id 反解出 (bookId, chapter, group)，格式不对返回 null */
+        fun parseMediaId(mediaId: String): Triple<String, Int, Int>? {
+            val m = Regex("^B(.*)C(\\d+)G(\\d+)$").matchEntire(mediaId) ?: return null
+            return Triple(m.groupValues[1], m.groupValues[2].toInt(), m.groupValues[3].toInt())
+        }
+    }
 
     private val ctx = context.applicationContext
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var player: ExoPlayer? = null
     private var pollJob: Job? = null
     private var needPrepare = true
+
+    /** 当前章在播放列表中的起始下标；相对组号 + 它 = 绝对条目下标 */
+    private var chapterBase = 0
+
+    /** 当前章 key（mediaId 前缀）；切入别的章的条目时触发 onChapterBoundary */
+    private var currentKey: String? = null
 
     private val _playing = MutableStateFlow(false)
     val playing: StateFlow<Boolean> = _playing
@@ -48,8 +73,15 @@ class HearBookPlayer(context: Context) {
     /** 本章最后一条播完（后面没有更多条目了） */
     var onEnded: (() -> Unit)? = null
 
-    /** 组切换（高亮用） */
+    /** 组切换（高亮用）：传的是相对组号（当前章内偏移） */
     var onGroupChanged: ((Int) -> Unit)? = null
+
+    /**
+     * 章节边界：播进了别的章的条目（比如预取章残留、用户没切章）。
+     * player 已经先暂停，Session 按 onChapterEnded 同语义接管（开章/连播/停播）。
+     * 参数是反解出的 (bookId, chapter)，Session 先校验 bookId 再用。
+     */
+    var onChapterBoundary: ((bookId: String, chapter: Int) -> Unit)? = null
 
     /** 播放出错（文件损坏 / 解码失败），别静默 */
     var onError: ((String) -> Unit)? = null
@@ -65,39 +97,191 @@ class HearBookPlayer(context: Context) {
         main.launch { runCatching { player?.volume = v } }
     }
 
-    /** 换章：清空列表但保留播放器 */
-    fun reset() {
-        main.launch {
-            pollJob?.cancel()
-            pollJob = null
-            val p = player
-            if (p != null) {
-                runCatching {
-                    p.pause()
-                    p.clearMediaItems()
-                    p.stop()
-                }
+    private fun buildItem(file: File, metadata: MediaMetadata?, mediaId: String): MediaItem =
+        MediaItem.Builder()
+            .setUri(Uri.fromFile(file))
+            .apply {
+                if (metadata != null) setMediaMetadata(metadata)
+                if (mediaId.isNotEmpty()) setMediaId(mediaId)
             }
-            needPrepare = true
-            _curGroup.value = 0
-            _positionMs.value = 0
-            _playing.value = false
+            .build()
+
+    /**
+     * 按 mediaId 前缀找该章的全部条目下标（调用方保证在主线程调，
+     * ExoPlayer 不是线程安全的）。正常总是连续的；乱序追加的漏网之鱼
+     * 可能让它碎成几段，调用方按精确下标删，别按首尾跨度删。
+     */
+    private fun keyIndices(p: ExoPlayer, key: String): List<Int> {
+        val out = ArrayList<Int>()
+        for (i in 0 until p.mediaItemCount) {
+            val id = runCatching { p.getMediaItemAt(i).mediaId }.getOrNull() ?: continue
+            if (id.startsWith(key)) out.add(i)
+        }
+        return out
+    }
+
+    private fun removeIndices(p: ExoPlayer, indices: List<Int>) {
+        // 从后往前删，下标不漂移
+        var s = -1
+        var prev = -1
+        val ranges = ArrayList<IntRange>()
+        for (x in indices.sorted()) {
+            if (s < 0) {
+                s = x
+                prev = x
+            } else if (x == prev + 1) {
+                prev = x
+            } else {
+                ranges.add(s..prev)
+                s = x
+                prev = x
+            }
+        }
+        if (s >= 0) ranges.add(s..prev)
+        for (r in ranges.asReversed()) {
+            p.removeMediaItems(r.first, r.last + 1)
         }
     }
 
-    fun append(file: File, metadata: MediaMetadata? = null) {
+    /**
+     * 生成中的追加：只允许续到尾部。
+     * 调度器是单飞的，调用方保证追加的总是当前章；乱序到达说明并发错乱，
+     * 直接丢弃（文件已落盘，开章时会按 ensureChapter 补齐）。
+     */
+    fun appendGenerated(key: String, group: Int, file: File, metadata: MediaMetadata? = null) {
         main.launch {
             val p = ensurePlayer()
             runCatching {
-                val item = MediaItem.Builder()
-                    .setUri(Uri.fromFile(file))
-                    .apply { if (metadata != null) setMediaMetadata(metadata) }
-                    .build()
-                p.addMediaItem(item)
+                if (p.mediaItemCount > 0) {
+                    val tailId = p.getMediaItemAt(p.mediaItemCount - 1).mediaId
+                    if (!tailId.startsWith(key)) {
+                        HearBookLog.warn("播放", "丢弃乱序追加 $key#$group（尾部是 $tailId）")
+                        return@runCatching
+                    }
+                }
+                p.addMediaItem(buildItem(file, metadata, "$key$group"))
                 if (needPrepare) {
                     p.prepare()
                     needPrepare = false
                 }
+            }
+        }
+    }
+
+    /**
+     * 开章：保证该章条目连续存在，然后定位过去。
+     * 已有且数量对得上就直接复用（快速切章，无重建）；否则删掉该章旧条目重加。
+     * 调用方传的 groups 是 playBase 起的连续组（文件已在磁盘），不需要等合成。
+     */
+    /**
+     * 开章：保证该章条目连续存在，然后定位过去。
+     * 只做 ensure + seek，不负责 play：调用方按需再调 play()（单独发帖，
+     * 和以前 seek/play 分开发帖的时序一致，避免 ENDED 状态竞态）。
+     */
+    fun openChapter(
+        key: String,
+        groups: List<Pair<Int, File>>,
+        metadata: MediaMetadata?,
+        startGroup: Int,
+        positionMs: Long,
+    ) {
+        main.launch {
+            val p = ensurePlayer()
+            runCatching {
+                p.pause()
+                val existing = keyIndices(p, key)
+                // 快速路径：数量对得上且连续（正常情况），直接复用不重建
+                val contiguous = existing.isNotEmpty() && existing.size == groups.size &&
+                    existing.zipWithNext().all { (a, b) -> b == a + 1 }
+                val start = if (contiguous) {
+                    existing.first()
+                } else {
+                    if (existing.isNotEmpty()) removeIndices(p, existing)
+                    val at = p.mediaItemCount
+                    if (groups.isNotEmpty()) {
+                        p.addMediaItems(groups.map { (g, f) -> buildItem(f, metadata, "$key$g") })
+                    }
+                    at
+                }
+                chapterBase = start
+                currentKey = key
+                if (p.mediaItemCount > 0 && needPrepare) {
+                    p.prepare()
+                    needPrepare = false
+                }
+                if (groups.isNotEmpty()) {
+                    val target = (start + startGroup.coerceIn(0, groups.size - 1))
+                        .coerceIn(0, (p.mediaItemCount - 1).coerceAtLeast(0))
+                    p.seekTo(target, positionMs.coerceAtLeast(0L))
+                    _curGroup.value = startGroup
+                    _positionMs.value = positionMs.toInt()
+                } else {
+                    // 该章一个可播组都没有：位置流清零，播起来再说（resume 会自愈）
+                    _curGroup.value = 0
+                    _positionMs.value = 0
+                }
+            }
+        }
+    }
+
+    /**
+     * 删掉一章的全部条目（签名作废/清缓存/停播清理）。
+     * 删的是正在播的条目就先暂停；删空后下次加条目时重新 prepare。
+     */
+    fun dropChapter(key: String) {
+        main.launch {
+            val p = player ?: return@launch
+            runCatching {
+                val indices = keyIndices(p, key)
+                if (indices.isEmpty()) return@runCatching
+                if (p.currentMediaItemIndex in indices) p.pause()
+                val before = indices.count { it < chapterBase }
+                removeIndices(p, indices)
+                if (key == currentKey) {
+                    currentKey = null
+                    chapterBase = 0
+                    _curGroup.value = 0
+                } else {
+                    chapterBase = (chapterBase - before).coerceAtLeast(0)
+                }
+                if (p.mediaItemCount == 0) needPrepare = true
+            }
+        }
+    }
+
+    /**
+     * 只保留这些章的条目，其余删掉。正在播的条目永远保留。
+     * 从后往前删，下标不漂移；删完修正 chapterBase。
+     */
+    fun trimExcept(keep: Set<String>) {
+        main.launch {
+            val p = player ?: return@launch
+            runCatching {
+                val playing = p.currentMediaItemIndex
+                // 按章分段：从 mediaId 反解 key；解不出来的（老版本残留）保留不动
+                val byKey = linkedMapOf<String, MutableList<Int>>()
+                for (i in 0 until p.mediaItemCount) {
+                    val id = p.getMediaItemAt(i).mediaId
+                    val parsed = parseMediaId(id) ?: continue
+                    val k = keyOf(parsed.first, parsed.second)
+                    byKey.getOrPut(k) { mutableListOf() }.add(i)
+                }
+                var removedBeforeBase = 0
+                // 从后往前删：先删的都是高下标，低下标各组的记录值一直有效
+                for ((k, idx) in byKey.entries.reversed()) {
+                    if (k in keep) continue
+                    if (playing in idx) continue
+                    val before = idx.count { it < chapterBase }
+                    removeIndices(p, idx)
+                    removedBeforeBase += before
+                    if (k == currentKey) {
+                        currentKey = null
+                        chapterBase = 0
+                        _curGroup.value = 0
+                    }
+                }
+                chapterBase = (chapterBase - removedBeforeBase).coerceAtLeast(0)
+                if (p.mediaItemCount == 0) needPrepare = true
             }
         }
     }
@@ -122,43 +306,52 @@ class HearBookPlayer(context: Context) {
             val p = player ?: return@launch
             runCatching {
                 if (p.mediaItemCount <= 0) return@runCatching
-                val target = group.coerceIn(0, p.mediaItemCount - 1)
+                val target = (chapterBase + group).coerceIn(0, p.mediaItemCount - 1)
                 p.seekTo(target, 0L)
-                _curGroup.value = target
+                _curGroup.value = group
                 _positionMs.value = 0
             }
         }
     }
 
-    /** 组内定位（拖进度条用），offsetMs 会被夹到该组时长内 */
+    /** 组内定位（拖进度条用），offsetMs 会被夹到该组时长内；group 是当前章内相对组号 */
     fun seekInGroup(group: Int, offsetMs: Long) {
         main.launch {
             val p = player ?: return@launch
             runCatching {
                 if (p.mediaItemCount <= 0) return@runCatching
-                val target = group.coerceIn(0, p.mediaItemCount - 1)
+                val target = (chapterBase + group).coerceIn(0, p.mediaItemCount - 1)
                 p.seekTo(target, offsetMs.coerceAtLeast(0L))
-                _curGroup.value = target
+                _curGroup.value = group
             }
         }
     }
 
 
-    /** 停止并释放播放器 */
-    fun stop() {
+    /**
+     * 换章清空：保留播放器实例（不断开 MediaSession，会话不断），
+     * 只清条目。stopAll 走 pause + dropChapter，不再调这个。
+     */
+    fun reset() {
         main.launch {
             pollJob?.cancel()
             pollJob = null
-            runCatching { player?.release() }
-            player = null
+            val p = player
+            if (p != null) {
+                runCatching {
+                    p.pause()
+                    p.clearMediaItems()
+                    p.stop()
+                }
+            }
             needPrepare = true
-            _playing.value = false
+            chapterBase = 0
+            currentKey = null
             _curGroup.value = 0
             _positionMs.value = 0
+            _playing.value = false
         }
     }
-
-    fun release() = stop()
 
     private fun ensurePlayer(): ExoPlayer {
         player?.let { return it }
@@ -183,8 +376,28 @@ class HearBookPlayer(context: Context) {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val idx = p.currentMediaItemIndex
-                _curGroup.value = idx
-                onGroupChanged?.invoke(idx)
+                val id = mediaItem?.mediaId
+                    ?: runCatching { p.getMediaItemAt(idx).mediaId }.getOrNull().orEmpty()
+                val parsed = parseMediaId(id)
+                val key = parsed?.let { keyOf(it.first, it.second) }
+                if (key != null && key != currentKey && currentKey != null) {
+                    // 播进了别的章的条目（比如之前打开过的章残留）：暂停并退回源条目开头，
+                    // 位置流不上报（相对组号会对错章）。Session 按 onChapterEnded 同语义接管：
+                    // 该连播就 openChapter 切过去并重新定位；被门禁拦下就停在这里，
+                    // 用户按播放会 seek 回当前章自愈。
+                    // 注意：openChapter 内部的 seek 会先把 currentKey 设成目标章，
+                    // 所以正常切章不会误触发这里。
+                    p.pause()
+                    val back = (idx - 1).coerceAtLeast(0)
+                    p.seekTo(back, 0)
+                    _curGroup.value = (back - chapterBase).coerceAtLeast(0)
+                    _positionMs.value = 0
+                    onChapterBoundary?.invoke(parsed.first, parsed.second)
+                    return
+                }
+                val rel = (idx - chapterBase).coerceAtLeast(0)
+                _curGroup.value = rel
+                onGroupChanged?.invoke(rel)
             }
 
             override fun onPlayerError(error: PlaybackException) {

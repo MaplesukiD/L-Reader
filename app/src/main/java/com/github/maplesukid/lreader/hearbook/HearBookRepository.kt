@@ -178,6 +178,12 @@ class HearBookRepository(context: Context) {
 
     fun audioDir(bookId: String, chapter: Int): File = File(bookDir(bookId), "a$chapter")
 
+    /**
+     * 组音频文件布局：一章一个目录 `a{chapter}/`，组号即文件名 `{group}.wav`。
+     * 播放列表的条目 id 与之对应："B{bookId}C{chapter}G{group}"
+     * （见 [HearBookPlayer.mediaIdFor]），同一章共享前缀，可按章查找/删除。
+     * 签名变化（换音色/改分组）时整章作废重下，见 [beginChapterAudio]。
+     */
     fun groupFile(bookId: String, chapter: Int, group: Int): File =
         File(audioDir(bookId, chapter), "$group.wav")
 

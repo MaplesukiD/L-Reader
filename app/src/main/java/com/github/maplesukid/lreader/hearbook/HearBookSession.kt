@@ -277,6 +277,7 @@ object HearBookSession : GenerationScheduler.Deps {
         p.setSpeed(pr.speed())
         p.onEnded = { onChapterEnded() }
         p.onGroupChanged = { g -> onPlayerGroupChanged(g) }
+        p.onChapterBoundary = { bid, ch -> onChapterBoundary(bid, ch) }
         p.onError = { msg ->
             HearBookLog.error("播放", msg)
             _status.value = "播放出错：$msg"
@@ -445,7 +446,10 @@ object HearBookSession : GenerationScheduler.Deps {
         }
     }
 
-    fun openBook(id: String) {        stopAll()
+    fun openBook(id: String) {
+        stopAll()
+        // 换书清播放列表：别书的条目留着没用，还会干扰章节边界判断
+        player?.reset()
         val gen = reading.beginOpen()
         reading.clearAnchor()
         reading.setRoute(ReadingSession.ReaderRoute.Catalog(id))
@@ -573,8 +577,8 @@ object HearBookSession : GenerationScheduler.Deps {
 
         val openGen = reading.beginOpen()
         val bid = bookId
-        // 纯阅读不该动播放器：上一本书还在播时不能因为翻章被静默切断
-        if (hearOn) player?.reset()
+        // 纯阅读不该动播放器：上一本书还在播时不能因为翻章被静默切断。
+        // （切章不再 reset：播放列表按章保留，openChapterInternal 里 ensure + seek。）
         curCh = chapter
         // 没显式指定起点时，听书模式下回到上次听到的组（不自动出声，点播放才响）
         val resumeGroup = autoPlayGroup
@@ -653,13 +657,15 @@ object HearBookSession : GenerationScheduler.Deps {
                 .apply { if (cover != null) setArtworkUri(android.net.Uri.fromFile(cover)) }
                 .build()
 
-            // 只把 playBase 起连续存在的组灌进播放列表，前面的组不占位。
+            // 只把 playBase 起连续存在的组列出来，前面的组不占位。
             // 文件存在性来自 loadChapterAudio 的一次目录扫描，不再逐组 open 读头
             var n = 0
             while (playBase + n < ranges.size && info.existing.contains(playBase + n)) n++
             loadedCount = n
-            for (i in 0 until n) player?.append(r.groupFile(bookId, chapter, playBase + i), curMediaMeta)
             readyGroups = playBase + n
+            val chapterFiles = (0 until n).map { i ->
+                (playBase + i) to r.groupFile(bookId, chapter, playBase + i)
+            }
 
             val saved = ChapterLoader.sentenceIndexAt(
                 parsed.sentenceStarts,
@@ -676,16 +682,23 @@ object HearBookSession : GenerationScheduler.Deps {
                 knownMs = curDurations.take(readyGroups.coerceAtMost(curDurations.size)).sum(),
             ) }
 
+            // 播放列表是持久的：ensure 该章条目连续存在（快速切章直接复用），
+            // 然后定位过去。pendingSeek 的目标还没生成就不清，等 onGroupReady 到了再跳。
             val want = pendingSeek
+            val key = HearBookPlayer.keyOf(bid, chapter)
             if (want != null) {
                 val idx = want.first - playBase
                 if (idx in 0 until loadedCount) {
                     pendingSeek = null
-                    player?.seekInGroup(idx, want.second.toLong())
+                    player?.openChapter(key, chapterFiles, curMediaMeta, idx, want.second.toLong())
                     player?.play()
                     ensureService()
                     _play.update { it.copy(phase = if (it.playing) PlaybackPhase.Playing else PlaybackPhase.Paused) }
+                } else {
+                    player?.openChapter(key, chapterFiles, curMediaMeta, 0, 0)
                 }
+            } else {
+                player?.openChapter(key, chapterFiles, curMediaMeta, 0, 0)
             }
 
             if (!hearOn) {
@@ -917,16 +930,21 @@ object HearBookSession : GenerationScheduler.Deps {
         progress?.setSpeed(speed)
     }
 
-    /** 停止：停声 + 停合成（当前这组做完就退）。保留章节，按播放键可以原地重来 */
+    /**
+     * 停止：停声 + 停合成（当前这组做完就退）。保留章节，按播放键可以原地重来。
+     * 播放器不释放（MediaSession 不断开），只暂停 + 丢掉当前章条目；
+     * 其它章的条目保留，下次切章直接 seek，不用重建列表。
+     */
     fun stopAll() {
         scheduler.invalidate()
+        player?.pause()
+        player?.dropChapter(HearBookPlayer.keyOf(bookId, curCh))
         // 停之前记下当前组：续播要从这里继续，不能回章首
         val pos = _play.value.curGroup.coerceAtLeast(playBase)
         pendingSeek = null
         waitingNext = false
         loadedCount = 0
         readyGroups = playBase
-        player?.stop()
         // 停止就别在前台挂着了
         appContext?.let { HearBookPlaybackService.stopService(it) }
         _play.value = PlayState(
@@ -1060,13 +1078,32 @@ object HearBookSession : GenerationScheduler.Deps {
 
     fun cancelBatch() = scheduler.cancelBatch()
 
-    private fun onPlayerGroupChanged(mediaIndex: Int) {
+    /**
+     * 播放器组切换：player 传的是当前章内相对组号（跨章切入不走这里，走 onChapterBoundary）。
+     */
+    private fun onPlayerGroupChanged(relGroup: Int) {
         val ch = curCh
         if (ch < 0) return
-        val group = playBase + mediaIndex
+        val group = playBase + relGroup
         if (group !in playBase until readyGroups) return
         val bid = bookId
         scope.launch { progress?.saveAudio(bid, ch, group) }
+    }
+
+    /**
+     * 章节边界：播放器播进了别的章的条目（player 已暂停并退回源条目开头）。
+     * 直接复用本章播完的逻辑：等生成 / 连播下一章 / 停。
+     * 跨书的条目直接忽略（换书时会清播放列表，这里是兜底）。
+     */
+    private fun onChapterBoundary(bid: String, chapter: Int) {
+        if (bid != bookId) {
+            HearBookLog.warn("播放", "忽略外书章节边界 $bid/$chapter")
+            return
+        }
+        val b = _book.value ?: return
+        if (chapter < 0 || chapter >= b.chapters.size) return
+        HearBookLog.info("播放", "播到第 ${curCh + 1} 章末尾（列表里还有别的章）")
+        onChapterEnded()
     }
 
     private fun onChapterEnded() {
