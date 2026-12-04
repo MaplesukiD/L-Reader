@@ -1,9 +1,11 @@
 package com.github.maplesukid.lreader.hearbook
 
 import androidx.media3.common.MediaMetadata
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
  * 播放状态与播放器相关的可变字段集中在这里。
@@ -74,6 +76,38 @@ class PlaybackController {
 
     /** 本章锁屏/通知栏元数据：书 · 章，封面走 book/cover.jpg */
     @Volatile var mediaMeta: MediaMetadata? = null
+
+    /**
+     * 播放控制意图需要的宿主能力。Session 实现它（只读自身字段 + 转发编排入口），
+     * controller 里只有播放器/进度/合成调度，不碰开书开章。
+     * 方法调用时显式传入，不在构造期持有，避免单例构造顺序问题。
+     */
+    interface ControlDeps {
+        val player: HearBookPlayer?
+        val progress: HearBookProgress?
+        val scope: CoroutineScope
+        val hearOn: Boolean
+        val engineReady: Boolean
+        val sig: String
+        val bookId: String
+        val curCh: Int
+        /** 当前书总章数（上一章/下一章越界用） */
+        val bookChapterCount: Int
+        val curRanges: List<IntRange>
+        val curDurations: List<Int>
+        val curCharOffsets: List<IntArray>
+        /** 上一章/下一章：从头自动开播 */
+        fun openChapterAt(chapter: Int, autoPlayGroup: Int?)
+        /** 往播放列表之前拖：重开本章，列表从该组开始 */
+        fun reopenChapterAt(chapter: Int, autoPlayGroup: Int, offsetMs: Int)
+        fun requestChapter(ch: Int, prio: AudioTaskManager.Prio, startFrom: Int)
+        fun invalidateWorkers()
+        fun ensureService()
+        fun stopService()
+        fun reportStatus(text: String)
+        fun setSpeedValue(v: Float)
+        fun disarmSleep()
+    }
 
     /** 各章生成任务：目录页/音频管理页订阅 */
     private val _tasks = MutableStateFlow<Map<Int, HearBookSession.ChapterTask>>(emptyMap())
@@ -176,5 +210,166 @@ class PlaybackController {
     fun markReady(chapter: Int) {
         val total = _tasks.value[chapter]?.total ?: 0
         publishTask(chapter, total, total, HearBookSession.TaskState.READY)
+    }
+
+    // ---------------- 播放控制意图（从 HearBookSession 搬入，原样） ----------------
+
+    fun playFromSentence(sentence: Int, deps: ControlDeps) {
+        val groups = deps.curRanges
+        if (groups.isEmpty()) return
+        val g = TxtParser.groupIndexOf(groups, sentence)
+        val idx = sentence - groups[g].first
+        // 有采样起点就直接用（量出来的，不要估的）；没有回退字数比例
+        val offsetMs = sampledStarts[g]?.getOrNull(idx) ?: run {
+            val offs = deps.curCharOffsets.getOrNull(g)
+            val charsBefore = offs?.getOrNull(idx) ?: 0
+            val groupChars = offs?.lastOrNull() ?: 0
+            val durMs = deps.curDurations.getOrNull(g) ?: 0
+            if (groupChars > 0 && durMs > 0)
+                (durMs.toLong() * charsBefore / groupChars).toInt() else 0
+        }
+        playFromGroup(g, offsetMs, deps)
+    }
+
+    fun playFromGroup(group: Int, offsetMs: Int = 0, deps: ControlDeps) {
+        if (!deps.hearOn) {
+            deps.reportStatus("听书模式是关的，先打开开关")
+            return
+        }
+        if (deps.sig.isEmpty()) {
+            deps.reportStatus("本书还没准备好音频签名，重开一次书试试")
+            return
+        }
+        if (!deps.engineReady) {
+            deps.reportStatus("本地引擎不可用（模型加载失败），暂时只能阅读")
+            return
+        }
+        val ch = deps.curCh
+        if (ch < 0) return
+
+        // 播放器被停过 / 刚换章 / 要跳到 playBase 之前：重开本章，列表从该组开始
+        if (state.value.chapter != ch || group < base) {
+            deps.reopenChapterAt(ch, group, offsetMs)
+            return
+        }
+
+        val bid = deps.bookId
+        deps.scope.launch { deps.progress?.saveAudio(bid, ch, group) }
+        if (group < ready) {
+            deps.player?.seekInGroup(group - base, offsetMs.toLong())
+            deps.player?.play()
+            deps.ensureService()
+            update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
+            deps.reportStatus("在播：第 ${group + 1}/${deps.curRanges.size} 组")
+        } else {
+            pendingSeek = group to offsetMs
+            update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
+            deps.reportStatus("正在生成第 ${group + 1} 组，好了就从这里出声…")
+            deps.requestChapter(ch, AudioTaskManager.Prio.HIGH, group)
+        }
+    }
+
+    fun resume(deps: ControlDeps) {
+        val ch = deps.curCh
+        if (ch < 0) return
+        // 睡眠淡出过程中手动恢复：立刻把音量拉回来，并让淡出循环停手
+        deps.disarmSleep()
+        val st = state.value
+        // 列表为空（续听点还没生成出来）时别调 play()，否则会无声结束
+        if (st.chapter == ch && st.readyGroups > base) {
+            deps.player?.play()
+        } else {
+            playFromGroup(st.curGroup.coerceAtLeast(base), 0, deps)
+        }
+        deps.ensureService()
+    }
+
+    fun pause(deps: ControlDeps) {
+        // 清掉「等音频就绪后自动开播 / 连播」的意图，否则暂停后组准备好会自己响
+        pendingSeek = null
+        waitingNext = false
+        deps.player?.pause()
+        update {
+            it.copy(phase = if (it.chapter >= 0) HearBookSession.PlaybackPhase.Paused else HearBookSession.PlaybackPhase.Idle)
+        }
+    }
+
+    /** 通知栏/锁屏：播放暂停一键切换 */
+    fun togglePlayPause(deps: ControlDeps) {
+        if (state.value.playing) pause(deps) else resume(deps)
+    }
+
+    /** 通知栏/锁屏：下一章（从头自动开播） */
+    fun nextChapter(deps: ControlDeps) {
+        val ch = deps.curCh
+        if (ch >= 0 && ch + 1 < deps.bookChapterCount) deps.openChapterAt(ch + 1, 0)
+    }
+
+    /** 通知栏/锁屏：上一章（从头自动开播） */
+    fun prevChapter(deps: ControlDeps) {
+        val ch = deps.curCh
+        if (ch - 1 >= 0) deps.openChapterAt(ch - 1, 0)
+    }
+
+    /** 组内定位：该组还没合成好就先记下来，好了再从 offsetMs 出声 */
+    fun seekTo(group: Int, offsetMs: Int, deps: ControlDeps) {
+        val ch = deps.curCh
+        if (ch < 0) return
+        if (!deps.engineReady) {
+            deps.reportStatus("本地引擎不可用（模型加载失败），暂时只能阅读")
+            return
+        }
+        if (group < base) {
+            // 往播放列表之前拖：重开本章，列表从该组开始
+            deps.reopenChapterAt(ch, group, offsetMs)
+            return
+        }
+        if (group >= ready) {
+            pendingSeek = group to offsetMs
+            update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
+            deps.requestChapter(ch, AudioTaskManager.Prio.HIGH, group)
+            return
+        }
+        deps.player?.seekInGroup(group - base, offsetMs.toLong())
+        val bid = deps.bookId
+        deps.scope.launch { deps.progress?.saveAudio(bid, ch, group) }
+    }
+
+    fun seekGroup(group: Int, deps: ControlDeps) {
+        seekTo(group, 0, deps)
+    }
+
+    fun setSpeed(speed: Float, deps: ControlDeps) {
+        deps.setSpeedValue(speed)
+        deps.player?.setSpeed(speed)
+        deps.progress?.setSpeed(speed)
+    }
+
+    /**
+     * 停止：停声 + 停合成（当前这组做完就退）。保留章节，按播放键可以原地重来。
+     * 播放器不释放（MediaSession 不断开），只暂停 + 丢掉当前章条目；
+     * 其它章的条目保留，下次切章直接 seek，不用重建列表。
+     */
+    fun stopAll(deps: ControlDeps) {
+        deps.invalidateWorkers()
+        deps.player?.pause()
+        deps.player?.dropChapter(HearBookPlayer.keyOf(deps.bookId, deps.curCh))
+        // 停之前记下当前组：续播要从这里继续，不能回章首
+        val pos = state.value.curGroup.coerceAtLeast(base)
+        pendingSeek = null
+        waitingNext = false
+        loaded = 0
+        ready = base
+        // 停止就别在前台挂着了
+        deps.stopService()
+        state.value = HearBookSession.PlayState(
+            chapter = deps.curCh,
+            phase = if (deps.curCh >= 0) HearBookSession.PlaybackPhase.Paused else HearBookSession.PlaybackPhase.Idle,
+            // playBase 必须跟内部字段一致：抽屉进度按对外状态算，续播按字段算
+            playBase = base,
+            curGroup = pos,
+            totalGroups = deps.curRanges.size,
+        )
+        retainOnlyReady()
     }
 }
