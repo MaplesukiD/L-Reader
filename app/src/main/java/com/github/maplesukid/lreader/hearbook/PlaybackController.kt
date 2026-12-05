@@ -3,11 +3,8 @@ package com.github.maplesukid.lreader.hearbook
 import androidx.media3.common.MediaMetadata
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -47,13 +44,11 @@ class PlaybackController(scope: CoroutineScope) {
     val play: StateFlow<HearBookSession.PlayState> = state
 
     /**
-     * 当前播到第几句（句级高亮/跟读专用）：从 state 派生，变化才发射。
+     * 当前播到第几句（句级高亮/跟读专用）：独立流，不进 PlayState。
      * 高亮只订阅它，不再订阅整个 play（phase/组号/进度变化不会重组正文）。
      */
-    val curSentence: StateFlow<Int> = state
-        .map { it.curSentence }
-        .distinctUntilChanged()
-        .stateIn(scope, SharingStarted.Eagerly, -1)
+    private val _curSentence = MutableStateFlow(-1)
+    val curSentence: StateFlow<Int> = _curSentence.asStateFlow()
 
     fun update(block: (HearBookSession.PlayState) -> HearBookSession.PlayState) {
         state.update(block)
@@ -198,10 +193,11 @@ class PlaybackController(scope: CoroutineScope) {
         val next = st.copy(
             phase = nextPhase,
             curGroup = group,
-            curSentence = sentence,
             groupBaseMs = baseMs,
         )
         if (next != st) state.value = next
+        // 句位置走独立流：play 不再因每句变化发射，正文不跟着整页重组
+        if (_curSentence.value != sentence) _curSentence.value = sentence
     }
 
     fun publishTask(ch: Int, done: Int, total: Int, state: HearBookSession.TaskState) {

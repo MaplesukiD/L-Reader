@@ -24,26 +24,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import splitties.init.injectAsAppCtx
 import java.io.File
 
 /**
  * 关键屏截图对比（Roborazzi + Robolectric，不用真机）：
  * - 批量导入对话框（混合状态）
  * - 导入预览对话框（多章 + 规则组）
+ * - 正文分页（跟读高亮 + 章标题）
+ * - 阅读抽屉（播放器 + 章节滑块 + 底部栏）
+ * - 目录页（卷分组 + 章行状态）
  *
  * 基线在 `screenshot/` 下（recordRoborazziAppDebug 生成后提交）；
  * verifyRoborazziAppDebug 在 CI 里比对，像素差超阈值就挂。
  *
- * 注意：Roborazzi 在 Robolectric 下截不到 Dialog 自带窗口
+ * 注意：Roborazzi 在 Robolectric 下截不到 Dialog/BottomSheet 自带窗口
  * （透明 Activity 的根节点是空的，会报 Unable to find the image），
- * 所以这里用 [DialogFrame] 摆出和 AlertDialog 同款的槽位，
+ * 所以对话框/抽屉用帧摆出同款槽位（[DialogFrame]/[SheetFrame]），
  * 正文/标题/按钮直接复用线上同一套 composable（BatchImportBody 等），
  * 版式漂移会被基线抓住，又不碰线上窗口逻辑。
  */
@@ -51,6 +62,15 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34])
 class ScreenshotTest {
+
+    // 目录页的划线/书签/百分比走库读：hdb 单例要先注入应用上下文
+    @Before
+    fun setUp() {
+        ApplicationProvider.getApplicationContext<android.content.Context>().injectAsAppCtx()
+    }
+
+    @get:Rule
+    val composeRule = createComposeRule()
 
     /** 类对话框帧：居中卡片 + 遮罩，和 AlertDialog 同款槽位（标题/正文/按钮）。 */
     @Composable
@@ -160,6 +180,200 @@ class ScreenshotTest {
                         TextButton(onClick = {}) { Text("取消") }
                     },
                 )
+            }
+        }
+    }
+
+    /** 整屏帧：固定手机尺寸，内容自己铺满（正文/目录都是 fillMaxSize）。 */
+    @Composable
+    private fun PageFrame(body: @Composable () -> Unit) {
+        Box(Modifier.size(width = 400.dp, height = 800.dp)) { body() }
+    }
+
+    /** 类底 sheet 帧：底部圆角卡片 + 遮罩，和 ModalBottomSheet 同款位置。 */
+    @Composable
+    private fun SheetFrame(body: @Composable () -> Unit) {
+        Box(
+            Modifier
+                .size(width = 400.dp, height = 800.dp)
+                .background(Color.Black.copy(alpha = 0.32f)),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                body()
+            }
+        }
+    }
+
+    @Test
+    fun readingPage() {
+        val sentences = listOf(
+            "第一卷的风从山脊上吹下来，带着松针的气味。",
+            "他把剑抱在怀里，靠着一块发烫的石头坐下。",
+            "“前面就是星海了。”向导说，声音里有一点发颤。",
+            "没有人接话，只有风穿过旗帜的声音。",
+            "他在心里把路线又走了一遍，确认没有遗漏。",
+            "夜色一点点漫上来，远处的灯火次第亮起。",
+            "“走吧。”他站起身，把剑重新系紧。",
+            "这一夜注定无眠，但脚步不能停。",
+        )
+        val paragraphs = listOf(0..3, 4..7)
+        composeRule.setContent {
+            MaterialTheme {
+                PageFrame {
+                    val measurer = rememberTextMeasurer()
+                    PagedReader(
+                        chapter = 0,
+                        sentences = sentences,
+                        paragraphs = paragraphs,
+                        fontSize = 18,
+                        lineHeight = 28,
+                        fontFamily = FontFamily.Default,
+                        textColor = Color(0xFF1A1A1A),
+                        paletteBg = Color(0xFFF7F1E3),
+                        highlightColor = Color(0xFFFFF176),
+                        playingHere = true,
+                        curSentence = 2,
+                        initialSentence = 0,
+                        autoPageSec = 0,
+                        onCenterTap = {},
+                        onLongPress = { _, _ -> },
+                        onPrevChapter = {},
+                        onNextChapter = {},
+                        chapterTitle = "第1章 风起",
+                        measurer = measurer,
+                    )
+                }
+            }
+        }
+        // 分页在后台线程算首屏：内容挂上后再等它排完，否则只能截到"排版中…"占位
+        composeRule.waitForIdle()
+        Thread.sleep(2000)
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun readerDrawer() {
+        val titles = (1..8).map { "第${it}章 风起" }
+        captureRoboImage {
+            MaterialTheme {
+                SheetFrame {
+                    ReaderDrawerContent(
+                        hearMode = true,
+                        readMode = 2,
+                        nightMode = false,
+                        fontSize = 18,
+                        lineHeight = 28,
+                        themeIdx = 0,
+                        fontIdx = 0,
+                        fontPath = "",
+                        speed = 1.0f,
+                        autoPage = false,
+                        autoPageSec = 60,
+                        autoScrollSpeed = 1.0f,
+                        skipBrackets = true,
+                        chapter = 2,
+                        chapterTitles = titles,
+                        playing = true,
+                        sleepLabel = "本章完",
+                        play = HearBookSession.PlayState(
+                            chapter = 2,
+                            phase = HearBookSession.PlaybackPhase.Playing,
+                            curGroup = 1,
+                            readyGroups = 5,
+                            generated = 5,
+                            totalGroups = 8,
+                            groupBaseMs = 30000,
+                            knownMs = 120000,
+                        ),
+                        positionMs = 65000,
+                        onFontSize = {},
+                        onLineHeight = {},
+                        paraGap = 18,
+                        onParaGap = {},
+                        onTheme = {},
+                        onFont = {},
+                        onFontPath = {},
+                        onReadMode = {},
+                        onHearMode = {},
+                        onSpeed = {},
+                        onAutoPage = {},
+                        onAutoPageSec = {},
+                        onAutoScrollSpeed = {},
+                        onOpenChapters = {},
+                        onSeekChapter = {},
+                        onTogglePlay = {},
+                        onSleepNext = {},
+                        onNightToggle = {},
+                        onSkipBrackets = {},
+                        onPrevChapter = {},
+                        onNextChapter = {},
+                        onPrevSentence = {},
+                        onNextSentence = {},
+                        onSeekTo = { _, _ -> },
+                        brightness = null,
+                        onBrightness = {},
+                        orientation = 1,
+                        onOrientation = {},
+                        fullscreen = false,
+                        onFullscreen = {},
+                        script = "orig",
+                        onScript = {},
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun catalogPage() {
+        val chapters = listOf(
+            ChapterMeta(0, "序章 长夜", 1200, 3, volume = "第一卷"),
+            ChapterMeta(1, "第1章 风起", 2400, 6, volume = "第一卷"),
+            ChapterMeta(2, "第2章 归来", 2200, 5, volume = "第一卷"),
+            ChapterMeta(3, "第3章 星海", 2600, 6, volume = "第二卷"),
+            ChapterMeta(4, "第4章 月落", 2300, 5, volume = "第二卷"),
+            ChapterMeta(5, "番外 雪夜", 900, 2),
+        )
+        val book = BookMeta(
+            id = "shot-book",
+            name = "山海志异",
+            chapters = chapters,
+            chapterCount = chapters.size,
+        )
+        val appCtx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val progress = HearBookProgress(appCtx)
+        captureRoboImage {
+            MaterialTheme {
+                PageFrame {
+                    ChapterPane(
+                        book = book,
+                        engineLabel = "Kokoro · 女声",
+                        hearMode = true,
+                        hint = "共 6 章",
+                        selectMode = false,
+                        selected = emptyMap(),
+                        textProgress = 1 to 2,
+                        progress = progress,
+                        onBack = {},
+                        onSettings = {},
+                        onEngineClick = {},
+                        onOpenChapter = {},
+                        onContinue = {},
+                        onLongPressChapter = {},
+                        onToggleSelectMode = {},
+                        onToggleSelectAll = {},
+                        onSelect = {},
+                        onGenerateSelected = {},
+                        onGenerateRest = {},
+                        onStop = {},
+                    )
+                }
             }
         }
     }

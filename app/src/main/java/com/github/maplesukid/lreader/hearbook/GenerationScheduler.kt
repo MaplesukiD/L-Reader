@@ -229,6 +229,10 @@ class GenerationScheduler(
             val key = HearBookPlayer.keyOf(expectBook, ch)
             if (previewGroups.remove("$expectBook/$ch/$group")) {
                 deps.player?.replaceGroupItem(key, group, file, playback.mediaMeta)
+                // 预览文件已无用：删掉，别留在池里占字节（按池字节淘汰会被算进去）
+                runCatching {
+                    File(file.parentFile, "${file.nameWithoutExtension}.preview.wav").delete()
+                }
             } else {
                 deps.player?.appendGenerated(key, group, file, playback.mediaMeta)
             }

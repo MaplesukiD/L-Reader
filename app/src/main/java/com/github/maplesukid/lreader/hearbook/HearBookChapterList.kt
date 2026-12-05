@@ -470,7 +470,7 @@ internal fun ChapterPane(
         val trimmedQuery = titleQuery.trim()
         val filtered: List<ChapterMeta>? = remember(book.chapters, trimmedQuery) {
             if (trimmedQuery.isEmpty()) null
-            else book.chapters.filter { it.title.contains(trimmedQuery) }
+            else book.chapters.filter { it.title.contains(trimmedQuery, ignoreCase = true) }
         }
         LaunchedEffect(filtered) {
             if (!filtered.isNullOrEmpty()) runCatching { chapterListState.scrollToItem(0) }

@@ -107,8 +107,14 @@ class GenerateAllWorker(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val repo = HearBookRepository(applicationContext)
-            val tts = HearBookTts(applicationContext)
             val progress = HearBookProgress(applicationContext)
+            // 前台引擎已就绪且配置一致就复用：同进程不加载两份模型（Kokoro 约 181MB）。
+            // 拿不到（没初始化/配置不同）才自己建，用完即弃。
+            val needModel = progress.ttsModel()
+            val needVoice = progress.ttsVoice()
+            val needDialog = progress.dialogVoice()
+            val tts = HearBookSession.sharedTtsFor(needModel, needVoice, needDialog)
+                ?: HearBookTts(applicationContext)
             val meta = repo.readMeta(bookId) ?: return Result.failure()
             val total = meta.chapterCount
             if (total <= 0) return Result.failure()
@@ -164,7 +170,8 @@ class GenerateAllWorker(
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             HearBookLog.error("批量", "整本生成失败：${e.message}")
-            return Result.retry()
+            // 模型缺失这类持久错误会每次都炸：重试 2 次还不行就认失败，别无限退避
+            return if (runAttemptCount >= 2) Result.failure() else Result.retry()
         } finally {
             scope.cancel()
         }

@@ -8,6 +8,8 @@ import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,38 +39,74 @@ class SystemTtsEngine(
         /** 单次合成上限：引擎卡住也别无限等 */
         private const val SYNTH_TIMEOUT_MS = 120_000L
 
+        /** wav 头：按 chunk 走，data 不一定紧跟 fmt（部分 ROM 会塞多余块） */
+        private data class WavHead(
+            val dataOffset: Int,
+            val dataLen: Long,
+            val channels: Int,
+            val rate: Int,
+        )
+
+        /**
+         * 找 data 块：RIFF/WAVE → 逐 chunk 跳过（奇数长度补齐到偶数）。
+         * 只认 PCM16、1~2 声道、8k~96k；fmt 必须在 data 之前。
+         */
+        private fun parseWavHead(bytes: ByteArray): WavHead? {
+            if (bytes.size < 12) return null
+            if (String(bytes, 0, 4) != "RIFF" || String(bytes, 8, 4) != "WAVE") return null
+            var pos = 12
+            var rate = 0
+            var channels = 0
+            var fmtOk = false
+            repeat(16) {
+                if (pos + 8 > bytes.size) return null
+                val id = String(bytes, pos, 4)
+                val size = (ByteBuffer.wrap(bytes, pos + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong()
+                    and 0xFFFFFFFFL)
+                if (size < 0 || pos + 8 + size > bytes.size) return null
+                when (id) {
+                    "fmt " -> {
+                        if (size < 16) return null
+                        val b = ByteBuffer.wrap(bytes, pos + 8, 16).order(ByteOrder.LITTLE_ENDIAN)
+                        val format = b.short.toInt() and 0xFFFF
+                        channels = b.short.toInt() and 0xFFFF
+                        rate = b.int
+                        b.int
+                        b.short
+                        val bits = b.short.toInt() and 0xFFFF
+                        if (format != 1 || channels !in 1..2) return null
+                        if (rate !in 8000..96000 || bits != 16) return null
+                        fmtOk = true
+                    }
+                    "data" -> {
+                        if (!fmtOk || size <= 0) return null
+                        return WavHead(pos + 8, size, channels, rate)
+                    }
+                }
+                pos += (8 + size + (size and 1L)).toInt()
+            }
+            return null
+        }
+
         /** 系统 TTS 落盘的 wav 读成单声道 float（-1..1）；采样率以文件头为准 */
         fun readMonoFloat(file: File): FloatArray? {
-            if (!file.isFile || file.length() < 44 + 2) return null
+            if (!file.isFile || file.length() < 44) return null
             return try {
                 val bytes = file.readBytes()
-                if (bytes.size < 44) return null
-                if (String(bytes, 0, 4) != "RIFF" || String(bytes, 8, 4) != "WAVE") return null
-                if (String(bytes, 36, 4) != "data") return null
-                val channels = ((bytes[23].toInt() and 0xFF) shl 8) or (bytes[22].toInt() and 0xFF)
-                val bits = ((bytes[35].toInt() and 0xFF) shl 8) or (bytes[34].toInt() and 0xFF)
-                val rate = (bytes[27].toInt() and 0xFF shl 24) or
-                    ((bytes[26].toInt() and 0xFF) shl 16) or
-                    ((bytes[25].toInt() and 0xFF) shl 8) or
-                    (bytes[24].toInt() and 0xFF)
-                if (bits != 16 || channels !in 1..2) return null
-                if (rate !in 8000..96000) return null
-                val dataLen = ((bytes[43].toInt() and 0xFF) shl 24) or
-                    ((bytes[42].toInt() and 0xFF) shl 16) or
-                    ((bytes[41].toInt() and 0xFF) shl 8) or
-                    (bytes[40].toInt() and 0xFF)
-                if (dataLen <= 0 || 44 + dataLen > bytes.size) return null
-                val frames = dataLen / (2 * channels)
+                val head = parseWavHead(bytes) ?: return null
+                val o0 = head.dataOffset
+                if (o0 + head.dataLen > bytes.size) return null
+                val frames = (head.dataLen / (2 * head.channels)).toInt()
                 if (frames <= 0) return null
                 FloatArray(frames) { f ->
                     var acc = 0
-                    for (c in 0 until channels) {
-                        val o = 44 + (f * channels + c) * 2
+                    for (c in 0 until head.channels) {
+                        val o = o0 + (f * head.channels + c) * 2
                         val lo = bytes[o].toInt() and 0xFF
                         val hi = bytes[o + 1].toInt()
                         acc += (hi shl 8) or lo
                     }
-                    (acc.toFloat() / channels / 32768f).coerceIn(-1f, 1f)
+                    (acc.toFloat() / head.channels / 32768f).coerceIn(-1f, 1f)
                 }
             } catch (_: Exception) {
                 null
@@ -230,12 +268,8 @@ class SystemTtsEngine(
 
     private fun updateRateFrom(file: File) {
         runCatching {
-            val bytes = file.inputStream().use { it.readNBytes(44) }
-            if (bytes.size < 44) return
-            cachedRate = (bytes[27].toInt() and 0xFF shl 24) or
-                ((bytes[26].toInt() and 0xFF) shl 16) or
-                ((bytes[25].toInt() and 0xFF) shl 8) or
-                (bytes[24].toInt() and 0xFF)
+            // 同 readMonoFloat 口径按 chunk 解析：fmt 位置不固定，不能硬读 24 字节处
+            parseWavHead(file.readBytes())?.let { cachedRate = it.rate }
         }
     }
 }

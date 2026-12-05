@@ -143,15 +143,134 @@ fun ReaderDrawer(
     onScript: (String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    // 1 = 章节滑块层，2 = 设置层（覆盖上层，下层不变）
-    var stage by remember { mutableStateOf(1) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        ReaderDrawerContent(
+            hearMode = hearMode,
+            readMode = readMode,
+            nightMode = nightMode,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            themeIdx = themeIdx,
+            fontIdx = fontIdx,
+            fontPath = fontPath,
+            speed = speed,
+            autoPage = autoPage,
+            autoPageSec = autoPageSec,
+            autoScrollSpeed = autoScrollSpeed,
+            skipBrackets = skipBrackets,
+            chapter = chapter,
+            chapterTitles = chapterTitles,
+            playing = playing,
+            sleepLabel = sleepLabel,
+            play = play,
+            positionMs = positionMs,
+            onFontSize = onFontSize,
+            onLineHeight = onLineHeight,
+            paraGap = paraGap,
+            onParaGap = onParaGap,
+            onTheme = onTheme,
+            onFont = onFont,
+            onFontPath = onFontPath,
+            onReadMode = onReadMode,
+            onHearMode = onHearMode,
+            onSpeed = onSpeed,
+            onAutoPage = onAutoPage,
+            onAutoPageSec = onAutoPageSec,
+            onAutoScrollSpeed = onAutoScrollSpeed,
+            onOpenChapters = onOpenChapters,
+            onSeekChapter = onSeekChapter,
+            onTogglePlay = onTogglePlay,
+            onSleepNext = onSleepNext,
+            onNightToggle = onNightToggle,
+            onSkipBrackets = onSkipBrackets,
+            onPrevChapter = onPrevChapter,
+            onNextChapter = onNextChapter,
+            onPrevSentence = onPrevSentence,
+            onNextSentence = onNextSentence,
+            onSeekTo = onSeekTo,
+            brightness = brightness,
+            onBrightness = onBrightness,
+            orientation = orientation,
+            onOrientation = onOrientation,
+            fullscreen = fullscreen,
+            onFullscreen = onFullscreen,
+            script = script,
+            onScript = onScript,
+        )
+    }
+}
+
+/**
+ * 抽屉内容：线上包在 ModalBottomSheet 里；截图用底 sheet 帧复用同一份。
+ * Roborazzi 在 Robolectric 下截不到 BottomSheet 自带窗口（和 Dialog 同理），
+ * 所以槽位拆出来，线上与截图共用。
+ */
+@Composable
+internal fun ReaderDrawerContent(
+    hearMode: Boolean,
+    readMode: Int,
+    nightMode: Boolean,
+    fontSize: Int,
+    lineHeight: Int,
+    themeIdx: Int,
+    fontIdx: Int,
+    fontPath: String,
+    speed: Float,
+    autoPage: Boolean,
+    autoPageSec: Int,
+    autoScrollSpeed: Float,
+    skipBrackets: Boolean,
+    chapter: Int,
+    chapterTitles: List<String>,
+    playing: Boolean,
+    /** 睡眠按钮文案（调用方按模式拼好：N分/本章完/本段完/睡眠） */
+    sleepLabel: String,
+    /** 本章播放状态：进度滑块用 */
+    play: HearBookSession.PlayState,
+    /** 组内播放位置（毫秒）：单独一条流，只有滑块订阅 */
+    positionMs: Int,
+    onFontSize: (Int) -> Unit,
+    onLineHeight: (Int) -> Unit,
+    paraGap: Int,
+    onParaGap: (Int) -> Unit,
+    onTheme: (Int) -> Unit,
+    onFont: (Int) -> Unit,
+    onFontPath: (String) -> Unit,
+    onReadMode: (Int) -> Unit,
+    onHearMode: (Boolean) -> Unit,
+    onSpeed: (Float) -> Unit,
+    onAutoPage: (Boolean) -> Unit,
+    onAutoPageSec: (Int) -> Unit,
+    onAutoScrollSpeed: (Float) -> Unit,
+    onOpenChapters: () -> Unit,
+    onSeekChapter: (Int) -> Unit,
+    onTogglePlay: () -> Unit,
+    onSleepNext: () -> Unit,
+    onNightToggle: () -> Unit,
+    onSkipBrackets: (Boolean) -> Unit,
+    onPrevChapter: () -> Unit,
+    onNextChapter: () -> Unit,
+    onPrevSentence: () -> Unit,
+    onNextSentence: () -> Unit,
+    onSeekTo: (group: Int, offsetMs: Int) -> Unit,
+    brightness: Float?,
+    onBrightness: (Float?) -> Unit,
+    orientation: Int,
+    onOrientation: (Int) -> Unit,
+    fullscreen: Boolean,
+    onFullscreen: (Boolean) -> Unit,
+    script: String,
+    onScript: (String) -> Unit,
+) {
+    // 1 = 章节滑块层，2 = 设置层（覆盖上层，下层不变）
+    var stage by remember { mutableStateOf(1) }
+
+    Column(Modifier.fillMaxWidth()) {
             // 听书模式：抽屉顶部常驻一个播放器（进度滑块 + 大按钮 + 上下章 + 倍速 + 睡眠）
             if (hearMode) {
                 DrawerPlayerBlock(
@@ -233,7 +352,7 @@ fun ReaderDrawer(
             )
         }
     }
-}
+
 
 @Composable
 private fun ChapterSliderBar(

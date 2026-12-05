@@ -205,6 +205,9 @@ dependencies {
     // 整本预生成（后台任务，可取消、可断点续跑）
     implementation(libs.work.runtime.ktx)
 
+    // 基线 profile 安装器：baselineprofile 模块产出的启动基线靠它在老系统上生效
+    implementation(libs.profileinstaller)
+
 
     implementation(libs.splitties.systemservices)
     implementation(libs.juniversalchardet)

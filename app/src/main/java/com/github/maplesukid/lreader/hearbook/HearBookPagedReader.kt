@@ -325,6 +325,9 @@ fun PagedReader(
             }
         }
 
+        // 空页时不进 Pager：pageCount=0 的首帧量出来会崩（Index 0, size 0），
+        // 后台分页（或缓存未命中）期间只显示上面的"排版中…"占位
+        if (pages.isNotEmpty()) {
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
@@ -481,6 +484,7 @@ fun PagedReader(
                 }
             }
         }
+    }
     }
 }
 

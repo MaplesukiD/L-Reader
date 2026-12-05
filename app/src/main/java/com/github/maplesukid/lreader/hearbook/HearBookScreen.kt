@@ -304,63 +304,20 @@ fun HearBookScreen(
     }
 
     // ---------------- 批量导入：多选 txt，逐本提交 ----------------
-    var batchQueue by remember { mutableStateOf(BatchQueue()) }
-    var showBatch by remember { mutableStateOf(false) }
-    var batchRunning by remember { mutableStateOf(false) }
-
-    fun runBatch(uris: Map<String, Uri>) {
-        if (batchRunning || uris.isEmpty()) return
-        batchRunning = true
-        showBatch = true
-        scope.launch(Dispatchers.IO) {
-            val q = batchQueue
-            var item = q.nextPending()
-            while (item != null) {
-                val cur = item
-                cur.status = BatchQueue.Status.GENERATING
-                var tmp: File? = null
-                try {
-                    tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
-                    val uri = uris[cur.key] ?: error("文件不存在")
-                    context.contentResolver.openInputStream(uri)?.use { ins ->
-                        tmp.outputStream().use { ins.copyTo(it) }
-                    }
-                    val name = bookNameFromUri(context, uri) ?: cur.name
-                    val preview = repo.previewImport(tmp, group = defaultTocGroup())
-                    val meta = commitOne(tmp, preview, name) { done, total ->
-                        cur.done = done
-                        cur.total = total
-                    }
-                    cur.status = BatchQueue.Status.DONE
-                    cur.chapters = meta.chapters.size
-                } catch (e: CancellationException) {
-                    cur.status = BatchQueue.Status.SKIPPED
-                    runCatching { tmp?.delete() }
-                    break
-                } catch (e: Exception) {
-                    cur.status = BatchQueue.Status.FAILED
-                    cur.error = e.message
-                    runCatching { tmp?.delete() }
-                    HearBookLog.error("批量导入", "「${cur.name}」失败：${e.message}")
-                }
-                item = q.nextPending()
-            }
-            batchRunning = false
-            withContext(Dispatchers.Main) {
-                val ok = q.doneCount
-                val fail = q.failedCount
-                toast = "批量导入完成：成功 $ok 本" + if (fail > 0) "，失败 $fail 本" else ""
-                reloadReads()
-            }
+    // 状态与任务都在 ViewModel（viewModelScope）：旋转重建组合不断导入
+    val batchQueue = vm.batchQueue
+    val showBatch = vm.showBatchDialog
+    val batchRunning = vm.batchRunning
+    LaunchedEffect(Unit) {
+        vm.batchEvents.collect { msg ->
+            toast = msg
+            reloadReads()
         }
     }
 
     val pickMultiple = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        val q = BatchQueue()
-        q.enqueue(uris.mapIndexed { i, u -> u.toString() to (bookNameFromUri(context, u) ?: "未命名${i + 1}") })
-        batchQueue = q
-        runBatch(uris.associateBy({ it.toString() }, { it }))
+        vm.startBatch(uris)
     }
 
     val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -585,16 +542,8 @@ fun HearBookScreen(
                 BatchImportDialog(
                     queue = batchQueue,
                     running = batchRunning,
-                    onCancelRest = {
-                        batchQueue.cancelRest()
-                        toast = "已取消剩余导入"
-                    },
-                    onDismiss = {
-                        if (!batchRunning) {
-                            showBatch = false
-                            batchQueue = BatchQueue()
-                        }
-                    },
+                    onCancelRest = { vm.cancelBatchRest() },
+                    onDismiss = { vm.dismissBatchDialog() },
                 )
             }
             }
@@ -936,7 +885,7 @@ fun HearBookScreen(
 // 通用组件
 // =====================================================================
 
-private fun bookNameFromUri(context: android.content.Context, uri: Uri): String? {
+internal fun bookNameFromUri(context: android.content.Context, uri: Uri): String? {
     // SAF 的 lastPathSegment 常常是 msf:1000000123 这类 ID，必须查 DISPLAY_NAME
     runCatching {
         context.contentResolver.query(

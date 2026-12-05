@@ -54,8 +54,10 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         val chapter: Int = -1,
         val phase: PlaybackPhase = PlaybackPhase.Idle,
         val curGroup: Int = 0,
-        /** 当前播到第几句（句级高亮用），-1 表示还没定位到句 */
-        val curSentence: Int = -1,
+        /**
+         * 注意：句级位置不在这里——它每句都变，放进来会让订阅 play 的整页跟着重组。
+         * 高亮/跟读只订阅 [PlaybackController.curSentence] 那条独立流。
+         */
         /** 可播上界：group < readyGroups 表示已能播（= playBase + 播放列表条目数） */
         val readyGroups: Int = 0,
         /** 本章实际已生成的文件数（跳段生成时会小于 readyGroups 的差值） */
@@ -391,6 +393,19 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 系统语音列表（跟设备走）：设置页/语音弹窗按需拉，不缓存 */
     suspend fun systemVoices(): List<SystemTtsEngine.SysVoice> =
         tts?.systemVoices() ?: emptyList()
+
+    /**
+     * 整本后台生成复用前台引擎：进程内同模型只加载一份（Kokoro 约 181MB，
+     * 两份常驻必 OOM）。引擎已就绪且配置一致才给；否则 Worker 自己建。
+     * 并发安全靠 HearBookTts.synthesizeTo 的配置快照：一次合成自洽，
+     * 中途切配置只影响之后开始的合成。
+     */
+    fun sharedTtsFor(model: String, voice: Int, dialog: Int): HearBookTts? {
+        val t = tts ?: return null
+        if (!t.isReady) return null
+        if (model != ttsModel || voice != ttsVoice || dialog != dialogVoice) return null
+        return t
+    }
 
     /** 当前模型文件是否缺失：缺失就提示切系统引擎，而不是只报加载失败 */
     override fun isCurrentModelMissing(): Boolean = tts?.isCurrentModelMissing() ?: false

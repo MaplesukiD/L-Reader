@@ -125,6 +125,7 @@ splitties-systemservices = { module = "com.louiscad.splitties:splitties-systemse
 datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 leakcanary-android = { module = "com.squareup.leakcanary:leakcanary-android", version.ref = "leakcanary" }
 benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "benchmark" }
+profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version = "1.4.1" }
 work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 
 media3-exo = { module = "androidx.media3:media3-exoplayer", version.ref = "media" }
@@ -171,4 +172,5 @@ kotlin-parcelize = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref =
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 about = { id = "com.mikepenz.aboutlibraries.plugin", version.ref = "about" }
 androidApplication = { id = "com.github.jing332.android.application", version = "unspecified" }
+baselineprofile = { id = "androidx.baselineprofile", version.ref = "benchmark" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

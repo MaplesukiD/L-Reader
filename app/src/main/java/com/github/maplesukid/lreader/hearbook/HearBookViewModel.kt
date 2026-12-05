@@ -1,15 +1,24 @@
 package com.github.maplesukid.lreader.hearbook
 
 import android.app.Application
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import com.github.maplesukid.tts.local.SystemTtsEngine
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * 听书/阅读的 UI 入口 ViewModel。
@@ -172,6 +181,89 @@ class HearBookViewModel(
     fun seekGroup(group: Int) = HearBookSession.seekGroup(group)
     fun setSpeed(speed: Float) = HearBookSession.setSpeed(speed)
     fun stopAll() = HearBookSession.stopAll()
+
+    // ---------------- 批量导入：状态与任务都在 VM，旋转重建组合不断导入 ----------------
+    var batchQueue by mutableStateOf(BatchQueue())
+        private set
+    var batchRunning by mutableStateOf(false)
+        private set
+    var showBatchDialog by mutableStateOf(false)
+        private set
+
+    private val _batchEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val batchEvents: SharedFlow<String> = _batchEvents.asSharedFlow()
+
+    private val batchRepo by lazy { HearBookRepository(getApplication()) }
+    private val batchProgress by lazy { HearBookProgress(getApplication()) }
+
+    fun startBatch(uris: List<Uri>) {
+        if (batchRunning || uris.isEmpty()) return
+        val app = getApplication<Application>()
+        val q = BatchQueue()
+        q.enqueue(uris.mapIndexed { i, u -> u.toString() to (bookNameFromUri(app, u) ?: "未命名${i + 1}") })
+        batchQueue = q
+        batchRunning = true
+        showBatchDialog = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val uriMap = uris.associateBy({ it.toString() }, { it })
+            val group = TxtParser.groupById(
+                batchRepo.tocGroups(),
+                AppSettings.get(app).tocGroup.value,
+            )
+            var item = q.nextPending()
+            while (item != null) {
+                val cur = item
+                cur.status = BatchQueue.Status.GENERATING
+                var tmp: File? = null
+                try {
+                    val f = File(app.cacheDir, "import_${System.currentTimeMillis()}.txt")
+                    tmp = f
+                    val uri = uriMap[cur.key] ?: error("文件不存在")
+                    app.contentResolver.openInputStream(uri)?.use { ins ->
+                        f.outputStream().use { ins.copyTo(it) }
+                    }
+                    val name = bookNameFromUri(app, uri) ?: cur.name
+                    val preview = batchRepo.previewImport(f, group = group)
+                    val meta = batchRepo.commitImport(
+                        f, preview, name, batchProgress.groupSize(),
+                    ) { done, total ->
+                        cur.done = done
+                        cur.total = total
+                    }
+                    HearBookLog.info("导入", "「${meta.name}」${meta.chapters.size} 章")
+                    cur.status = BatchQueue.Status.DONE
+                    cur.chapters = meta.chapters.size
+                } catch (e: CancellationException) {
+                    cur.status = BatchQueue.Status.SKIPPED
+                    break
+                } catch (e: Exception) {
+                    cur.status = BatchQueue.Status.FAILED
+                    cur.error = e.message
+                    HearBookLog.error("批量导入", "「${cur.name}」失败：${e.message}")
+                } finally {
+                    runCatching { tmp?.delete() }
+                }
+                item = q.nextPending()
+            }
+            batchRunning = false
+            val ok = q.doneCount
+            val fail = q.failedCount
+            _batchEvents.emit("批量导入完成：成功 $ok 本" + if (fail > 0) "，失败 $fail 本" else "")
+        }
+    }
+
+    fun cancelBatchRest() {
+        batchQueue.cancelRest()
+        viewModelScope.launch { _batchEvents.emit("已取消剩余导入") }
+    }
+
+    fun dismissBatchDialog() {
+        if (!batchRunning) {
+            showBatchDialog = false
+            batchQueue = BatchQueue()
+        }
+    }
+
     fun setSleepTimer(minutes: Int) = HearBookSession.setSleepTimer(minutes)
     fun sleepAtChapterEnd() = HearBookSession.sleepAtChapterEnd()
     fun sleepAtGroupEnd(fromGroup: Int) = HearBookSession.sleepAtGroupEnd(fromGroup)

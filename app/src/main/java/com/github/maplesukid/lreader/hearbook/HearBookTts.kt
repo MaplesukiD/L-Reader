@@ -92,7 +92,16 @@ class HearBookTts(context: Context) {
     suspend fun synthesizeTo(text: String, outFile: File): Int {
         if (!ensure()) throw HearBookTtsException(TtsError.Load())
 
-        val speakText = if (skipBrackets) {
+        // 配置快照：整本后台生成可能复用前台同一台引擎（省一份模型内存），
+        // 两边并发合成时中途改配置也不会把一次合成切成两种声音。
+        val model = modelId
+        val voice = voiceId
+        val dialogVoice = dialogVoiceId
+        val skip = skipBrackets
+        val rate = sampleRate
+        val e = if (model == TtsModels.SYSTEM) system else sherpa
+
+        val speakText = if (skip) {
             TxtParser.stripBrackets(text).ifEmpty { text }
         } else {
             text
@@ -101,31 +110,30 @@ class HearBookTts(context: Context) {
         // 以前整段只看开头定音色，"他说：“你好。”然后走了"这种整段按旁白念，
         // 引号里的对白串了音色。分角色 + 长片段再按句读切分（sherpa 80 字以内；
         // 系统引擎单次能吃长文本，切 500 字以内减少调用次数）。
-        val maxSeg = if (modelId == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
+        val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
         val pieces = ArrayList<Pair<String, Boolean>>()
         for (rs in TxtParser.splitRoleSegments(speakText)) {
             for (seg in splitSegments(rs.text, maxSeg)) pieces.add(seg to rs.dialog)
         }
         if (pieces.isEmpty()) {
-            WavUtils.writeSilence(outFile, sampleRate, 250)
+            WavUtils.writeSilence(outFile, rate, 250)
             return 250
         }
         val chunks = ArrayList<FloatArray>(pieces.size)
         var samples = 0
-        val e = eng()
         for ((seg, dialog) in pieces) {
-            val vid = if (dialogVoiceId >= 0 && dialog) dialogVoiceId else voiceId
-            e.speak(seg, VoiceRef(modelId, vid)) { pcm ->
+            val vid = if (dialogVoice >= 0 && dialog) dialogVoice else voice
+            e.speak(seg, VoiceRef(model, vid)) { pcm ->
                 chunks.add(pcm)
                 samples += pcm.size
             }.onFailure { err -> throw HearBookTtsException(err) }
         }
         if (samples <= 0) {
-            WavUtils.writeSilence(outFile, sampleRate, 250)
+            WavUtils.writeSilence(outFile, rate, 250)
             return 250
         }
-        WavUtils.writeWav(outFile, pcm16(chunks, samples), sampleRate)
-        return (samples * 1000L / sampleRate.toLong()).toInt()
+        WavUtils.writeWav(outFile, pcm16(chunks, samples), rate)
+        return (samples * 1000L / rate.toLong()).toInt()
     }
 
     fun cancel() {

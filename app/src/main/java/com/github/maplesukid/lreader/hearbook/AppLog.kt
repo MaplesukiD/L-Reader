@@ -45,8 +45,10 @@ object AppLog {
         private val dateFmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.getDefault())
 
         override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+            // SimpleDateFormat 非线程安全：Timber 不保证串行，格式化必须加锁
+            val ts = synchronized(dateFmt) { dateFmt.format(Date()) }
             val line = buildString {
-                append(dateFmt.format(Date()))
+                append(ts)
                 append(' ')
                 append(
                     when (priority) {

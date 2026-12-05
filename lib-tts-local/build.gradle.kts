@@ -30,4 +30,5 @@ dependencies {
     implementation(files("libs/sherpa-onnx.aar"))
     api(libs.kotlinx.coroutines.core)
     api(libs.kotlin.result)
+    testImplementation(libs.junit)
 }
