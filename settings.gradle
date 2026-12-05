@@ -27,3 +27,5 @@ include ':lib-common'
 include ':lib-compose'
 include ':lib-database'
 include ':lib-tts-local'
+// 冷启动宏基准：真机 connectedCheck 跑，CI/本地单测不进 gate
+include ':macrobenchmark'

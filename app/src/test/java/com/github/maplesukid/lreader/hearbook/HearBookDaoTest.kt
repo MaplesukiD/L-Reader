@@ -125,6 +125,27 @@ class HearBookDaoTest {
     }
 
     @Test
+    fun allTextProgressMatchesPerBookLoop() = runBlocking {
+        dao.upsertBook(book("b1"))
+        dao.upsertBook(book("b2"))
+        dao.upsertBook(book("b3"))
+        dao.upsertProgress(ProgressEntity("b1", 1, 10, 2, 5f, 1L))
+        dao.upsertProgress(ProgressEntity("b3", 0, 0, 0, 0f, 1L))
+        // b2 没有进度行：两边都是 null
+
+        val all = dao.allTextProgress()
+        assertEquals(setOf("b1", "b3"), all.map { it.bookId }.toSet())
+        val m = all.associate { it.bookId to (it.chapterIndex to it.sentenceIndex) }
+        assertEquals(1 to 2, m["b1"])
+        assertEquals(0 to 0, m["b3"])
+
+        for (b in listOf("b1", "b2", "b3")) {
+            val one = dao.progress(b)?.let { it.chapterIndex to it.sentenceIndex }
+            assertEquals("书 $b 两边必须一致", one, m[b])
+        }
+    }
+
+    @Test
     fun deleteBookCascadeClearsEveryTable() = runBlocking {
         dao.upsertBook(book("b1"))
         dao.upsertChapters(listOf(chapter("b1", 0), chapter("b1", 1)))

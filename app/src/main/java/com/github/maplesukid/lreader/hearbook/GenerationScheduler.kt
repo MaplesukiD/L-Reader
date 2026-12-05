@@ -23,6 +23,7 @@ class GenerationScheduler(
     private val scope: CoroutineScope,
     private val playback: PlaybackController,
     private val deps: Deps,
+    private val startsCache: SentenceStartsCache,
 ) {
 
     /**
@@ -155,6 +156,8 @@ class GenerationScheduler(
         invalidate()
         playback.clearTasks()
         _ready.value = emptySet()
+        // 文件都没了，采样缓存里的起点全部作废（下次打开重算）
+        startsCache.clear()
         playback.update { it.copy(generated = 0, readyGroups = playback.base) }
         scope.launch { refreshReady() }
     }
@@ -350,8 +353,9 @@ class GenerationScheduler(
                         runCatching { file.delete() }
                         return
                     }
-                    // 该组刚重写：同章整章合并已过期，先删掉，整章齐了再重拼
+                    // 该组刚重写：同章整章合并与句起点采样都已过期，先删掉，整章齐了再重拼
                     r.deleteMergedChapter(bid, ch, bucket)
+                    startsCache.invalidate(bid, ch)
                     HearBookLog.info(
                         "合成",
                         "第${ch + 1}章 组${i + 1}/$total ${chars}字 " +
@@ -380,10 +384,21 @@ class GenerationScheduler(
                 r.markChapterReady(bid, ch, mySig)
                 playback.markReady(ch)
                 markReady(ch, myGen, bid, mySig)
-                // 整章齐了：后台拼成单个文件（通知栏进度条按条目走，单条目就是章粒度）。
-                // 拼失败不影响：下次打开仍用分组播，只是不触发合并模式
                 if (taskQueue.generation() == myGen && deps.bookId == bid) {
+                    // 整章齐了：后台拼成单个文件（通知栏进度条按条目走，单条目就是章粒度）。
+                    // 拼失败不影响：下次打开仍用分组播，只是不触发合并模式
                     r.tryMergeChapter(bid, ch, bucket, total, mySig)
+                    // 采样预热：这章刚生成完，顺手把句起点算好进缓存，下次打开直接命中
+                    scope.launch {
+                        if (taskQueue.generation() != myGen || deps.bookId != bid) return@launch
+                        val m = SentenceStartsCache.computeForChapter(
+                            { g -> r.groupFile(bid, ch, g, bucket).takeIf { it.isFile } },
+                            ranges,
+                        )
+                        if (taskQueue.generation() == myGen && deps.bookId == bid && m.isNotEmpty()) {
+                            startsCache.put(bid, ch, mySig, m)
+                        }
+                    }
                 }
             } else {
                 // 跳段生成：本章不完整，标记回"未完成"，下次从头补

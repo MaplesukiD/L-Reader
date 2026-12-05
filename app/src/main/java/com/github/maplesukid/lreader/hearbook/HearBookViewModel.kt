@@ -35,6 +35,7 @@ class HearBookViewModel(application: Application) : AndroidViewModel(application
     val play: StateFlow<HearBookSession.PlayState> get() = HearBookSession.play
     val playingChapter: StateFlow<Int> get() = HearBookSession.playingChapter
     val positionMs: StateFlow<Int> get() = HearBookSession.positionMs
+    val curSentence: StateFlow<Int> get() = HearBookSession.curSentence
     val pageCountTick: StateFlow<Int> get() = HearBookSession.pageCountTick
     val tasks: StateFlow<Map<Int, HearBookSession.ChapterTask>> get() = HearBookSession.tasks
     val ready: StateFlow<Set<Int>> get() = HearBookSession.ready

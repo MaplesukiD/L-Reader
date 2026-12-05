@@ -15,8 +15,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import org.mozilla.universalchardet.UniversalDetector
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -129,6 +132,12 @@ class HearBookRepository(context: Context) {
         fun bumpAudioGeneration() {
             audioGeneration++
         }
+
+        /**
+         * 整章合并互斥：key = bookId/chapter/bucket，进程级共用
+         * （repo 实例每个界面都 new 一个，锁放实例上等于没锁）。
+         */
+        private val mergeLocks = ConcurrentHashMap<String, Mutex>()
 
         /** 音频总字节数缓存：gen 没变就直接复用，避免每次进设置页全盘遍历 */
         @Volatile
@@ -266,6 +275,8 @@ class HearBookRepository(context: Context) {
     /**
      * 整章合并：groupCount 个组文件全部有效且格式一致才拼。
      * 跑在生成线程（调用方已在 IO）：失败返回 0，不抛，调用方继续用分组播放。
+     * 同一章并发只拼一次（开章懒合并 + 生成完成合并可能撞上）：锁内二次检查，
+     * 已存在就直接返回，不重复写、不留 .tmp。
      * 合完复验一次章节完成标记：中途被清缓存/换签名作废的，拼出来的文件直接删掉，
      * 不能留一个"库里没登记"的孤儿被播放器捡到。
      * @return 合并后时长 ms，失败返回 0
@@ -278,22 +289,27 @@ class HearBookRepository(context: Context) {
         sig: String,
     ): Int = withContext(Dispatchers.IO) {
         if (groupCount <= 0) return@withContext 0
-        val files = (0 until groupCount).map { groupFile(bookId, chapter, it, bucket) }
-        if (files.any { !WavUtils.isWavReadable(it) }) return@withContext 0
-        val out = mergedChapterFile(bookId, chapter, bucket)
-        val ms = WavUtils.concatWavs(files, out)
-        if (ms <= 0) {
-            runCatching { out.delete() }
-            return@withContext 0
+        mergeLocks.getOrPut("$bookId/$chapter/$bucket") { Mutex() }.withLock {
+            val out = mergedChapterFile(bookId, chapter, bucket)
+            // 锁内二次检查：等锁这会儿别人已经拼好了，直接用
+            val existingMs = WavUtils.durationMsOf(out)
+            if (out.isFile && existingMs > 0) return@withContext existingMs
+            val files = (0 until groupCount).map { groupFile(bookId, chapter, it, bucket) }
+            if (files.any { !WavUtils.isWavReadable(it) }) return@withContext 0
+            val ms = WavUtils.concatWavs(files, out)
+            if (ms <= 0) {
+                runCatching { out.delete() }
+                return@withContext 0
+            }
+            if (!isChapterReady(bookId, chapter, sig)) {
+                // 合并这会儿功夫章被作废了（清缓存/签名变了）：孤儿不能留
+                runCatching { out.delete() }
+                return@withContext 0
+            }
+            bumpAudioGeneration()
+            HearBookLog.info("音频", "第 ${chapter + 1} 章已合并为单个文件（${ms / 1000} 秒）")
+            ms
         }
-        if (!isChapterReady(bookId, chapter, sig)) {
-            // 合并这会儿功夫章被作废了（清缓存/签名变了）：孤儿不能留
-            runCatching { out.delete() }
-            return@withContext 0
-        }
-        bumpAudioGeneration()
-        HearBookLog.info("音频", "第 ${chapter + 1} 章已合并为单个文件（${ms / 1000} 秒）")
-        ms
     }
 
     /** 该章最近用过的桶（按目录修改时间）；导出/管理页用它定位"当前"音色 */

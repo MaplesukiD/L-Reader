@@ -17,6 +17,7 @@ import com.github.maplesukid.database.entities.hearbook.ChapterIndexRow
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
 import com.github.maplesukid.database.entities.hearbook.DailyStatsEntity
 import com.github.maplesukid.database.entities.hearbook.ProgressEntity
+import com.github.maplesukid.database.entities.hearbook.ProgressTextRow
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -71,6 +72,10 @@ abstract class HearBookDao {
 
     @Query("SELECT * FROM progress WHERE bookId = :bookId")
     abstract suspend fun progress(bookId: String): ProgressEntity?
+
+    /** 书架聚合：一次查出所有书的阅读位置（章 + 分句下标） */
+    @Query("SELECT bookId, chapterIndex, sentenceIndex FROM progress")
+    abstract suspend fun allTextProgress(): List<ProgressTextRow>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertProgress(progress: ProgressEntity)

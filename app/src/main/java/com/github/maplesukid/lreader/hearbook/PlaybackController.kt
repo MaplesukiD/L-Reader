@@ -3,7 +3,11 @@ package com.github.maplesukid.lreader.hearbook
 import androidx.media3.common.MediaMetadata
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -18,7 +22,7 @@ import kotlinx.coroutines.launch
  * [PlaybackSnapshot] 是调用时的一次性快照：controller 不持有书/章/音频元数据，
  * 需要时由调用方传进来，避免在这里再镜像一份 Session 状态。
  */
-class PlaybackController {
+class PlaybackController(scope: CoroutineScope) {
 
     // PlaybackPhase / PlayState / TaskState / ChapterTask 仍定义在 HearBookSession
     //（UI 大量引用 HearBookSession.X，全搬要改一堆调用点，收益为负）。
@@ -41,6 +45,15 @@ class PlaybackController {
         MutableStateFlow(HearBookSession.PlayState())
 
     val play: StateFlow<HearBookSession.PlayState> = state
+
+    /**
+     * 当前播到第几句（句级高亮/跟读专用）：从 state 派生，变化才发射。
+     * 高亮只订阅它，不再订阅整个 play（phase/组号/进度变化不会重组正文）。
+     */
+    val curSentence: StateFlow<Int> = state
+        .map { it.curSentence }
+        .distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, -1)
 
     fun update(block: (HearBookSession.PlayState) -> HearBookSession.PlayState) {
         state.update(block)

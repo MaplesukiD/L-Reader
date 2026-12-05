@@ -126,7 +126,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 正在「开书直达某章」：为 true 时界面别先闪一下目录 */
 
     /** 播放状态与播放器相关的可变字段集中在这里，Session 只做代理 */
-    private val playback = PlaybackController()
+    private val playback = PlaybackController(scope)
     private val _play get() = playback.state
     val play: StateFlow<PlayState> = playback.play
 
@@ -152,6 +152,9 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
      * 状态本体在 PlaybackController，这里只做只读转发。
      */
     val positionMs: StateFlow<Int> get() = playback.positionMs
+
+    /** 当前播到第几句：句级高亮/跟读只订阅它，不跟整个 play 重组 */
+    val curSentence: StateFlow<Int> get() = playback.curSentence
 
     /** 章页数表变化计数：页脚的「已读/全书页数」靠它刷新 */
     private val _pageCountTick = MutableStateFlow(0)
@@ -238,7 +241,13 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
      * 生成侧的状态（任务表）住 PlaybackController，调度器只写不存；
      * 宿主状态走 Deps 接口进来，调度器只读不写。
      */
-    private val scheduler by lazy { GenerationScheduler(scope, playback, this) }
+    /**
+     * 句起点采样缓存：开章（BookOpener）先查，生成完（GenerationScheduler）顺手预热。
+     * key 带签名，换音色/改规则自动 miss；组被重写就地失效，不会读到过期起点。
+     */
+    private val sentenceStartsCache = SentenceStartsCache()
+
+    private val scheduler by lazy { GenerationScheduler(scope, playback, this, sentenceStartsCache) }
 
     override fun reportStatus(text: String) {
         _status.value = text
@@ -275,7 +284,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     // ---- BookOpener.Deps：开书开章编排需要的宿主能力 ----
 
     private val opener by lazy {
-        BookOpener(scope, reading, playback, scheduler, object : BookOpener.Deps {
+        BookOpener(scope, reading, playback, scheduler, sentenceStartsCache, object : BookOpener.Deps {
             override val repo get() = this@HearBookSession.repo
             override val tts get() = this@HearBookSession.tts
             override val player get() = this@HearBookSession.player

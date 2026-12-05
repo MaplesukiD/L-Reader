@@ -49,6 +49,13 @@ data class ChapterIndexRow(
     val plannedGroups: Int,
 )
 
+/** 书架聚合：一次查出所有书的阅读位置，不再按书循环 */
+data class ProgressTextRow(
+    val bookId: String,
+    val chapterIndex: Int,
+    val sentenceIndex: Int,
+)
+
 @Entity(tableName = "progress")
 data class ProgressEntity(
     @PrimaryKey val bookId: String,

@@ -141,11 +141,11 @@ fun HearBookScreen(
     var renameBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameText by rememberSaveable { mutableStateOf("") }
 
-    // 只刷阅读进度：回目录时「上次读到」和每章百分比不能是旧快照
+    // 只刷阅读进度：回目录时「上次读到」和每章百分比不能是旧快照。
+    // 一次聚合查全（dao.allTextProgress），不再按书循环 N+1
     fun reloadReads() {
         scope.launch(Dispatchers.IO) {
-            val reads = HashMap<String, Pair<Int, Int>>()
-            for (b in repo.books()) progress.textProgress(b.id)?.let { reads[b.id] = it }
+            val reads = progress.allTextProgress()
             withContext(Dispatchers.Main) { lastReadMap = reads }
         }
     }

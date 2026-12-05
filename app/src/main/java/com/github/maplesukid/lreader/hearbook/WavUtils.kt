@@ -199,28 +199,92 @@ object WavUtils {
         val frames = pcm.bytes.size / frameBytes
         if (frames < sentenceCount) return null
         val energy = DoubleArray(frames)
-        var peak = 0.0
         for (f in 0 until frames) {
-            var sum = 0L
-            val base = f * frameBytes
-            var i = 0
-            while (i < frameBytes) {
-                val lo = pcm.bytes[base + i].toInt() and 0xFF
-                val hi = pcm.bytes[base + i + 1].toInt()
-                val s = (hi shl 8) or lo
-                sum += if (s >= 0) s else -s
-                i += 2
-            }
-            val e = sum.toDouble() / (frameBytes / 2)
-            energy[f] = e
-            if (e > peak) peak = e
+            energy[f] = frameEnergy(pcm.bytes, f * frameBytes, frameBytes)
         }
+        return startsFromEnergy(energy, sentenceCount)
+    }
+
+    /**
+     * 流式句边界采样：和 [sentenceStartMs] 同一算法同一阈值，
+     * 但只按 20ms 块读盘，内存 O(帧数) 而不是 O(整文件)。
+     * 组文件几十 MB 时也不再整块进内存；开章重算只剩 DoubleArray 开销。
+     * @return 每句起始毫秒（长度 = sentenceCount），对不上/文件非法返回 null
+     */
+    fun scanSentenceStarts(file: File, sentenceCount: Int): IntArray? {
+        if (sentenceCount <= 0) return null
+        val info = audioInfo(file) ?: return null
+        if (info.bitsPerSample != 16 || info.channels !in 1..2) return null
+        if (info.dataBytes <= 0 || info.dataBytes > 64L * 1024 * 1024) return null
+        val frameBytes = (info.sampleRate / 50) * info.channels * 2
+        if (frameBytes <= 0) return null
+        val frames = (info.dataBytes / frameBytes).toInt()
+        if (frames < sentenceCount) return null
+        try {
+            file.inputStream().use { ins ->
+                // 只要 44 字节标准头：和 readPcmData 同一口径，保证块划分和内存版一致
+                val head = ByteArray(44)
+                if (readFully(ins, head) != 44) return null
+                if (String(head, 0, 4) != "RIFF" || String(head, 8, 4) != "WAVE") return null
+                if (String(head, 36, 4) != "data") return null
+                val declared = ByteBuffer.wrap(head, 40, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                    .toLong() and 0xFFFFFFFFL
+                if (declared != info.dataBytes) return null
+                val energy = DoubleArray(frames)
+                val buf = ByteArray(64 * 1024)
+                var f = 0
+                var carry = ByteArray(0)
+                while (f < frames) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    var chunk = if (carry.isNotEmpty()) carry + buf.copyOfRange(0, n) else buf.copyOfRange(0, n)
+                    carry = ByteArray(0)
+                    var off = 0
+                    // 整帧消费；尾巴不够一帧的留到下一块
+                    while (f < frames && off + frameBytes <= chunk.size) {
+                        energy[f] = frameEnergy(chunk, off, frameBytes)
+                        off += frameBytes
+                        f++
+                    }
+                    if (off < chunk.size) carry = chunk.copyOfRange(off, chunk.size)
+                }
+                if (f < frames) return null
+                return startsFromEnergy(energy, sentenceCount)
+            }
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    /** 一帧的平均绝对幅度（能量）：流式版和内存版共用，保证结果一致 */
+    private fun frameEnergy(bytes: ByteArray, base: Int, frameBytes: Int): Double {
+        var sum = 0L
+        var i = 0
+        while (i < frameBytes) {
+            val lo = bytes[base + i].toInt() and 0xFF
+            val hi = bytes[base + i + 1].toInt()
+            val s = (hi shl 8) or lo
+            sum += if (s >= 0) s else -s
+            i += 2
+        }
+        return sum.toDouble() / (frameBytes / 2)
+    }
+
+    /**
+     * 能量包络 → 每句起点：成段（≥80ms）、小间隙先并（<150ms）、
+     * 段比句多就从最小间隙合到数对上；对不上返回 null。
+     */
+    private fun startsFromEnergy(energy: DoubleArray, sentenceCount: Int): IntArray? {
+        if (sentenceCount <= 0 || energy.isEmpty()) return null
+        var peak = 0.0
+        for (e in energy) if (e > peak) peak = e
         if (peak <= 0) return null
         val thr = maxOf(300.0, peak * 0.08)
         // 成段：连续超阈值的帧；太碎的（<80ms）当毛刺丢掉
         data class Blob(var start: Int, var end: Int) // 帧区间 [start, end)
         val minLen = 4 // 80ms
         val blobs = ArrayList<Blob>()
+        val frames = energy.size
         var run = -1
         for (f in 0 until frames) {
             if (energy[f] >= thr) {

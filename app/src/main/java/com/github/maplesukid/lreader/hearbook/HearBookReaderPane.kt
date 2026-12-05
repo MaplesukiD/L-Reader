@@ -256,6 +256,8 @@ internal fun ReaderPane(
     val vm: HearBookViewModel = viewModel()
     // 播放状态只让正文自己订阅：放顶层会跟着每句播放位置重跑整个页面
     val play by vm.play.collectAsState()
+    // 句级高亮/跟读只订阅这一条：phase/组号变化不经过它，正文少重组
+    val playingSentence by vm.curSentence.collectAsState()
     // 设置单一来源：各页面不再镜像 remember，设置页改了这里自动跟
     val settingsContext = LocalContext.current
     val settings = remember(settingsContext) { AppSettings.get(settingsContext) }
@@ -349,7 +351,7 @@ internal fun ReaderPane(
     val totalChapters = bookMeta?.chapters?.size ?: 0
     val sentenceCount = reader.sentences.size.coerceAtLeast(1)
     val posInChapter = when {
-        play.chapter == reader.chapter && play.curSentence >= 0 -> play.curSentence
+        play.chapter == reader.chapter && playingSentence >= 0 -> playingSentence
         else -> {
             val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
             else listOf(0 until reader.sentences.size)
@@ -446,7 +448,7 @@ internal fun ReaderPane(
     // 切换阅读方式（滚动 ⇄ 分页 ↔ 听书）时，把位置带到当前那一句
     LaunchedEffect(isPaged) {
         val target = when {
-            play.chapter == reader.chapter && play.curSentence >= 0 -> play.curSentence
+            play.chapter == reader.chapter && playingSentence >= 0 -> playingSentence
             pagerSentence > 0 -> pagerSentence
             else -> progress.textProgress(bookId)
                 ?.takeIf { it.first == reader.chapter }?.second ?: return@LaunchedEffect
@@ -528,7 +530,7 @@ internal fun ReaderPane(
     }
 
     val playingHere = play.chapter == reader.chapter && play.playing
-    val curSentence = if (play.chapter == reader.chapter) play.curSentence else -1
+    val curSentence = if (play.chapter == reader.chapter) playingSentence else -1
     val curGroupRange = if (play.chapter == reader.chapter) reader.groups.getOrNull(play.curGroup) else null
 
     // ===== 流式页数：分页测量器 / 视口 / 章页数表 =====
@@ -641,7 +643,7 @@ internal fun ReaderPane(
         }
     }
 
-    LaunchedEffect(play.curGroup, play.curSentence, playingHere) {
+    LaunchedEffect(play.curGroup, playingSentence, playingHere) {
         if (!playingHere) return@LaunchedEffect
         if (SystemClock.elapsedRealtime() - lastUserScrollAt < 4000) return@LaunchedEffect
         val target = when {

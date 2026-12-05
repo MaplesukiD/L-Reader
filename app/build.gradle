@@ -192,6 +192,9 @@ dependencies {
     // 界面/听书设置：DataStore Preferences（老 hearbook_progress SP 自动迁移进来）
     implementation(libs.datastore.preferences)
 
+    // 内存泄漏：只在 debug 包里装，release 包零依赖
+    debugImplementation(libs.leakcanary.android)
+
 
     implementation(libs.splitties.systemservices)
     implementation(libs.juniversalchardet)

@@ -22,6 +22,7 @@ class BookOpener(
     private val reading: ReadingSession,
     private val playback: PlaybackController,
     private val scheduler: GenerationScheduler,
+    private val startsCache: SentenceStartsCache,
     private val deps: Deps,
 ) {
 
@@ -362,23 +363,25 @@ class BookOpener(
                 deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, 0, 0)
             }
 
-            // 句起点采样：后台从组 wav 能量包络里量每句起点，高亮/从句播直接用。
+            // 句起点采样：先查缓存（预取/上次打开算过就不再读盘），miss 才后台流式算。
             // 开章不同步等：先线性顶着，量出来自动换更准的（snapshot 每次现取）。
             // 合并播不影响：采样对象是组文件，合并只是换了条目组织，音频是同一批
             playback.sampledStarts = emptyMap()
+            val cacheKey = sig
             scope.launch(Dispatchers.IO) {
-                val map = HashMap<Int, IntArray>()
-                for (g in ranges.indices) {
-                    if (reading.bookId != bid || !reading.isCurrentOpen(openGen)) break
-                    val count = ranges[g].last - ranges[g].first + 1
-                    if (count <= 0) continue
-                    val f = r.groupFile(bid, chapter, g, bucket)
-                    if (!f.isFile) continue
-                    val pcm = WavUtils.readPcmData(f) ?: continue
-                    WavUtils.sentenceStartMs(pcm, count)?.let { map[g] = it }
+                val cached = startsCache.get(bid, chapter, cacheKey)
+                if (cached != null && reading.bookId == bid && reading.isCurrentOpen(openGen)) {
+                    HearBookLog.info("采样", "第 ${chapter + 1} 章命中缓存，不重算")
+                    playback.sampledStarts = cached
+                    return@launch
                 }
-                if (reading.bookId == bid && reading.isCurrentOpen(openGen)) {
+                val map = SentenceStartsCache.computeForChapter(
+                    { g -> r.groupFile(bid, chapter, g, bucket).takeIf { it.isFile } },
+                    ranges,
+                )
+                if (reading.bookId == bid && reading.isCurrentOpen(openGen) && sig == cacheKey) {
                     playback.sampledStarts = map
+                    startsCache.put(bid, chapter, cacheKey, map)
                 }
             }
 

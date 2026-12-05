@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Process
+import android.os.StrictMode
+import com.github.maplesukid.lreader.BuildConfig
 import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.startActivity
 import androidx.core.graphics.drawable.toBitmap
@@ -50,6 +52,24 @@ class App : Application() {
         super.onCreate()
         instance = this
         CrashHandler(this)
+
+        // debug 才开：主线程 IO/网络、泄漏的 closeable 全记 logcat。
+        // penaltyLog 不弹窗不崩：真机走查时按日志修，修到 0 为止。
+        // （LeakCanary 2.x 自动初始化，无需代码接入，debugImplementation 即生效）
+        if (BuildConfig.DEBUG) {
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder()
+                    .detectAll()
+                    .penaltyLog()
+                    .build()
+            )
+            StrictMode.setVmPolicy(
+                StrictMode.VmPolicy.Builder()
+                    .detectAll()
+                    .penaltyLog()
+                    .build()
+            )
+        }
 
         // 一期不兼容旧数据：一次性清掉旧的 systts.db 与文件时代的 hearbook 目录
         // 上次进程被杀留下的半成品导入（chapterCount == 0）在这里清掉

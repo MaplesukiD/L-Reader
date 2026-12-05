@@ -278,6 +278,56 @@ class WavUtilsTest {
         assertNull(WavUtils.sentenceStartMs(pcmOf(0.5 to true), 0))
     }
 
+    private fun assertStartsEqual(pcm: ByteArray, sentenceCount: Int) {
+        val file = File(tmp.root, "scan_${sentenceCount}_${pcm.size}.wav")
+        WavUtils.writeWav(file, pcm, 16_000)
+        val mem = WavUtils.readPcmData(file)?.let { WavUtils.sentenceStartMs(it, sentenceCount) }
+        val streamed = WavUtils.scanSentenceStarts(file, sentenceCount)
+        if (mem == null) {
+            assertNull("流式结果应同样对不上", streamed)
+        } else {
+            assertNotNull("流式不应丢结果", streamed)
+            assertTrue(
+                "流式与内存结果必须逐项一致：${mem.toList()} vs ${streamed!!.toList()}",
+                mem.contentEquals(streamed),
+            )
+        }
+    }
+
+    @Test
+    fun scanMatchesInMemory() {
+        // 和 sentenceStartMs 同一批用例：对上/对不上都要一致
+        assertStartsEqual(burstPcm(0.3 to true, 0.4 to false, 0.3 to true, 0.4 to false, 0.3 to true), 3)
+        assertStartsEqual(
+            burstPcm(0.3 to true, 0.1 to false, 0.3 to true, 0.5 to false, 0.3 to true),
+            2,
+        )
+        assertStartsEqual(burstPcm(1.0 to true), 3)
+        assertStartsEqual(burstPcm(1.0 to false), 2)
+        assertStartsEqual(burstPcm(0.05 to true, 0.05 to false, 0.05 to true), 2)
+    }
+
+    @Test
+    fun scanHandlesMultiChunkFile() {
+        // 60 秒 ≈ 1.9MB PCM：64KB 块要读 30 次，跨块帧必须拼对
+        val many = mutableListOf<Pair<Double, Boolean>>()
+        repeat(20) { many += (0.5 to true); many += (0.5 to false) }
+        val file = File(tmp.root, "long.wav")
+        WavUtils.writeWav(file, burstPcm(*many.toTypedArray()), 16_000)
+        val mem = WavUtils.readPcmData(file)?.let { WavUtils.sentenceStartMs(it, 20) }
+        val streamed = WavUtils.scanSentenceStarts(file, 20)
+        assertNotNull(mem)
+        assertNotNull(streamed)
+        assertTrue(mem!!.contentEquals(streamed!!))
+    }
+
+    @Test
+    fun scanRejectsBrokenFile() {
+        val file = File(tmp.root, "broken.wav")
+        file.writeBytes(ByteArray(10))
+        assertNull(WavUtils.scanSentenceStarts(file, 2))
+    }
+
     @Test
     fun readPcmDataRejectsNonCanonicalHeader() {
         // fmt 与 data 之间有 LIST 块：audioInfo 认，但合并口径只认 44 字节标准头
