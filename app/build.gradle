@@ -8,6 +8,9 @@ plugins {
     alias(libs.plugins.compose.compiler)
     // 截图对比：recordRoborazziAppDebug / verifyRoborazziAppDebug
     id("io.github.takahirom.roborazzi") version "1.36.0"
+    // 注意：不要在这里 apply androidx.baselineprofile.consumer——
+    // baselineprofile 模块的 wrapper 插件已经从 test 侧给本包注册了消费逻辑，
+    // 再手动注册一次会导致 variant 回调断言失败（appBenchmarkRelease 那笔错）。
 }
 
 // 截图基线：record 落盘到 app/screenshot 并提交，verify 在 CI 里比对同一目录

@@ -162,6 +162,7 @@ class GenerationScheduler(
     fun clearAudioState() {
         invalidate()
         playback.clearTasks()
+        playback.resetSentence()
         _ready.value = emptySet()
         // 文件都没了，采样缓存里的起点全部作废（下次打开重算）
         startsCache.clear()

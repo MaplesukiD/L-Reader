@@ -189,7 +189,21 @@ class SystemTtsEngine(
         true
     }
 
+    /**
+     * 整台引擎一次只进一个合成：和 sherpa 同一并发语义。
+     * Worker 复用前台引擎后两路会撞到同一台：不串行的话，
+     * 后调的 setOnUtteranceProgressListener 会覆盖前一路的，
+     * 被覆盖的那路等不到 onDone，只能卡到 120s 超时。
+     */
     override suspend fun speak(
+        text: String,
+        voice: VoiceRef,
+        onPcm: (FloatArray) -> Unit,
+    ): Result<Unit, TtsError> = mutex.withLock {
+        speakLocked(text, voice, onPcm)
+    }
+
+    private suspend fun speakLocked(
         text: String,
         voice: VoiceRef,
         onPcm: (FloatArray) -> Unit,

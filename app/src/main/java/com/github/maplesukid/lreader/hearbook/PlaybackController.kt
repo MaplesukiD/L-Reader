@@ -50,6 +50,11 @@ class PlaybackController(scope: CoroutineScope) {
     private val _curSentence = MutableStateFlow(-1)
     val curSentence: StateFlow<Int> = _curSentence.asStateFlow()
 
+    /** 切章/清缓存：句号回到"没定位"，否则残留上一章的高亮 */
+    fun resetSentence() {
+        _curSentence.value = -1
+    }
+
     fun update(block: (HearBookSession.PlayState) -> HearBookSession.PlayState) {
         state.update(block)
     }

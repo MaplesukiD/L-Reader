@@ -69,9 +69,13 @@ class GenerateAllWorker(
             hot: Set<Int>,
         ): List<Int> = (0 until total).filter { it !in ready && it !in hot }
 
-        /** 当前正在听的章及其后 2 章是热区：worker 让路，不抢 */
-        fun isHotChapter(chapter: Int, curChapter: Int): Boolean =
-            curChapter >= 0 && chapter in curChapter..(curChapter + 2)
+        /**
+         * 当前章及预取窗口是热区：worker 让路，不抢。
+         * 前台预取到 cur+prefetchAhead（设置可调，默认 5），worker 多让 1 章余量，
+         * 否则两边同时生成同一章：多算一遍，还会互踩 beginChapterAudio。
+         */
+        fun isHotChapter(chapter: Int, curChapter: Int, ahead: Int = 2): Boolean =
+            curChapter >= 0 && chapter in curChapter..(curChapter + ahead)
     }
 
     private fun notification(text: String): ForegroundInfo {
@@ -105,16 +109,16 @@ class GenerateAllWorker(
         val bookId = inputData.getString(KEY_BOOK_ID) ?: return Result.failure()
         setForeground(notification("准备中…"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val repo = HearBookRepository(applicationContext)
+        val progress = HearBookProgress(applicationContext)
+        // 前台引擎已就绪且配置一致就复用：同进程不加载两份模型（Kokoro 约 181MB）。
+        // 拿不到（没初始化/配置不同）才自己建，用完即弃。
+        val needModel = progress.ttsModel()
+        val needVoice = progress.ttsVoice()
+        val needDialog = progress.dialogVoice()
+        val sharedEngine = HearBookSession.sharedTtsFor(needModel, needVoice, needDialog)
+        val tts: HearBookTts = sharedEngine ?: HearBookTts(applicationContext)
         try {
-            val repo = HearBookRepository(applicationContext)
-            val progress = HearBookProgress(applicationContext)
-            // 前台引擎已就绪且配置一致就复用：同进程不加载两份模型（Kokoro 约 181MB）。
-            // 拿不到（没初始化/配置不同）才自己建，用完即弃。
-            val needModel = progress.ttsModel()
-            val needVoice = progress.ttsVoice()
-            val needDialog = progress.dialogVoice()
-            val tts = HearBookSession.sharedTtsFor(needModel, needVoice, needDialog)
-                ?: HearBookTts(applicationContext)
             val meta = repo.readMeta(bookId) ?: return Result.failure()
             val total = meta.chapterCount
             if (total <= 0) return Result.failure()
@@ -144,10 +148,12 @@ class GenerateAllWorker(
             val scheduler = GenerationScheduler(scope, playback, deps, cache)
             scheduler.refreshReady()
 
+            // 热区按前台预取窗口算：读设置，不写死 2 章
+            val hotAhead = progress.prefetchAhead() + 1
             for (ch in 0 until total) {
                 if (isStopped) return Result.success()
                 // 同进程正在听的热区跳过：不和前台抢；退出重进或听完后再说
-                if (isHotChapter(ch, HearBookSession.curCh)) continue
+                if (isHotChapter(ch, HearBookSession.curCh, hotAhead)) continue
                 if (repo.isChapterReady(bookId, ch, sig)) {
                     setProgress(workDataOf(PROGRESS_DONE to ch + 1, PROGRESS_TOTAL to total, PROGRESS_CURRENT to ch))
                     continue
@@ -173,6 +179,13 @@ class GenerateAllWorker(
             // 模型缺失这类持久错误会每次都炸：重试 2 次还不行就认失败，别无限退避
             return if (runAttemptCount >= 2) Result.failure() else Result.retry()
         } finally {
+            // 自建的引擎自己关：共享的不动（前台还在用），否则模型常驻到进程被杀
+            if (sharedEngine == null) {
+                try {
+                    tts.close()
+                } catch (ignored: Exception) {
+                }
+            }
             scope.cancel()
         }
     }
@@ -180,7 +193,7 @@ class GenerateAllWorker(
     /** Worker 侧的调度器依赖：只读Repo/TTS/设置，不碰播放器与 UI */
     private class WorkerDeps(
         repo: HearBookRepository,
-        tts: HearBookTts,
+        engine: HearBookTts,
         progress: HearBookProgress,
         bookId: String,
         sig: String,
@@ -189,7 +202,7 @@ class GenerateAllWorker(
         total: Int,
     ) : GenerationScheduler.Deps {
         override val repo: HearBookRepository? = repo
-        override val tts: HearBookTts? = tts
+        override val tts: HearBookTts? = engine
         override val player: HearBookPlayer? = null
         override val progress: HearBookProgress? = progress
         override val hearOn: Boolean = true

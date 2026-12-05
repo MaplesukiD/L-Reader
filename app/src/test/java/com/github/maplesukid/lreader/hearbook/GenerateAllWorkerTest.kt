@@ -34,11 +34,21 @@ class GenerateAllWorkerTest {
 
     @Test
     fun hotChaptersCoverCurrentAndNextTwo() {
-        assertTrue(GenerateAllWorker.isHotChapter(5, 5))
-        assertTrue(GenerateAllWorker.isHotChapter(7, 5))
-        assertFalse(GenerateAllWorker.isHotChapter(8, 5))
-        assertFalse(GenerateAllWorker.isHotChapter(4, 5))
+        assertTrue(GenerateAllWorker.isHotChapter(5, 5, 2))
+        assertTrue(GenerateAllWorker.isHotChapter(7, 5, 2))
+        assertFalse(GenerateAllWorker.isHotChapter(8, 5, 2))
+        assertFalse(GenerateAllWorker.isHotChapter(4, 5, 2))
         // 没开书（curCh = -1）时全都不热，worker 全量跑
-        assertFalse(GenerateAllWorker.isHotChapter(0, -1))
+        assertFalse(GenerateAllWorker.isHotChapter(0, -1, 2))
+    }
+
+    @Test
+    fun hotChaptersFollowPrefetchWindow() {
+        // 前台预取按设置走（默认 5）：worker 让出整个窗口 + 1 章余量
+        val ahead = 5 + 1
+        assertTrue(GenerateAllWorker.isHotChapter(5, 5, ahead))
+        assertTrue(GenerateAllWorker.isHotChapter(11, 5, ahead))
+        assertFalse(GenerateAllWorker.isHotChapter(12, 5, ahead))
+        assertFalse(GenerateAllWorker.isHotChapter(4, 5, ahead))
     }
 }

@@ -98,7 +98,10 @@ class HearBookTts(context: Context) {
         val voice = voiceId
         val dialogVoice = dialogVoiceId
         val skip = skipBrackets
-        val rate = sampleRate
+        // 采样率不能在这时取：系统引擎首次合成前 cachedRate 是 0，
+        // 这里只能拿到 TtsModels 的常量 fallback（16000），
+        // 设备实际是 24k 的话首条音频头就写错了。循环里每次 speak
+        // 都会 updateRateFrom，写盘时再读就是真实值。
         val e = if (model == TtsModels.SYSTEM) system else sherpa
 
         val speakText = if (skip) {
@@ -116,7 +119,7 @@ class HearBookTts(context: Context) {
             for (seg in splitSegments(rs.text, maxSeg)) pieces.add(seg to rs.dialog)
         }
         if (pieces.isEmpty()) {
-            WavUtils.writeSilence(outFile, rate, 250)
+            WavUtils.writeSilence(outFile, sampleRate, 250)
             return 250
         }
         val chunks = ArrayList<FloatArray>(pieces.size)
@@ -129,9 +132,11 @@ class HearBookTts(context: Context) {
             }.onFailure { err -> throw HearBookTtsException(err) }
         }
         if (samples <= 0) {
-            WavUtils.writeSilence(outFile, rate, 250)
+            WavUtils.writeSilence(outFile, sampleRate, 250)
             return 250
         }
+        // 写盘时才定采样率：系统引擎首条在这里已经学到真实值，不再用 16k 常量
+        val rate = sampleRate
         WavUtils.writeWav(outFile, pcm16(chunks, samples), rate)
         return (samples * 1000L / rate.toLong()).toInt()
     }

@@ -230,6 +230,7 @@ class BookOpener(
         playback.loaded = 0
         playback.ready = playback.base
         playback.generated = 0
+        playback.resetSentence()
         playback.pendingSeek = autoPlayGroup?.let { it to autoPlayOffsetMs }
         playback.waitingNext = false
         playback.state.value = HearBookSession.PlayState(
