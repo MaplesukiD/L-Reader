@@ -4,10 +4,12 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import splitties.init.injectAsAppCtx
 import java.io.File
 import java.nio.charset.Charset
 
@@ -17,6 +19,13 @@ import java.nio.charset.Charset
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ImportEncodingTest {
+
+    // 自给自足：别依赖别的测试类先注入 splitties 全局 appCtx。
+    // record/verify 任务的执行顺序/分叉和普通单测不同，跨类全局状态靠不住。
+    @Before
+    fun setUp() {
+        ApplicationProvider.getApplicationContext<android.content.Context>().injectAsAppCtx()
+    }
 
     private val repo by lazy {
         HearBookRepository(ApplicationProvider.getApplicationContext())

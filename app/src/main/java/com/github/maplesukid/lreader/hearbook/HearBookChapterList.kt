@@ -53,11 +53,68 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 
+/** 目录展示行：搜索时只有 Item；分组时 Header + Item 交错 */
+internal sealed interface DirRow {
+    data class Header(val volume: String, val count: Int, val collapsed: Boolean) : DirRow
+    data class Item(val chapter: ChapterMeta) : DirRow
+}
+
+/** 章名搜索命中高亮：只标第一处，纯函数可单测 */
+internal fun highlightTitle(title: String, query: String, highlight: SpanStyle): AnnotatedString {
+    if (query.isEmpty()) return AnnotatedString(title)
+    val i = title.indexOf(query)
+    if (i < 0) return AnnotatedString(title)
+    return buildAnnotatedString {
+        append(title.substring(0, i))
+        withStyle(highlight) { append(query) }
+        append(title.substring(i + query.length))
+    }
+}
+
+/** 卷分组头：sticky，点一下折叠/展开（48dp 触摸目标） */
+@Composable
+private fun VolumeHeader(volume: String, count: Int, collapsed: Boolean, onToggle: () -> Unit) {
+    val label = if (volume == "未分卷") "未分卷" else volume
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(onClickLabel = label, role = Role.Button, onClick = onToggle)
+            .semantics {
+                contentDescription = label
+                stateDescription = if (collapsed) "已折叠" else "已展开"
+            }
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (collapsed) "›" else "‹",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(20.dp),
+        )
+        Text(
+            "$label（${count}章）",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChapterPane(
     book: BookMeta,
@@ -389,10 +446,12 @@ internal fun ChapterPane(
                 ?: return@LaunchedEffect
             runCatching { chapterListState.scrollToItem(target.coerceAtLeast(0)) }
         }
-        // 朗读切章才做平滑跟随（第一次不算）
+        // 朗读切章才做平滑跟随（第一次不算）；搜索时不跟随，别跟用户抢列表
         var lastFollowedChapter by remember { mutableStateOf(-1) }
+        var titleQuery by remember(book.id) { mutableStateOf("") }
         LaunchedEffect(playingChapter) {
             if (playingChapter < 0) return@LaunchedEffect
+            if (titleQuery.isNotBlank()) return@LaunchedEffect
             if (lastFollowedChapter == -1) {
                 lastFollowedChapter = playingChapter
                 return@LaunchedEffect
@@ -402,41 +461,102 @@ internal fun ChapterPane(
             runCatching { chapterListState.animateScrollToItem(playingChapter) }
         }
 
+        // 卷分组：按导入时解析的 volume 聚合（保持原顺序），无卷的书退回平铺
+        val volumeGroups: List<Pair<String, List<ChapterMeta>>> =
+            remember(book.chapters) { book.chapters.groupBy { it.volume }.toList() }
+        val hasVolume = volumeGroups.any { it.first.isNotEmpty() }
+        var collapsed by remember(book.id) { mutableStateOf(setOf<String>()) }
+        // 章名搜索：过滤 + 高亮 + 自动定位首个。搜索时平铺，不分组
+        val trimmedQuery = titleQuery.trim()
+        val filtered: List<ChapterMeta>? = remember(book.chapters, trimmedQuery) {
+            if (trimmedQuery.isEmpty()) null
+            else book.chapters.filter { it.title.contains(trimmedQuery) }
+        }
+        LaunchedEffect(filtered) {
+            if (!filtered.isNullOrEmpty()) runCatching { chapterListState.scrollToItem(0) }
+        }
+        OutlinedTextField(
+            value = titleQuery,
+            onValueChange = { titleQuery = it },
+            placeholder = { Text("搜索章名") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+
+        // 展示行：搜索时平铺过滤结果；否则按卷分组（折叠的卷只留 header）
+        val rows: List<DirRow> = remember(volumeGroups, collapsed, filtered, hasVolume) {
+            buildList {
+                val list = filtered
+                if (list != null) {
+                    list.forEach { add(DirRow.Item(it)) }
+                } else if (!hasVolume) {
+                    volumeGroups.flatMapTo(this) { (_, cs) -> cs.map { DirRow.Item(it) } }
+                } else {
+                    for ((vol, cs) in volumeGroups) {
+                        val label = vol.ifEmpty { "未分卷" }
+                        add(DirRow.Header(label, cs.size, label in collapsed))
+                        if (label !in collapsed) cs.forEach { add(DirRow.Item(it)) }
+                    }
+                }
+            }
+        }
+
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             state = chapterListState,
             contentPadding = PaddingValues(bottom = 12.dp)
         ) {
-            itemsIndexed(book.chapters, key = { _, c -> c.index }) { pos, c ->
-                val task = tasks[c.index]
-                val isReady = readySet.contains(c.index)
-                val total = if (task != null && task.total > 0) task.total else c.groupCount
-                val done = task?.done ?: if (isReady) total else 0
-                val state = when {
-                    !hearMode -> ChapterState.NONE
-                    task?.state == HearBookSession.TaskState.FAILED -> ChapterState.FAILED
-                    isReady -> ChapterState.DONE
-                    task?.state == HearBookSession.TaskState.RUNNING -> ChapterState.RUNNING
-                    task?.state == HearBookSession.TaskState.QUEUED -> ChapterState.QUEUED
-                    done > 0 -> ChapterState.PARTIAL
-                    else -> ChapterState.NONE
-                }
+            for ((i, r) in rows.withIndex()) {
+                when (r) {
+                    is DirRow.Header -> stickyHeader(key = "vol-$i-${r.volume}") {
+                        VolumeHeader(
+                            volume = r.volume,
+                            count = r.count,
+                            collapsed = r.collapsed,
+                            onToggle = {
+                                collapsed = if (r.collapsed) collapsed - r.volume
+                                else collapsed + r.volume
+                            },
+                        )
+                    }
+                    is DirRow.Item -> {
+                        val c = r.chapter
+                        item(key = "ch-${c.index}") {
+                            val task = tasks[c.index]
+                            val isReady = readySet.contains(c.index)
+                            val total = if (task != null && task.total > 0) task.total else c.groupCount
+                            val done = task?.done ?: if (isReady) total else 0
+                            val state = when {
+                                !hearMode -> ChapterState.NONE
+                                task?.state == HearBookSession.TaskState.FAILED -> ChapterState.FAILED
+                                isReady -> ChapterState.DONE
+                                task?.state == HearBookSession.TaskState.RUNNING -> ChapterState.RUNNING
+                                task?.state == HearBookSession.TaskState.QUEUED -> ChapterState.QUEUED
+                                done > 0 -> ChapterState.PARTIAL
+                                else -> ChapterState.NONE
+                            }
 
-                ChapterRow(
-                    index = pos + 1,
-                    // 编号与章节名之间空一格，和阅读页页头一致
-                    title = splitChapterTitle(c.title),
-                    state = state,
-                    done = done,
-                    total = total,
-                    highlight = textProgress?.first == c.index,
-                    playing = playingChapter == c.index,
-                    readPercent = chapterPercents.getOrElse(pos) { 0 },
-                    selectMode = selectMode,
-                    selected = selected[c.index] == true,
-                    onClick = { if (selectMode) onSelect(c.index) else onOpenChapter(c.index) },
-                    onLongClick = { if (!selectMode) onLongPressChapter(c.index) },
-                )
+                            ChapterRow(
+                                index = c.index + 1,
+                                // 编号与章节名之间空一格，和阅读页页头一致
+                                title = splitChapterTitle(c.title),
+                                state = state,
+                                done = done,
+                                total = total,
+                                highlight = textProgress?.first == c.index,
+                                playing = playingChapter == c.index,
+                                readPercent = chapterPercents.getOrElse(c.index) { 0 },
+                                selectMode = selectMode,
+                                selected = selected[c.index] == true,
+                                highlightQuery = trimmedQuery,
+                                onClick = { if (selectMode) onSelect(c.index) else onOpenChapter(c.index) },
+                                onLongClick = { if (!selectMode) onLongPressChapter(c.index) },
+                            )
+                        }
+                    }
+                }
             }
         }
         } // end: 目录分支（showAnnotations == false）
@@ -518,6 +638,8 @@ internal fun ChapterRow(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    /** 章名搜索命中词：非空时标出第一处 */
+    highlightQuery: String = "",
 ) {
     Row(
         Modifier
@@ -559,7 +681,11 @@ internal fun ChapterRow(
 
         Column(Modifier.weight(1f)) {
             Text(
-                title,
+                highlightTitle(
+                    title,
+                    highlightQuery,
+                    SpanStyle(background = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                ),
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (playing || highlight) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurface,

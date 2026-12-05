@@ -18,6 +18,7 @@ import com.github.maplesukid.database.entities.hearbook.ChapterFtsEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
 import com.github.maplesukid.database.entities.hearbook.DailyStatsEntity
 import com.github.maplesukid.database.entities.hearbook.ProgressEntity
+import com.github.maplesukid.database.entities.hearbook.ReplaceRuleEntity
 import splitties.init.appCtx
 
 /**
@@ -25,12 +26,15 @@ import splitties.init.appCtx
  *
  * - v3 新增 `chapter_fts` 虚拟表（全文索引，P3）：一句一行，标题占 sent = -1。
  * - v4（P6）：`bookmark` 新表；`annotation` 加 `note` 列；`book` 加 `script` 列。
+ * - v5（P9）：`replace_rule` 新表（文本替换规则）；`chapter` 加 `volume` 列（卷名）；
+ *   `book` 加 `group`（书架分组）、`ftsRulesV`（索引所用规则版本）列；
+ *   `daily_stats` 主键改 (date, bookId)（单本维度），老总量行 bookId 记空串。
  * - **新文件名** `hearbook.db`：旧 `systts.db` 不迁移，由 [cleanupLegacy] 在二期接线时物理删除，
  *   避免打开旧库触发 Room 校验崩溃。
  * - 不建外键、不用 CASCADE；删除只走 [HearBookDao.deleteBookCascade]。
  */
 @Database(
-    version = 4,
+    version = 5,
     exportSchema = true,
     entities = [
         BookEntity::class,
@@ -44,6 +48,7 @@ import splitties.init.appCtx
         AudioGroupEntity::class,
         AudioProgressEntity::class,
         ChapterFtsEntity::class,
+        ReplaceRuleEntity::class,
     ],
 )
 abstract class HearBookDatabase : RoomDatabase() {
@@ -88,6 +93,47 @@ abstract class HearBookDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4 → v5：只做加法 + daily_stats 主键重建。
+         * - replace_rule 新表；
+         * - chapter 加 volume，book 加 `group`/`ftsRulesV`（group 是关键字，必须反引号）；
+         * - daily_stats 主键改 (date, bookId)：SQLite 不支持改主键，走新表复制。
+         *   老总量行 bookId 记空串，含义不变（不知道是哪本书的）。
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(CREATE_REPLACE_RULE)
+                db.execSQL("ALTER TABLE `chapter` ADD COLUMN `volume` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `book` ADD COLUMN `group` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `book` ADD COLUMN `ftsRulesV` TEXT NOT NULL DEFAULT ''")
+                db.execSQL(CREATE_DAILY_STATS_NEW)
+                db.execSQL(
+                    "INSERT INTO `daily_stats_new` (`date`, `bookId`, `readSeconds`, `listenSeconds`) " +
+                        "SELECT `date`, '', `readSeconds`, `listenSeconds` FROM `daily_stats`",
+                )
+                db.execSQL("DROP TABLE `daily_stats`")
+                db.execSQL("ALTER TABLE `daily_stats_new` RENAME TO `daily_stats`")
+            }
+        }
+
+        const val CREATE_REPLACE_RULE =
+            "CREATE TABLE IF NOT EXISTS `replace_rule` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`name` TEXT NOT NULL, " +
+                "`pattern` TEXT NOT NULL, " +
+                "`replacement` TEXT NOT NULL, " +
+                "`scope` TEXT NOT NULL, " +
+                "`enabled` INTEGER NOT NULL, " +
+                "`sort` INTEGER NOT NULL)"
+
+        const val CREATE_DAILY_STATS_NEW =
+            "CREATE TABLE IF NOT EXISTS `daily_stats_new` (" +
+                "`date` TEXT NOT NULL, " +
+                "`bookId` TEXT NOT NULL, " +
+                "`readSeconds` INTEGER NOT NULL, " +
+                "`listenSeconds` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`date`, `bookId`))"
+
         const val CREATE_BOOKMARK =
             "CREATE TABLE IF NOT EXISTS `bookmark` (" +
                 "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
@@ -107,7 +153,7 @@ abstract class HearBookDatabase : RoomDatabase() {
                 // 不再「升级即清库」：未来的 schema 变更必须显式写 Migration，
                 // 否则打开时直接抛异常（宁可打不开，也不静默删掉书和划线）。
                 // 降级仍允许重建（装回旧版本才会遇到）。
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build().also { instance = it }
         }

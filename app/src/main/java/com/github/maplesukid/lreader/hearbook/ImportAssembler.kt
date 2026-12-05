@@ -13,13 +13,14 @@ package com.github.maplesukid.lreader.hearbook
  */
 class ImportAssembler(
     private val plans: List<ImportPlanChapter>,
-    private val onWrite: suspend (title: String, text: String) -> Unit,
+    private val onWrite: suspend (title: String, text: String, volume: String) -> Unit,
 ) {
     private var heldTitle: String? = null
     private var heldText: String? = null
+    private var heldVolume: String? = null
     private var parsedIdx = 0
 
-    suspend fun accept(rawTitle: String, rawText: String) {
+    suspend fun accept(rawTitle: String, rawText: String, volume: String = "") {
         if (rawText.isEmpty()) return
         val plan = plans.getOrNull(parsedIdx)
         parsedIdx++
@@ -36,11 +37,13 @@ class ImportAssembler(
                     flush()
                     heldTitle = newTitle
                     heldText = firstPart
+                    heldVolume = volume
                 }
                 flush()
                 if (rest.isNotEmpty()) {
                     heldTitle = lines[at].trim().take(40)
                     heldText = rest
+                    heldVolume = volume
                 }
                 return
             }
@@ -52,13 +55,16 @@ class ImportAssembler(
         flush()
         heldTitle = newTitle
         heldText = rawText
+        heldVolume = volume
     }
 
     suspend fun flush() {
         val t = heldTitle
         val b = heldText
+        val v = heldVolume
         heldTitle = null
         heldText = null
-        if (t != null && b != null) onWrite(t, b)
+        heldVolume = null
+        if (t != null && b != null) onWrite(t, b, v ?: "")
     }
 }

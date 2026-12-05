@@ -456,6 +456,17 @@ fun exportChapterAudio(
     if (dataLen <= 0) null else ExportedAudio(out, out.name, dataLen)
 }.getOrNull()
 
+/** 分享纯文本（书籍详情页导出用方法和导出音频同一套 FileProvider） */
+fun shareTxt(ctx: Context, file: File) {
+    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    ctx.startActivity(Intent.createChooser(intent, "分享纯文本").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
 /** 分享导出音频 */
 fun shareAudio(ctx: Context, uri: Uri) {
     runCatching {

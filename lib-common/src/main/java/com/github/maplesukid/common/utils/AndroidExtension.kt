@@ -30,7 +30,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
-import io.github.oshai.kotlinlogging.KotlinLogging
+import timber.log.Timber
 import kotlin.jvm.Throws
 
 fun Context.clearWebViewData() {
@@ -47,7 +47,7 @@ fun Context.clearWebViewData() {
     WebStorage.getInstance().deleteAllData()
 }
 
-private val logger by lazy { KotlinLogging.logger("AndroidExtension") }
+private const val TAG = "AndroidExtension"
 
 @SuppressLint("MissingPermission")
 @Throws(ForegroundServiceStartNotAllowedException::class)
@@ -63,7 +63,7 @@ fun Service.startForegroundCompat(
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             )
         } catch (e: Exception) {
-            logger.error(e) { "startForegroundCompat" }
+            Timber.tag(TAG).e(e, "startForegroundCompat")
             NotificationManagerCompat.from(this)
                 .notify(notificationId, notification)
         }
@@ -77,7 +77,7 @@ fun Context.startForegroundServiceCompat(intent: Intent) {
         try {
             startForegroundService(intent)
         } catch (e: ForegroundServiceStartNotAllowedException/* S */) {
-            logger.error(e) { "startForegroundServiceCompat" }
+            Timber.tag(TAG).e(e, "startForegroundServiceCompat")
             startService(intent)
         }
     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { //A8

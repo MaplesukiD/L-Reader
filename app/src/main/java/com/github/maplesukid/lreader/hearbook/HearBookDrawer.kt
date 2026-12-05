@@ -102,7 +102,8 @@ fun ReaderDrawer(
     chapter: Int,
     chapterTitles: List<String>,
     playing: Boolean,
-    sleepMinutes: Int,
+    /** 睡眠按钮文案（调用方按模式拼好：N分/本章完/本段完/睡眠） */
+    sleepLabel: String,
     /** 本章播放状态：进度滑块用 */
     play: HearBookSession.PlayState,
     /** 组内播放位置（毫秒）：单独一条流，只有滑块订阅 */
@@ -124,11 +125,13 @@ fun ReaderDrawer(
     onOpenChapters: () -> Unit,
     onSeekChapter: (Int) -> Unit,
     onTogglePlay: () -> Unit,
-    onSleep: (Int) -> Unit,
+    onSleepNext: () -> Unit,
     onNightToggle: () -> Unit,
     onSkipBrackets: (Boolean) -> Unit,
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
+    onPrevSentence: () -> Unit,
+    onNextSentence: () -> Unit,
     onSeekTo: (group: Int, offsetMs: Int) -> Unit,
     brightness: Float?,
     onBrightness: (Float?) -> Unit,
@@ -154,14 +157,16 @@ fun ReaderDrawer(
                 DrawerPlayerBlock(
                     playing = playing,
                     speed = speed,
-                    sleepMinutes = sleepMinutes,
+                    sleepLabel = sleepLabel,
                     play = play,
                     positionMs = positionMs,
                     onTogglePlay = onTogglePlay,
                     onPrev = onPrevChapter,
                     onNext = onNextChapter,
+                    onPrevSentence = onPrevSentence,
+                    onNextSentence = onNextSentence,
                     onSpeed = onSpeed,
-                    onSleep = onSleep,
+                    onSleepNext = onSleepNext,
                     onSeekTo = onSeekTo,
                 )
                 HorizontalDivider()
@@ -189,7 +194,6 @@ fun ReaderDrawer(
                     autoPageSec = autoPageSec,
                     autoScrollSpeed = autoScrollSpeed,
                     playing = playing,
-                    sleepMinutes = sleepMinutes,
                     skipBrackets = skipBrackets,
                     onFontSize = onFontSize,
                     onLineHeight = onLineHeight,
@@ -204,7 +208,6 @@ fun ReaderDrawer(
                     onAutoPageSec = onAutoPageSec,
                     onAutoScrollSpeed = onAutoScrollSpeed,
                     onTogglePlay = onTogglePlay,
-                    onSleep = onSleep,
                     onSkipBrackets = onSkipBrackets,
                     brightness = brightness,
                     onBrightness = onBrightness,
@@ -383,7 +386,6 @@ private fun SettingsLayer(
     autoPageSec: Int,
     autoScrollSpeed: Float,
     playing: Boolean,
-    sleepMinutes: Int,
     skipBrackets: Boolean,
     onFontSize: (Int) -> Unit,
     onLineHeight: (Int) -> Unit,
@@ -398,7 +400,6 @@ private fun SettingsLayer(
     onAutoPageSec: (Int) -> Unit,
     onAutoScrollSpeed: (Float) -> Unit,
     onTogglePlay: () -> Unit,
-    onSleep: (Int) -> Unit,
     onSkipBrackets: (Boolean) -> Unit,
     script: String,
     onScript: (String) -> Unit,
@@ -625,19 +626,21 @@ private fun SettingsLayer(
     }
 }
 
-/** 抽屉顶部的播放器块：大播放键 + 上下章 + 倍速 + 睡眠 */
+/** 抽屉顶部的播放器块：大播放键 + 上下章 + 上下句 + 倍速 + 睡眠 */
 @Composable
 private fun DrawerPlayerBlock(
     playing: Boolean,
     speed: Float,
-    sleepMinutes: Int,
+    sleepLabel: String,
     play: HearBookSession.PlayState,
     positionMs: Int,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
+    onPrevSentence: () -> Unit,
+    onNextSentence: () -> Unit,
     onSpeed: (Float) -> Unit,
-    onSleep: (Int) -> Unit,
+    onSleepNext: () -> Unit,
     onSeekTo: (Int, Int) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -689,8 +692,11 @@ private fun DrawerPlayerBlock(
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
-                .clickable { onPrev() }
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(onClickLabel = "上一章", role = Role.Button, onClick = onPrev)
+                .semantics { contentDescription = "上一章" }
                 .padding(horizontal = 10.dp, vertical = 4.dp)
+                .wrapContentSize(Alignment.Center),
         )
         // 播放 / 暂停
         Box(
@@ -713,8 +719,11 @@ private fun DrawerPlayerBlock(
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
-                .clickable { onNext() }
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(onClickLabel = "下一章", role = Role.Button, onClick = onNext)
+                .semantics { contentDescription = "下一章" }
                 .padding(horizontal = 10.dp, vertical = 4.dp)
+                .wrapContentSize(Alignment.Center),
         )
         // 倍速
         PlayerPill("${speed}x") {
@@ -722,13 +731,45 @@ private fun DrawerPlayerBlock(
             val i = all.indexOfFirst { it == speed }.coerceAtLeast(0)
             onSpeed(all[(i + 1) % all.size])
         }
-        // 睡眠
-        PlayerPill(if (sleepMinutes <= 0) "睡眠" else "${sleepMinutes}分") {
-            val all = listOf(0, 15, 30, 60)
-            val i = all.indexOfFirst { it == sleepMinutes }.coerceAtLeast(0)
-            onSleep(all[(i + 1) % all.size])
+        // 睡眠：分钟 → 本章完 → 本段完 → 关，点一下切一档
+        PlayerPill(sleepLabel) { onSleepNext() }
         }
+        // 上一句 / 下一句：相对当前播放句 ±1（边界夹住）
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SentenceStepButton("上句", "上一句", onPrevSentence, Modifier.weight(1f))
+            SentenceStepButton("下句", "下一句", onNextSentence, Modifier.weight(1f))
         }
+        Spacer(Modifier.height(2.dp))
+    }
+}
+
+/** 句级步进按钮：和 PaneTab 同一 48dp 规范 */
+@Composable
+private fun SentenceStepButton(
+    text: String,
+    contentDesc: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClickLabel = contentDesc, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = contentDesc }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

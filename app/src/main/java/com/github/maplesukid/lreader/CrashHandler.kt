@@ -2,13 +2,11 @@ package com.github.maplesukid.lreader
 
 import android.content.Context
 import android.os.Build
-import ch.qos.logback.classic.LoggerContext
 import com.github.maplesukid.common.utils.ClipboardUtils
 import com.github.maplesukid.common.utils.longToast
 import com.github.maplesukid.common.utils.runOnUI
 import com.github.maplesukid.lreader.constant.AppConst
-import io.github.oshai.kotlinlogging.KotlinLogging
-import org.slf4j.LoggerFactory
+import timber.log.Timber
 import java.time.LocalDateTime
 
 
@@ -17,7 +15,6 @@ class CrashHandler(val context: Context) : Thread.UncaughtExceptionHandler {
         const val TAG = "CrashHandler"
     }
     private var mDefaultHandler = Thread.getDefaultUncaughtExceptionHandler()
-    private val logger = KotlinLogging.logger(TAG)
 
     init {
         Thread.setDefaultUncaughtExceptionHandler(this)
@@ -25,9 +22,6 @@ class CrashHandler(val context: Context) : Thread.UncaughtExceptionHandler {
 
     override fun uncaughtException(t: Thread, e: Throwable) {
         handleException(e)
-        val ctx = LoggerFactory.getILoggerFactory() as LoggerContext
-        ctx.stop()
-
         mDefaultHandler?.uncaughtException(t, e)
     }
 
@@ -39,10 +33,7 @@ class CrashHandler(val context: Context) : Thread.UncaughtExceptionHandler {
         val androidVersion = Build.VERSION.RELEASE
         val modelName = Build.MODEL
 
-        logger.error (e) {
-            "$brand / $device / $modelName / $androidVersion" +
-                    "\n$versionName ($versionCode)"
-        }
+        Timber.tag(TAG).e(e, "$brand / $device / $modelName / $androidVersion\n$versionName ($versionCode)")
         if (BuildConfig.DEBUG) return
 
         context.longToast("L-Reader 已崩溃，稍后会把日志复制到剪贴板")

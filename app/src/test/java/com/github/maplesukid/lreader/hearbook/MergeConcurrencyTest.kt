@@ -1,8 +1,9 @@
 package com.github.maplesukid.lreader.hearbook
 
 import android.content.Context
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.github.maplesukid.database.hearbook.hdb
+import com.github.maplesukid.database.hearbook.HearBookDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -30,6 +31,7 @@ class MergeConcurrencyTest {
     private val appCtx: Context
         get() = ApplicationProvider.getApplicationContext()
 
+    private lateinit var db: HearBookDatabase
     private lateinit var repo: HearBookRepository
     private val bid = "merge-b1"
     private val sig = "testsig|v1|16000|0|-1|4|120_400|1|orig"
@@ -37,8 +39,13 @@ class MergeConcurrencyTest {
     @Before
     fun setUp() {
         // hdb 单例走 splitties.appCtx：Robolectric 下 App Startup 不跑，手动注入
+        // 内存库隔离：不共用 hdb 文件单例，避免跨测试类污染
         appCtx.injectAsAppCtx()
-        repo = HearBookRepository(appCtx)
+        db = Room.inMemoryDatabaseBuilder(
+            appCtx,
+            HearBookDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        repo = HearBookRepository(appCtx, db)
         runBlocking {
             repo.markChapterReady(bid, 0, sig)
             val bucket = HearBookRepository.bucketFor(sig)
@@ -56,9 +63,7 @@ class MergeConcurrencyTest {
 
     @After
     fun tearDown() {
-        runBlocking {
-            runCatching { hdb.dao().deleteAudioChapter(bid, 0) }
-        }
+        runCatching { db.close() }
         runCatching { File(File(appCtx.filesDir, "hearbook"), bid).deleteRecursively() }
     }
 

@@ -2,26 +2,107 @@ package com.github.maplesukid.lreader.hearbook
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import com.github.maplesukid.tts.local.SystemTtsEngine
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
- * 听书/阅读的 UI 入口 ViewModel：只做转发，不存第二份状态。
+ * 听书/阅读的 UI 入口 ViewModel。
  *
- * 状态本体仍在 HearBookSession（进程单例）与 ReadingSession 里，
- * 这里每个成员都是 1 行委托——UI 只认 ViewModel，不再直调单例：
- * 后续要把状态往 ViewModel 里搬（SavedStateHandle 持久化等），调用点不用再改。
+ * UI 状态住这里：屏幕（uiState，SavedState 持久化）、音量键归属、
+ * 翻页请求、章页数计数、选 tab 一次性意图。
+ * 播放与生成仍是 HearBookSession（进程单例）的事——那些是服务级状态，
+ * 不跟着界面走；拿不到 ViewModelStore 的地方（Application、通知服务）
+ * 继续直调单例。
  *
  * 类型（PlayState/OpenIntent/TaskState……）继续用 HearBookSession.* 原名，
- * 这里只转值与方法，不转类型。
- *
- * 拿不到 ViewModelStore 的地方（Application、MediaSessionService）继续直调
- * HearBookSession，那是同一份状态，只是少走一层转发。
+ * 方法能转发的还是 1 行转发。
  */
-class HearBookViewModel(application: Application) : AndroidViewModel(application) {
+class HearBookViewModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle,
+) : AndroidViewModel(application) {
+
+    /**
+     * UI 屏状态（进程单例之外唯一的真相源，SavedStateHandle 持久化）。
+     * 运行时与 HearBookSession.route 单向同步；进程重建后按存的值重开书，
+     * 正文位置（charOffset 在库里）与抽屉/搜索态（rememberSaveable）一起回来。
+     */
+    sealed interface ReaderUiState {
+        data object Shelf : ReaderUiState
+        data class Catalog(val bookId: String) : ReaderUiState
+        data class Loading(val bookId: String) : ReaderUiState
+        data class Reading(val bookId: String, val chapter: Int) : ReaderUiState
+    }
+
+    private fun encodeUiState(s: ReaderUiState): String = when (s) {
+        ReaderUiState.Shelf -> "shelf"
+        is ReaderUiState.Catalog -> "catalog:${s.bookId}"
+        is ReaderUiState.Loading -> "loading:${s.bookId}"
+        is ReaderUiState.Reading -> "reading:${s.bookId}:${s.chapter}"
+    }
+
+    private fun decodeUiState(raw: String?): ReaderUiState {
+        val parts = (raw ?: "").split(":")
+        return try {
+            when (parts[0]) {
+                "catalog" -> ReaderUiState.Catalog(parts[1])
+                "loading" -> ReaderUiState.Loading(parts[1])
+                "reading" -> ReaderUiState.Reading(parts[1], parts[2].toInt())
+                else -> ReaderUiState.Shelf
+            }
+        } catch (_: Exception) {
+            ReaderUiState.Shelf
+        }
+    }
+
+    private val _uiState = MutableStateFlow<ReaderUiState>(decodeUiState(savedStateHandle["uiRoute"]))
+    val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+
+    /** 打开书时直接落到目录页的哪个 tab：一次性的，消费完清零（不进 SavedState） */
+    var pendingChapterTab: Int = -1
+
+    /** 音量键当前是否归阅读页：搜索/抽屉/选区/二级页打开时交还系统音量 */
+    @Volatile
+    var volumeKeysArmed: Boolean = false
+
+    /** 音量键翻页请求：Activity.onKeyDown 发射，阅读页消费（+1 下一页 / -1 上一页） */
+    val pageTurnRequests = MutableSharedFlow<Int>(extraBufferCapacity = 1)
+
+    /** 章页数表变化计数：页脚的「已读/全书页数」靠它刷新 */
+    private val _pageCountTick = MutableStateFlow(0)
+    val pageCountTick: StateFlow<Int> = _pageCountTick
+
+    fun bumpPageCount() {
+        _pageCountTick.value += 1
+    }
 
     init {
         HearBookSession.init(application)
+        viewModelScope.launch {
+            HearBookSession.route.collect { r ->
+                val u = when (r) {
+                    is ReadingSession.ReaderRoute.Shelf -> ReaderUiState.Shelf
+                    is ReadingSession.ReaderRoute.Catalog -> ReaderUiState.Catalog(r.bookId)
+                    is ReadingSession.ReaderRoute.Loading -> ReaderUiState.Loading(r.bookId)
+                    is ReadingSession.ReaderRoute.Reading -> ReaderUiState.Reading(r.bookId, r.chapter)
+                }
+                _uiState.value = u
+                savedStateHandle["uiRoute"] = encodeUiState(u)
+            }
+        }
+        // 进程重建：按存的值重开书（新进程无状态，只能走开书流程恢复）
+        when (val u = _uiState.value) {
+            is ReaderUiState.Reading -> openBookChapter(u.bookId, u.chapter)
+            is ReaderUiState.Catalog -> openBook(u.bookId)
+            is ReaderUiState.Loading -> openBook(u.bookId)
+            ReaderUiState.Shelf -> Unit
+        }
     }
 
     // ---------------- 状态（只读转发） ----------------
@@ -36,26 +117,17 @@ class HearBookViewModel(application: Application) : AndroidViewModel(application
     val playingChapter: StateFlow<Int> get() = HearBookSession.playingChapter
     val positionMs: StateFlow<Int> get() = HearBookSession.positionMs
     val curSentence: StateFlow<Int> get() = HearBookSession.curSentence
-    val pageCountTick: StateFlow<Int> get() = HearBookSession.pageCountTick
     val tasks: StateFlow<Map<Int, HearBookSession.ChapterTask>> get() = HearBookSession.tasks
     val ready: StateFlow<Set<Int>> get() = HearBookSession.ready
     val status: StateFlow<String> get() = HearBookSession.status
     val sleepMinutes: StateFlow<Int> get() = HearBookSession.sleepMinutes
+    val sleepMode: StateFlow<SleepTimer.SleepMode> get() = HearBookSession.sleepMode
     val voice: StateFlow<HearBookSession.VoiceState> get() = HearBookSession.voice
     val voiceLabel: String get() = HearBookSession.voiceLabel
-    val pageTurnRequests: MutableSharedFlow<Int> get() = HearBookSession.pageTurnRequests
-
-    var pendingChapterTab: Int
-        get() = HearBookSession.pendingChapterTab
-        set(value) { HearBookSession.pendingChapterTab = value }
-
-    var volumeKeysArmed: Boolean
-        get() = HearBookSession.volumeKeysArmed
-        set(value) { HearBookSession.volumeKeysArmed = value }
-
     fun anchorFor(chapter: Int): Int? = HearBookSession.anchorFor(chapter)
     fun voiceState(): Triple<String, Int, Int> = HearBookSession.voiceState()
-    fun bumpPageCount() = HearBookSession.bumpPageCount()
+    suspend fun systemVoices(): List<SystemTtsEngine.SysVoice> = HearBookSession.systemVoices()
+    fun isCurrentModelMissing(): Boolean = HearBookSession.isCurrentModelMissing()
 
     suspend fun readChapterForPrefetch(bookId: String, chapter: Int): HearChapter? =
         HearBookSession.readChapterForPrefetch(bookId, chapter)
@@ -101,6 +173,8 @@ class HearBookViewModel(application: Application) : AndroidViewModel(application
     fun setSpeed(speed: Float) = HearBookSession.setSpeed(speed)
     fun stopAll() = HearBookSession.stopAll()
     fun setSleepTimer(minutes: Int) = HearBookSession.setSleepTimer(minutes)
+    fun sleepAtChapterEnd() = HearBookSession.sleepAtChapterEnd()
+    fun sleepAtGroupEnd(fromGroup: Int) = HearBookSession.sleepAtGroupEnd(fromGroup)
     fun setVoice(model: String, voice: Int, dialog: Int) = HearBookSession.setVoice(model, voice, dialog)
     fun onAudioOptionChanged() = HearBookSession.onAudioOptionChanged()
     suspend fun quiesceAudioTasks() = HearBookSession.quiesceAudioTasks()

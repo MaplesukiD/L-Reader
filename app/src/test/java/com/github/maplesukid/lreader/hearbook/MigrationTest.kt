@@ -67,7 +67,12 @@ class MigrationTest {
             }.orEmpty()) {
                 if (q.isNotBlank()) db.execSQL(q)
             }
-            // 旧数据：书 + 章 + 进度
+            // 旧数据：书 + 章 + 进度；只填本版本存在的列（v4 起 book 有 script 等非空列）
+            val bookCols = db.rawQuery("PRAGMA table_info(book)", null).use { c ->
+                buildSet {
+                    while (c.moveToNext()) add(c.getString(1))
+                }
+            }
             val book = ContentValues().apply {
                 put("id", "old-book")
                 put("title", "旧书")
@@ -79,6 +84,7 @@ class MigrationTest {
                 put("lastReadAt", 1L)
                 put("groupSize", 400)
                 put("firstGroupSize", 120)
+                if ("script" in bookCols) put("script", "orig")
             }
             db.insertOrThrow("book", null, book)
             val chapter = ContentValues().apply {
@@ -91,8 +97,13 @@ class MigrationTest {
             }
             db.insertOrThrow("chapter", null, chapter)
             // 顺手塞一条旧划线：验证迁移后还在。
-            // 注意不带 note 列插（v2/v3 的 annotation 表都没有 note），
-            // v3→v4 迁移后它应该自动变成空字符串。
+            // v2/v3 的 annotation 表没有 note 列，v3→v4 迁移后它自动变成空字符串；
+            // v4 建出来的表自带 note 非空列，不带就插不进去，有该列时直接置空串。
+            val annotationCols = db.rawQuery("PRAGMA table_info(annotation)", null).use { c ->
+                buildSet {
+                    while (c.moveToNext()) add(c.getString(1))
+                }
+            }
             val annotation = ContentValues().apply {
                 put("bookId", "old-book")
                 put("chapterIndex", 0)
@@ -103,6 +114,7 @@ class MigrationTest {
                 put("text", "旧书正")
                 put("style", 0)
                 put("createdAt", 1L)
+                if ("note" in annotationCols) put("note", "")
             }
             db.insertOrThrow("annotation", null, annotation)
             db.version = version
@@ -118,7 +130,7 @@ class MigrationTest {
         val file = newDbFile()
         createFromSchema("2.json", 2, file.absolutePath)
 
-        // 数据库版本已升到 4：v2 库要走 2→3→4 整条链（Room 自动串联）
+        // 数据库版本已升到 5：v2 库要走 2→3→4→5 整条链（Room 自动串联）
         val db = Room.databaseBuilder(
             ApplicationProvider.getApplicationContext(),
             HearBookDatabase::class.java,
@@ -126,6 +138,7 @@ class MigrationTest {
         ).addMigrations(
             HearBookDatabase.MIGRATION_2_3,
             HearBookDatabase.MIGRATION_3_4,
+            HearBookDatabase.MIGRATION_4_5,
         ).allowMainThreadQueries()
             .build()
         try {
@@ -186,6 +199,7 @@ class MigrationTest {
         ).addMigrations(
             HearBookDatabase.MIGRATION_2_3,
             HearBookDatabase.MIGRATION_3_4,
+            HearBookDatabase.MIGRATION_4_5,
         ).allowMainThreadQueries()
             .build()
         try {
@@ -247,5 +261,123 @@ class MigrationTest {
         assertEquals(norm(bookmarkSql!!), norm(HearBookDatabase.CREATE_BOOKMARK))
         require(annotationSql!!.contains("`note` TEXT NOT NULL")) { "4.json 的 annotation 缺 note 列" }
         require(bookSql!!.contains("`script` TEXT NOT NULL")) { "4.json 的 book 缺 script 列" }
+    }
+
+    @Test
+    fun migrate4To5KeepsDataAndAddsTables() = runBlocking {
+        val file = newDbFile()
+        createFromSchema("4.json", 4, file.absolutePath)
+        // 塞一条旧统计：迁移后 bookId 记空串，老总量含义不变
+        val raw = SQLiteDatabase.openDatabase(
+            file.absolutePath, null,
+            SQLiteDatabase.OPEN_READWRITE,
+        )
+        raw.execSQL(
+            "INSERT INTO daily_stats (date, readSeconds, listenSeconds) VALUES ('2026-01-01', 60, 30)",
+        )
+        raw.setVersion(4)
+        raw.close()
+
+        val db = Room.databaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            HearBookDatabase::class.java,
+            file.absolutePath,
+        ).addMigrations(
+            HearBookDatabase.MIGRATION_2_3,
+            HearBookDatabase.MIGRATION_3_4,
+            HearBookDatabase.MIGRATION_4_5,
+        ).allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.dao()
+            // 旧数据还在：书、章、划线（带 note）
+            assertEquals("旧书", dao.book("old-book")?.title)
+            assertEquals("", dao.book("old-book")?.group)
+            assertEquals("", dao.book("old-book")?.ftsRulesV)
+            assertEquals("旧书正文内容。", dao.chapterContent("old-book", 0))
+            assertEquals("", dao.chapterIndex("old-book").first().volume)
+            val anns = dao.annotations("old-book")
+            assertEquals(1, anns.size)
+            // 老统计行：bookId 记空串，数值不动
+            val stats = dao.dailyStatsRange("0000-00-00", "9999-99-99")
+            assertEquals(1, stats.size)
+            assertEquals("", stats[0].bookId)
+            assertEquals(60, stats[0].readSeconds)
+            assertEquals(30, stats[0].listenSeconds)
+            // 新表可用：规则增删查
+            val id = dao.upsertReplaceRule(
+                com.github.maplesukid.database.entities.hearbook.ReplaceRuleEntity(
+                    name = "测试", pattern = "x", replacement = "y",
+                    scope = "all", enabled = true, sort = 0,
+                )
+            )
+            assertTrue(id > 0)
+            assertEquals(1, dao.replaceRules().size)
+            dao.deleteReplaceRule(id)
+            assertEquals(0, dao.replaceRules().size)
+            // 新列可写
+            dao.updateBookGroup("old-book", "仙侠")
+            assertEquals("仙侠", dao.book("old-book")?.group)
+            dao.updateBookFtsRulesV("old-book", "abc123")
+            assertEquals("abc123", dao.book("old-book")?.ftsRulesV)
+            // FTS 照常可用
+            val raw2 = "旧书正文内容。"
+            dao.insertFts(
+                listOf(
+                    com.github.maplesukid.database.entities.hearbook.ChapterFtsEntity(
+                        "old-book", 0, 0, TxtParser.spaceForFts(raw2), raw2
+                    )
+                )
+            )
+            val hits = dao.searchFts("old-book", TxtParser.buildFtsQuery("正文")!!, 10)
+            assertEquals(1, hits.size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun migration45DdlMatchesGeneratedSchema() {
+        // MIGRATION_4_5 的建表语句必须和 Room 生成的 5.json 完全一致；
+        // daily_stats 是重建的：生成器里的新表 CREATE 必须和迁移里的语句一致
+        // （表名占位不同，比较时统一后再比）。
+        // ALTER 只加列不改列，这里锁死 CREATE + 新列存在。
+        val stream = javaClass.classLoader!!
+            .getResourceAsStream("migration/5.json")
+            ?: error("test resources 里找不到 migration/5.json")
+        val schema = JSONObject(stream.bufferedReader().readText())
+        val entities = schema.getJSONObject("database").getJSONArray("entities")
+        var ruleSql: String? = null
+        var dailySql: String? = null
+        var chapterSql: String? = null
+        var bookSql: String? = null
+        for (i in 0 until entities.length()) {
+            val e = entities.getJSONObject(i)
+            when (e.getString("tableName")) {
+                "replace_rule" -> ruleSql =
+                    e.getString("createSql").replace("\${TABLE_NAME}", "replace_rule")
+                "daily_stats" -> dailySql =
+                    e.getString("createSql").replace("\${TABLE_NAME}", "daily_stats_new")
+                "chapter" -> chapterSql = e.getString("createSql")
+                "book" -> bookSql = e.getString("createSql")
+            }
+        }
+        requireNotNull(ruleSql) { "5.json 里没有 replace_rule" }
+        val norm = { s: String -> s.replace("\\s+".toRegex(), " ").trim() }
+        assertEquals(norm(ruleSql!!), norm(HearBookDatabase.CREATE_REPLACE_RULE))
+        requireNotNull(dailySql)
+        val generatedNew = norm(dailySql!!)
+        val expectedNew = norm(
+            "CREATE TABLE IF NOT EXISTS `daily_stats_new` (" +
+                "`date` TEXT NOT NULL, " +
+                "`bookId` TEXT NOT NULL, " +
+                "`readSeconds` INTEGER NOT NULL, " +
+                "`listenSeconds` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`date`, `bookId`))",
+        )
+        assertEquals(expectedNew, generatedNew)
+        require(chapterSql!!.contains("`volume` TEXT NOT NULL")) { "5.json 的 chapter 缺 volume 列" }
+        require(bookSql!!.contains("`group` TEXT NOT NULL")) { "5.json 的 book 缺 group 列" }
+        require(bookSql.contains("`ftsRulesV` TEXT NOT NULL")) { "5.json 的 book 缺 ftsRulesV 列" }
     }
 }

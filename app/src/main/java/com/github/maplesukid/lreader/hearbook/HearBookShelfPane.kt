@@ -2,8 +2,12 @@
 
 package com.github.maplesukid.lreader.hearbook
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +41,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -102,18 +108,33 @@ internal fun ShelfPane(
     onContinue: (BookMeta) -> Unit,
     onPickCover: (BookMeta) -> Unit,
     onImport: () -> Unit,
+    onImportBatch: () -> Unit = {},
     onSettings: () -> Unit,
     onRename: (BookMeta) -> Unit,
     onClearAudio: (BookMeta) -> Unit,
     onDelete: (BookMeta) -> Unit,
     onScriptCycle: (BookMeta) -> Unit,
     onOpenTab: (BookMeta, Int) -> Unit,
+    onOpenDetail: (BookMeta) -> Unit = {},
+    groups: List<String> = emptyList(),
+    selectedGroup: String = "",
+    onSelectGroup: (String) -> Unit = {},
+    onSetGroup: (BookMeta, String) -> Unit = { _, _ -> },
 ) {
     Column(Modifier.fillMaxSize()) {
         HearTopBar(
             title = "书架",
             subtitle = if (books.isEmpty()) "还没有书" else "共 ${books.size} 本",
             actions = {
+                Text(
+                    "批量",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onImportBatch)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                )
                 IconButton(onClick = onImport) {
                     Icon(Icons.Rounded.Add, contentDescription = "导入txt")
                 }
@@ -152,6 +173,24 @@ internal fun ShelfPane(
             )
         }
 
+        // 分组过滤：有分组的书才显示 chip 栏；"全部"永远在首位
+        if (groups.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PaneTab("全部", selectedGroup.isEmpty()) { onSelectGroup("") }
+                for (g in groups) {
+                    PaneTab(g, selectedGroup == g) {
+                        onSelectGroup(if (selectedGroup == g) "" else g)
+                    }
+                }
+            }
+        }
+
         if (books.isEmpty()) {
             EmptyHint(
                 icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(56.dp)) },
@@ -173,18 +212,32 @@ internal fun ShelfPane(
                     .debounce(500)
                     .collect { idx -> shelfSettings.setShelfScroll(idx) }
             }
+            // 分组过滤在本层做：调用方只管传全量 books + 当前选中组
+            val shown = remember(books, selectedGroup) {
+                if (selectedGroup.isEmpty()) books
+                else books.filter { it.group == selectedGroup }
+            }
+            if (shown.isEmpty()) {
+                EmptyHint(
+                    icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(56.dp)) },
+                    title = "这个分组是空的",
+                    subtitle = "长按书卡可设置分组",
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            } else {
             LazyColumn(
                 state = shelfState,
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                itemsIndexed(books, key = { _, b -> b.id }) { _, b ->
+                itemsIndexed(shown, key = { _, b -> b.id }) { _, b ->
                     BookCard(
                         book = b,
                         voiceLabel = voiceLabel,
                         lastRead = lastReadOf(b.id),
                         coverPath = coverPathOf(b.id),
+                        groups = groups,
                         onOpen = { onOpen(b) },
                         onContinue = { onContinue(b) },
                         onPickCover = { onPickCover(b) },
@@ -193,8 +246,11 @@ internal fun ShelfPane(
                         onDelete = { onDelete(b) },
                         onScriptCycle = { onScriptCycle(b) },
                         onOpenTab = { tab -> onOpenTab(b, tab) },
+                        onOpenDetail = { onOpenDetail(b) },
+                        onSetGroup = { g -> onSetGroup(b, g) },
                     )
                 }
+            }
             }
         }
 
@@ -202,6 +258,7 @@ internal fun ShelfPane(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun BookCard(
     book: BookMeta,
@@ -216,11 +273,14 @@ internal fun BookCard(
     onDelete: () -> Unit,
     onScriptCycle: () -> Unit,
     onOpenTab: (Int) -> Unit,
+    groups: List<String> = emptyList(),
+    onOpenDetail: () -> Unit = {},
+    onSetGroup: (String) -> Unit = {},
 ) {
     var menu by remember { mutableStateOf(false) }
     // 0 = 无，1 = 清空音频，2 = 删除书
     var confirmAction by remember { mutableStateOf(0) }
-    var showInfo by remember { mutableStateOf(false) }
+    var showGroupDialog by remember(book.id) { mutableStateOf(false) }
     val color = coverColor(book.name)
 
     Card(
@@ -232,7 +292,7 @@ internal fun BookCard(
     ) {
         Row(
             Modifier.fillMaxWidth()
-                .clickable(onClick = onOpen)
+                .combinedClickable(onClick = onOpen, onLongClick = { showGroupDialog = true })
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -309,7 +369,11 @@ internal fun BookCard(
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
                         text = { Text("书籍详情") },
-                        onClick = { menu = false; showInfo = true }
+                        onClick = { menu = false; onOpenDetail() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (book.group.isEmpty()) "设置分组" else "分组：${book.group}") },
+                        onClick = { menu = false; showGroupDialog = true }
                     )
                     DropdownMenuItem(
                         text = { Text("标注") },
@@ -365,25 +429,154 @@ internal fun BookCard(
                 onDismiss = { confirmAction = 0 }
             )
         }
-        if (showInfo) {
-            AlertDialog(
-                onDismissRequest = { showInfo = false },
-                title = { Text(book.name) },
-                text = {
-                    Column {
-                        if (book.author.isNotBlank()) Text("作者：${book.author}")
-                        Text("共 ${book.chapterCount} 章 · 约${book.totalChars / 10000}万字")
-                        Text("简繁：${ScriptConverter.label(book.script)}")
-                        lastRead?.let { (ch, _) ->
-                            Text("上次读到：第 ${ch + 1} 章")
-                        }
-                    }
+        if (showGroupDialog) {
+            GroupSetDialog(
+                bookName = book.name,
+                current = book.group,
+                groups = groups,
+                onDismiss = { showGroupDialog = false },
+                onConfirm = { g ->
+                    showGroupDialog = false
+                    onSetGroup(g)
                 },
-                confirmButton = {
-                    TextButton(onClick = { showInfo = false }) { Text("关闭") }
-                }
             )
         }
+    }
+}
+
+/** 设置分组：输入新分组名，或点已有分组；清空 = 移出分组 */
+@Composable
+private fun GroupSetDialog(
+    bookName: String,
+    current: String,
+    groups: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var draft by remember(current) { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设置分组") },
+        text = {
+            Column {
+                Text(
+                    "《$bookName》",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("分组名，留空 = 未分组") },
+                    singleLine = true,
+                )
+                if (groups.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("已有分组", style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (g in groups) {
+                            Text(
+                                g,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (g == draft) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(
+                                        if (g == draft) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { draft = g }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(draft.trim()) }) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** 批量导入：多选 txt 逐本提交，逐本显示状态；取消只影响还没开始的书 */
+@Composable
+internal fun BatchImportDialog(
+    queue: BatchQueue,
+    running: Boolean,
+    onCancelRest: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { if (!running) onDismiss() },
+        title = { BatchImportTitle() },
+        text = { BatchImportBody(queue) },
+        confirmButton = { BatchImportActions(running, onCancelRest, onDismiss) },
+    )
+}
+
+/**
+ * 对话框槽位拆出来：Roborazzi 在 Robolectric 下截不到 Dialog 自带窗口
+ * （透明 Activity 根节点是空的），截图用例走 [DialogFrame] 复用同一套槽位，
+ * 线上继续走 AlertDialog。
+ */
+@Composable
+internal fun BatchImportTitle() {
+    Text("批量导入")
+}
+
+@Composable
+internal fun BatchImportBody(queue: BatchQueue) {
+    if (queue.items.isEmpty()) {
+        Text("没有文件。")
+    } else {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+            itemsIndexed(queue.items, key = { _, it -> it.key }) { _, item ->
+                val statusText = when (item.status) {
+                    BatchQueue.Status.IDLE -> "等待中"
+                    BatchQueue.Status.GENERATING ->
+                        if (item.total > 0) "生成中 ${item.done}/${item.total} 章" else "生成中…"
+                    BatchQueue.Status.DONE -> "完成（${item.chapters} 章）"
+                    BatchQueue.Status.FAILED -> "失败：${item.error ?: "未知错误"}"
+                    BatchQueue.Status.SKIPPED -> "已跳过"
+                }
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(
+                        item.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BatchImportActions(
+    running: Boolean,
+    onCancelRest: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (running) {
+        TextButton(onClick = onCancelRest) { Text("取消剩余") }
+    } else {
+        TextButton(onClick = onDismiss) { Text("关闭") }
     }
 }
 

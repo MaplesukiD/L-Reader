@@ -48,18 +48,22 @@ object ChapterLoader {
         content: String,
         firstMax: Int,
         restMax: Int,
+        /** 文本替换规则（显示口径）：分句/分组之前先执行，显示/朗读/合成同源 */
+        rules: List<ReplaceRule> = emptyList(),
     ): ChapterContent {
-        val (sents, paras) = TxtParser.splitByParagraph(content)
+        val rt = ReplaceRules.apply(title, ReplaceRules.SCOPE_DISPLAY, rules)
+        val rc = ReplaceRules.apply(content, ReplaceRules.SCOPE_DISPLAY, rules)
+        val (sents, paras) = TxtParser.splitByParagraph(rc)
         val ranges = TxtParser.splitRangesBySpeaker(
             TxtParser.groupSentencesAdaptive(sents, firstMax, restMax), sents
         )
-        // 句首偏移：逐句在原文里向后找，找不到就停在上一句末尾（与旧 charOffsetOf 同算法）
+        // 句首偏移：逐句在规则后的正文里向后找，找不到就停在上一句末尾（与旧 charOffsetOf 同算法）
         val starts = IntArray(sents.size)
         var pos = 0
         for (i in sents.indices) {
-            val at = content.indexOf(sents[i], pos)
+            val at = rc.indexOf(sents[i], pos)
             if (at < 0) {
-                starts[i] = pos.coerceIn(0, content.length)
+                starts[i] = pos.coerceIn(0, rc.length)
             } else {
                 starts[i] = at
                 pos = at + sents[i].length
@@ -73,6 +77,6 @@ object ChapterLoader {
                 }
             }
         }
-        return ChapterContent(title, sents, paras, ranges, offs, starts)
+        return ChapterContent(rt, sents, paras, ranges, offs, starts)
     }
 }

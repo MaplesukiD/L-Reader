@@ -106,10 +106,11 @@ class ReadingSession {
         gen: Int,
         loadChapter: suspend (Int) -> HearChapter?,
         touch: suspend (Int) -> Unit,
+        rules: List<ReplaceRule> = emptyList(),
     ) {
         val ch = loadChapter(chapter) ?: return
         if (!isCurrentOpen(gen)) return
-        val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize)
+        val parsed = ChapterLoader.parse(ch.title, ch.content, firstGroupSize, groupSize, rules)
         if (!isCurrentOpen(gen)) return
         touch(chapter)
         setContent(chapter, parsed)

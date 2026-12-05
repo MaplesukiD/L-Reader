@@ -1,5 +1,7 @@
 package com.github.maplesukid.lreader.hearbook
 
+import android.content.Context
+import android.net.Uri
 import androidx.compose.ui.text.font.FontFamily
 import java.io.File
 
@@ -44,6 +46,61 @@ object HearBookFonts {
         val sorted = out.distinctBy { it.path }.sortedBy { it.label.lowercase() }
         cache = sorted
         return sorted
+    }
+
+    /** 用户导入的字体目录：filesDir 下的 fonts 子目录（ttf/otf/ttc） */
+    fun fontsDir(context: Context): File =
+        File(context.filesDir, "fonts").apply { mkdirs() }
+
+    /** 已导入的字体（按文件名排序）：设置页列表用 */
+    fun importedFonts(context: Context): List<SysFont> {
+        val out = mutableListOf<SysFont>()
+        runCatching {
+            fontsDir(context).listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                val name = f.name.lowercase()
+                if (exts.none { name.endsWith(it) }) return@forEach
+                out.add(SysFont(f.nameWithoutExtension, f.absolutePath))
+            }
+        }
+        return out.sortedBy { it.label.lowercase() }
+    }
+
+    /**
+     * 从 SAF uri 导入字体：只认 ttf/otf/ttc（后缀判断），重名自动加后缀。
+     * 失败返回 null（调用方 toast 原因）。
+     */
+    fun importFont(context: Context, uri: Uri, displayName: String?): File? {
+        val raw = (displayName ?: uri.lastPathSegment ?: "font.ttf").trim()
+        val lower = raw.lowercase()
+        if (exts.none { lower.endsWith(it) }) return null
+        val base = raw.take(60).filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' || it == ' ' }.ifBlank { "font.ttf" }
+        return runCatching {
+            val dir = fontsDir(context)
+            var out = File(dir, base)
+            var n = 1
+            while (out.exists()) {
+                val dot = base.lastIndexOf('.')
+                val stem = if (dot > 0) base.substring(0, dot) else base
+                val ext = if (dot > 0) base.substring(dot) else ".ttf"
+                out = File(dir, "${stem}_$n$ext")
+                n++
+            }
+            context.contentResolver.openInputStream(uri)?.use { ins ->
+                out.outputStream().use { ins.copyTo(it) }
+            } ?: return null
+            if (out.length() <= 0) {
+                out.delete()
+                return null
+            }
+            out
+        }.getOrNull()
+    }
+
+    /** 删除已导入的字体（含内存缓存）：当前正在用的话调用方负责回退内置字体 */
+    fun deleteImported(path: String): Boolean {
+        familyCache.remove(path)
+        return runCatching { File(path).delete() }.getOrDefault(false)
     }
 
     /** path -> FontFamily 缓存：Typeface.createFromFile 很贵，绝不能每次重组都建 */

@@ -36,7 +36,7 @@ android {
 dependencies {
     api(libs.splitties.appctx)
     api(libs.kotlinx.coroutines.android)
-    api(libs.logging)
+    api(libs.timber)
 
     implementation(libs.coreKtx)
     implementation(libs.appcompat)

@@ -3,6 +3,7 @@ package com.github.maplesukid.lreader.hearbook
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.RadioButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,13 +32,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.github.maplesukid.tts.local.TtsModels
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.net.Uri
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -165,6 +170,30 @@ fun HearBookSettingsPane(
                     selected = POOL_OPTIONS.indexOfFirst { it == pool },
                     onSelect = { i -> settings.setPoolChapters(POOL_OPTIONS[i]) },
                 )
+                var showEngine by remember { mutableStateOf(false) }
+                val engineLabel = vm.voice.collectAsState().value.label.substringBefore(" ·")
+                NavRow("朗读引擎", "$engineLabel（点我切换，模型缺失时用系统语音）", chevron = true) {
+                    showEngine = true
+                }
+                if (showEngine) {
+                    EnginePickDialog(
+                        current = vm.voiceState().first,
+                        onPick = { id ->
+                            scope.launch {
+                                val firstVoice = if (id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
+                                else com.github.maplesukid.tts.local.TtsModels.byId(id).voices.firstOrNull()?.id ?: 0
+                                vm.setVoice(id, firstVoice, -1)
+                                showEngine = false
+                            }
+                        },
+                        onDismiss = { showEngine = false },
+                    )
+                }
+                var showFonts by remember { mutableStateOf(false) }
+                NavRow("导入字体", "ttf/otf，随书一起用") { showFonts = true }
+                if (showFonts) {
+                    FontImportDialog(onDismiss = { showFonts = false })
+                }
                 Spacer(Modifier.height(8.dp))
 
                 // 阅读统计放进「阅读」展开区里，不再和平级菜单混在一起
@@ -176,11 +205,24 @@ fun HearBookSettingsPane(
                     var dayListen by remember { mutableStateOf(0) }
                     var weekRead by remember { mutableStateOf(0) }
                     var weekListen by remember { mutableStateOf(0) }
-                    LaunchedEffect(Unit) {
+                    var bookRead by remember { mutableStateOf(0) }
+                    var bookListen by remember { mutableStateOf(0) }
+                    var bookWeekRead by remember { mutableStateOf(0) }
+                    var bookWeekListen by remember { mutableStateOf(0) }
+                    var bookStreak by remember { mutableStateOf(0) }
+                    val statBook = vm.book.collectAsState().value
+                    LaunchedEffect(Unit, statBook?.id) {
                         dayRead = progress.readSeconds(0)
                         dayListen = progress.listenSeconds(0)
                         weekRead = progress.weekReadSeconds()
                         weekListen = progress.weekListenSeconds()
+                        statBook?.let { b ->
+                            bookRead = progress.totalReadSeconds(b.id)
+                            bookListen = progress.totalListenSeconds(b.id)
+                            bookWeekRead = progress.weekReadSeconds(b.id)
+                            bookWeekListen = progress.weekListenSeconds(b.id)
+                            bookStreak = progress.readStreakDays(b.id)
+                        }
                     }
                     fun fmtMin(sec: Int): String =
                         if (sec < 60) "${sec} 秒" else "${sec / 60} 分钟"
@@ -194,6 +236,16 @@ fun HearBookSettingsPane(
                                 Spacer(Modifier.height(10.dp))
                                 Text("最近 7 天", style = MaterialTheme.typography.labelMedium)
                                 Text("阅读 ${fmtMin(weekRead)} · 收听 ${fmtMin(weekListen)}")
+                                statBook?.let { b ->
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        "本书《${b.name.take(12)}》",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                    Text("累计阅读 ${fmtMin(bookRead)} · 累计收听 ${fmtMin(bookListen)}")
+                                    Text("近 7 天阅读 ${fmtMin(bookWeekRead)} · 收听 ${fmtMin(bookWeekListen)}")
+                                    Text("连续阅读 $bookStreak 天")
+                                }
                             }
                         },
                         confirmButton = {
@@ -207,6 +259,47 @@ fun HearBookSettingsPane(
         // ================= 有二级页面（带 ›）=================
         NavRow("章节音频", "占用、删除、导出分享") { onOpenSub(SettingsSubPage.AUDIO) }
         NavRow("生成队列", "排队中 / 生成中的章节") { onOpenSub(SettingsSubPage.QUEUE) }
+        var showGenerateAll by remember { mutableStateOf(false) }
+        NavRow("整本生成", "退出 App 也继续，后台逐章合成") { showGenerateAll = true }
+        if (showGenerateAll) {
+            GenerateAllDialog(onDismiss = { showGenerateAll = false })
+        }
+        NavRow("替换规则", "广告/乱码清理，正文·朗读·搜索同源") { onOpenSub(SettingsSubPage.RULES) }
+        var showTocGroups by remember { mutableStateOf(false) }
+        val tocGroups = remember(repo) { repo.tocGroups() }
+        val curTocId by settings.tocGroup.collectAsState()
+        val curTocName = tocGroups.firstOrNull { it.id == curTocId }?.name ?: "网络小说"
+        NavRow("默认分章规则", "$curTocName（导入预览里还能临时换）") { showTocGroups = true }
+        if (showTocGroups) {
+            AlertDialog(
+                onDismissRequest = { showTocGroups = false },
+                title = { Text("默认分章规则") },
+                text = {
+                    Column {
+                        tocGroups.forEach { g ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { settings.setTocGroup(g.id); showTocGroups = false }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = g.id == curTocId,
+                                    onClick = { settings.setTocGroup(g.id); showTocGroups = false },
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(g.name, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showTocGroups = false }) { Text("取消") }
+                },
+            )
+        }
         NavRow("日志", "合成、引擎、播放的错误") { onOpenSub(SettingsSubPage.LOGS) }
         NavRow("应用设置", "关于、帮助") { onOpenSub(SettingsSubPage.APP) }
         NavRow("电池优化白名单", "后台听书保活") { context.requestBatteryWhitelist() }
@@ -408,6 +501,243 @@ private fun NavRow(
             )
         }
     }
+}
+
+/** 朗读引擎选择：Melo/Kokoro/系统语音；模型文件缺失时提示用系统引擎 */
+@Composable
+private fun EnginePickDialog(
+    current: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("朗读引擎") },
+        text = {
+            Column {
+                TtsModels.all.forEach { m ->
+                    val on = m.id == current
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(m.id) }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = on, onClick = { onPick(m.id) })
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(m.name, style = MaterialTheme.typography.bodyLarge)
+                            val desc = when (m.id) {
+                                TtsModels.SYSTEM -> "不占体积不断网，用设备自带语音"
+                                TtsModels.KOKORO -> "8 个中文音色，多角色朗读"
+                                else -> "单音色，体积小、加载快"
+                            }
+                            Text(
+                                desc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "模型文件缺失（首次没拉全资源）时，先用系统引擎顶上。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** 导入字体：SAF 选文件 → filesDir/fonts/；删除正在用的会自动回退内置 */
+@Composable
+private fun FontImportDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings = remember(context) { AppSettings.get(context) }
+    var files by remember { mutableStateOf(emptyList<HearBookFonts.SysFont>()) }
+    var tip by remember { mutableStateOf("") }
+    fun reload() {
+        files = HearBookFonts.importedFonts(context)
+    }
+    LaunchedEffect(Unit) { reload() }
+    val pickFont = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val name = runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (c.moveToFirst() && i >= 0) c.getString(i) else null
+                }
+            }.getOrNull()
+            val f = HearBookFonts.importFont(context, uri, name)
+            withContext(Dispatchers.Main) {
+                if (f == null) {
+                    tip = "只支持 ttf/otf/ttc 文件"
+                } else {
+                    settings.setFontPath(f.absolutePath)
+                    tip = "已导入并启用「${f.nameWithoutExtension}」"
+                    reload()
+                }
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("导入字体") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                if (files.isEmpty()) {
+                    Text(
+                        "还没有导入的字体。ttf/otf 均可，导入后自动启用。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    files.forEach { f ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                f.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(onClick = {
+                                settings.setFontPath(f.path)
+                                tip = "已切换为「${f.label}」"
+                            }) { Text("使用") }
+                            TextButton(onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val wasUsing = settings.fontPath.value == f.path
+                                    HearBookFonts.deleteImported(f.path)
+                                    if (wasUsing) settings.setFontPath("")
+                                    withContext(Dispatchers.Main) {
+                                        tip = if (wasUsing) "已删除并恢复内置字体" else "已删除"
+                                        reload()
+                                    }
+                                }
+                            }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                }
+                if (tip.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(tip, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { pickFont.launch("*/*") }) { Text("从文件导入") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+/** 整本预生成：退出 App 也继续；可取消；中断后重新进入从断点继续 */
+@Composable
+private fun GenerateAllDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val vm: HearBookViewModel = viewModel()
+    val book by vm.book.collectAsState()
+    var status by remember { mutableStateOf("—") }
+    var prog by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var running by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        val id = book?.id ?: return
+        scope.launch(Dispatchers.IO) {
+            val infos = runCatching {
+                androidx.work.WorkManager.getInstance(context)
+                    .getWorkInfosForUniqueWork(GenerateAllWorker.workName(id)).get()
+            }.getOrDefault(emptyList())
+            val info = infos.firstOrNull()
+            withContext(Dispatchers.Main) {
+                running = info != null && !info.state.isFinished
+                status = when (info?.state) {
+                    androidx.work.WorkInfo.State.ENQUEUED -> "排队中"
+                    androidx.work.WorkInfo.State.RUNNING -> "生成中"
+                    androidx.work.WorkInfo.State.SUCCEEDED -> "已完成"
+                    androidx.work.WorkInfo.State.FAILED -> "失败，可重试"
+                    androidx.work.WorkInfo.State.CANCELLED -> "已取消"
+                    androidx.work.WorkInfo.State.BLOCKED -> "等待中"
+                    null -> "未开始"
+                }
+                val d = info?.progress?.getInt(GenerateAllWorker.PROGRESS_DONE, -1) ?: -1
+                val t = info?.progress?.getInt(GenerateAllWorker.PROGRESS_TOTAL, -1) ?: -1
+                prog = if (d >= 0 && t > 0) d to t else null
+            }
+        }
+    }
+    LaunchedEffect(book?.id) {
+        while (true) {
+            refresh()
+            kotlinx.coroutines.delay(2000)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("整本生成") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    book?.let { "《${it.name}》共 ${it.chapterCount} 章" } ?: "先去书架打开一本书",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (prog != null) "进度 ${prog!!.first}/${prog!!.second} 章 · $status"
+                    else "状态：$status",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "跳过已就绪章节；中断后重新进入从断点继续；" +
+                        "正在听的章节自动跳过，不和前台抢。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            val id = book?.id
+            if (id != null) {
+                TextButton(onClick = {
+                    GenerateAllWorker.enqueue(context, id)
+                    refresh()
+                }) { Text("开始生成") }
+            }
+        },
+        dismissButton = {
+            Row {
+                val id = book?.id
+                if (id != null && running) {
+                    TextButton(onClick = {
+                        GenerateAllWorker.cancel(context, id)
+                        refresh()
+                    }) { Text("取消任务") }
+                }
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        },
+    )
 }
 
 /** 危险操作二次确认 */

@@ -13,6 +13,9 @@ object TtsModels {
     const val MELO = "melo"
     const val KOKORO = "kokoro"
 
+    /** 系统语音：不占体积不断网，模型文件缺失时的退路；音色列表跟设备走 */
+    const val SYSTEM = "system"
+
     val all: List<TtsModelInfo> = listOf(
         TtsModelInfo(
             id = MELO,
@@ -20,6 +23,13 @@ object TtsModels {
             sampleRate = 24000,
             version = "melo-v1",
             voices = listOf(TtsVoice(0, "默认女声")),
+        ),
+        TtsModelInfo(
+            id = SYSTEM,
+            name = "系统语音",
+            sampleRate = 16000,
+            version = "system-v1",
+            voices = emptyList(),
         ),
         TtsModelInfo(
             id = KOKORO,

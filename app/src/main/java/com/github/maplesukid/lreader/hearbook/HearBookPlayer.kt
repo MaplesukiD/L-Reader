@@ -172,14 +172,17 @@ class HearBookPlayer(context: Context) {
         main.launch {
             val p = ensurePlayer()
             runCatching {
+                val id = "$key$group"
                 if (p.mediaItemCount > 0) {
                     val tailId = p.getMediaItemAt(p.mediaItemCount - 1).mediaId
+                    // 尾部已经是同条目（首句预览占位）：不重复加，等整组替换
+                    if (tailId == id) return@runCatching
                     if (!tailId.startsWith(key)) {
                         HearBookLog.warn("播放", "丢弃乱序追加 $key#$group（尾部是 $tailId）")
                         return@runCatching
                     }
                 }
-                p.addMediaItem(buildItem(file, metadata, "$key$group"))
+                p.addMediaItem(buildItem(file, metadata, id))
                 if (needPrepare) {
                     p.prepare()
                     needPrepare = false
@@ -386,6 +389,35 @@ class HearBookPlayer(context: Context) {
 
     fun pause() {
         main.launch { runCatching { player?.pause() } }
+    }
+
+    /**
+     * 整组完成后替换掉同 id 的首句预览条目：播放到一半无缝换文件，不断声。
+     * 找不到同 id 条目就当普通追加（预览中途被清掉了），绝不丢组。
+     */
+    fun replaceGroupItem(key: String, group: Int, file: File, metadata: MediaMetadata?) {
+        main.launch {
+            val p = ensurePlayer()
+            runCatching {
+                val id = "$key$group"
+                val idx = (0 until p.mediaItemCount).firstOrNull { i ->
+                    runCatching { p.getMediaItemAt(i).mediaId }.getOrNull() == id
+                }
+                if (idx == null) {
+                    p.addMediaItem(buildItem(file, metadata, id))
+                    if (needPrepare) {
+                        p.prepare()
+                        needPrepare = false
+                    }
+                    return@runCatching
+                }
+                val pos = p.currentPosition.coerceAtLeast(0L)
+                p.replaceMediaItems(idx, idx + 1, listOf(buildItem(file, metadata, id)))
+                // 位置尽量保持：完整版比预览长，超了就夹到结尾
+                val fullMs = WavUtils.durationMsOf(file).toLong().coerceAtLeast(1L)
+                if (p.currentMediaItemIndex == idx) p.seekTo(idx, pos.coerceAtMost(fullMs))
+            }
+        }
     }
 
     fun seekToGroup(group: Int) {

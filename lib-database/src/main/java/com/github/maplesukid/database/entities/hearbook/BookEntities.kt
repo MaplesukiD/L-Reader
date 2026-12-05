@@ -28,6 +28,10 @@ data class BookEntity(
      * 只决定"读出来"的样子（正文/朗读），库里永远存原文。
      */
     val script: String = "orig",
+    /** 书架分组名：空 = 未分组，"全部" chip 永远在首位 */
+    val group: String = "",
+    /** FTS 索引所用的替换规则版本：规则变了就重建索引（后台、可断点） */
+    val ftsRulesV: String = "",
 )
 
 @Entity(tableName = "chapter", primaryKeys = ["bookId", "idx"])
@@ -39,6 +43,26 @@ data class ChapterEntity(
     val content: String,
     /** 导入时按分组规则算好的计划组数：目录页直接用，不再解析正文 */
     val plannedGroups: Int = 0,
+    /** 卷名（导入时从"第X卷/第X部"标题解析）：目录按卷分组折叠，空 = 无卷 */
+    val volume: String = "",
+)
+
+/**
+ * 文本替换规则（用户可配，导入预览/正文/朗读/索引统一入口生效）。
+ * scope：all=全部场景；display=只显示与朗读；index=只索引与搜索查询。
+ */
+@Entity(tableName = "replace_rule")
+data class ReplaceRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    /** Java/Kotlin 正则：保存前必须能编译，否则拦下 */
+    val pattern: String,
+    /** $1 分组引用可用；空字符串 = 整行删除 */
+    val replacement: String,
+    val scope: String = "all",
+    val enabled: Boolean = true,
+    /** 数字小的先执行 */
+    val sort: Int = 0,
 )
 
 /** 只查索引时的轻量投影，避免把正文读进内存 */
@@ -47,6 +71,7 @@ data class ChapterIndexRow(
     val title: String,
     val chars: Int,
     val plannedGroups: Int,
+    val volume: String,
 )
 
 /** 书架聚合：一次查出所有书的阅读位置，不再按书循环 */
@@ -121,10 +146,12 @@ data class BookmarkEntity(
     val createdAt: Long,
 )
 
-@Entity(tableName = "daily_stats")
+@Entity(tableName = "daily_stats", primaryKeys = ["date", "bookId"])
 data class DailyStatsEntity(
     /** yyyy-MM-dd */
-    @PrimaryKey val date: String,
+    val date: String,
+    /** 空字符串 = v5 之前攒的老总量（不知道是哪本书的） */
+    val bookId: String = "",
     val readSeconds: Int,
     val listenSeconds: Int,
 )

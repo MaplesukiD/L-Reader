@@ -52,6 +52,7 @@ private val KEY_PREFETCH_AHEAD = intPreferencesKey("prefetch_ahead")
 private val KEY_POOL_CHAPTERS = intPreferencesKey("pool_chapters")
 private val KEY_SHELF_SCROLL = intPreferencesKey("shelf_scroll")
 private val KEY_ORIENTATION = intPreferencesKey("orientation")
+private val KEY_TOC_GROUP = stringPreferencesKey("toc_group")
 
 /**
  * 界面设置：StateFlow 单一来源，UI 只 collectAsState，不再各页面镜像 remember。
@@ -160,6 +161,10 @@ class AppSettings private constructor(context: Context) {
     val shelfScroll = MutableStateFlow(initial[KEY_SHELF_SCROLL] ?: 0)
     fun setShelfScroll(v: Int) = setInt(KEY_SHELF_SCROLL, v.coerceAtLeast(0), shelfScroll)
 
+    /** 默认分章规则组 id（设置/导入预览共用，默认网络小说组） */
+    val tocGroup = MutableStateFlow(initial[KEY_TOC_GROUP] ?: "web")
+    fun setTocGroup(v: String) = setString(KEY_TOC_GROUP, v, tocGroup)
+
     /**
      * 屏幕方向：0 跟随系统，1 竖屏，2 横屏。
      * 阅读页进出时应用/恢复，不影响别处。
@@ -180,6 +185,11 @@ class AppSettings private constructor(context: Context) {
     }
 
     private fun setFloat(key: Preferences.Key<Float>, v: Float, flow: MutableStateFlow<Float>) {
+        flow.value = v
+        ioScope.launch { store.edit { it[key] = v } }
+    }
+
+    private fun setString(key: Preferences.Key<String>, v: String, flow: MutableStateFlow<String>) {
         flow.value = v
         ioScope.launch { store.edit { it[key] = v } }
     }

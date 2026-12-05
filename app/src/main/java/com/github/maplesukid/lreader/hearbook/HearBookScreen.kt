@@ -106,12 +106,13 @@ fun HearBookScreen(
     val book by vm.book.collectAsState()
     val reader by vm.reader.collectAsState()
     // 单一页面路由：加载/返回/分支都看它，不再拼 book==null/reader==null/openingChapter
-    val route by vm.route.collectAsState()
+    val route by vm.uiState.collectAsState()
     val voiceLabel by vm.voice.collectAsState()
     val status by vm.status.collectAsState()
 
     val repo = remember { HearBookRepository(context) }
     val progress = remember { HearBookProgress(context) }
+    val settings = remember { AppSettings.get(context) }
     val scope = rememberCoroutineScope()
 
     // 全局开关一律从会话单一来源读，不再每个页面实例各镜像一份
@@ -124,6 +125,13 @@ fun HearBookScreen(
     val books by booksFlow.collectAsState(initial = emptyList())
     /** 书架「继续第 X 章」：reloadBooks 时一次性预取，别在 item 里查库 */
     var lastReadMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
+    /** 书架分组过滤：空 = 全部；长按书卡可改分组 */
+    var selectedGroup by rememberSaveable { mutableStateOf("") }
+    val allGroups = remember(books) {
+        books.mapNotNull { it.group.takeIf { g -> g.isNotBlank() } }.distinct().sorted()
+    }
+    /** 书籍详情页：覆盖层，null = 关闭 */
+    var detailBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf("") }
     /** 正在导入：任务 + (已导入章数, 总章数)，null = 没在导入 */
     var importJob by remember { mutableStateOf<Job?>(null) }
@@ -152,7 +160,7 @@ fun HearBookScreen(
 
     LaunchedEffect(books) { reloadReads() }
     LaunchedEffect(route) {
-        if (route is ReadingSession.ReaderRoute.Catalog) reloadReads()
+        if (route is HearBookViewModel.ReaderUiState.Catalog) reloadReads()
     }
 
     // 切到设置 tab / 离开这本书才停声；正文 ↔ 目录不断播（边听边翻目录）。
@@ -177,8 +185,8 @@ fun HearBookScreen(
     // 返回键：正文 → 目录 → 书架，不退出 App。
     // 只有书架 tab 实例注册：设置 tab 也存活着同一份会话状态，
     // 不判 tab 的话在设置页按返回会误关正在读的书
-    androidx.activity.compose.BackHandler(enabled = tab == 0 && route != ReadingSession.ReaderRoute.Shelf) {
-        if (route is ReadingSession.ReaderRoute.Reading) vm.closeReader()
+    androidx.activity.compose.BackHandler(enabled = tab == 0 && route != HearBookViewModel.ReaderUiState.Shelf) {
+        if (route is HearBookViewModel.ReaderUiState.Reading) vm.closeReader()
         else vm.backToShelf()
     }
 
@@ -221,11 +229,16 @@ fun HearBookScreen(
     /** 导入预览：第一遍只读标题，确认后才写库。取消/关闭对话框直接删临时文件 */
     var importPreview by remember { mutableStateOf<ImportPreview?>(null) }
     var importName by remember { mutableStateOf("") }
+    // 规则组：设置里的默认 + 导入对话框可临时切换（切换就重跑第一遍）
+    val tocGroups = remember(repo) { repo.tocGroups() }
+    val defaultGroupId by settings.tocGroup.collectAsState()
+    fun defaultTocGroup(): TxtParser.TocRuleGroup =
+        TxtParser.groupById(tocGroups, defaultGroupId)
 
     fun runPreview(tmp: File, name: String) {
         scope.launch(Dispatchers.IO) {
             try {
-                val preview = repo.previewImport(tmp)
+                val preview = repo.previewImport(tmp, group = defaultTocGroup())
                 withContext(Dispatchers.Main) {
                     importName = name
                     importPreview = preview
@@ -238,31 +251,47 @@ fun HearBookScreen(
         }
     }
 
+    /**
+     * 提交一次导入（预览已确认/批量默认）：成功返回 BookMeta，失败抛异常。
+     * tmp 无论成败都删；半成品书由 commitImport 自己回滚。
+     */
+    suspend fun commitOne(
+        tmp: File,
+        preview: ImportPreview,
+        name: String,
+        onProgress: (Int, Int) -> Unit,
+    ): BookMeta {
+        try {
+            val meta = repo.commitImport(
+                tmp, preview, name, progress.groupSize(),
+                onProgress = onProgress,
+            )
+            HearBookLog.info("导入", "「${meta.name}」${meta.chapters.size} 章")
+            return meta
+        } finally {
+            runCatching { tmp.delete() }
+        }
+    }
+
     fun startCommit(tmp: File, preview: ImportPreview, name: String) {
         val job = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                val meta = repo.commitImport(
-                    tmp, preview, name, progress.groupSize(),
-                    onProgress = { done, total ->
-                        // 导入进度：大书要好几秒，让用户知道在干嘛、能取消
-                        importProgress = done to total
-                    },
-                )
-                tmp.delete()
+                val meta = commitOne(tmp, preview, name) { done, total ->
+                    // 导入进度：大书要好几秒，让用户知道在干嘛、能取消
+                    importProgress = done to total
+                }
                 importJob = null
                 importProgress = null
-                HearBookLog.info("导入", "「${meta.name}」${meta.chapters.size} 章")
                 withContext(Dispatchers.Main) {
                     toast = "已导入「${meta.name}」共 ${meta.chapters.size} 章"
                     reloadReads()
                     vm.openBook(meta.id)
                 }
             } catch (e: CancellationException) {
-                // 用户取消：删掉半成品，别在书架留一本缺章的书
-                runCatching { tmp.delete() }
+                importJob = null
+                importProgress = null
                 throw e
             } catch (e: Exception) {
-                runCatching { tmp.delete() }
                 HearBookLog.error("导入", e.message ?: "未知错误")
                 importJob = null
                 importProgress = null
@@ -272,6 +301,66 @@ fun HearBookScreen(
         // 先登记再启动：launch 之后才赋值的话，启动瞬间点取消会点空
         importJob = job
         job.start()
+    }
+
+    // ---------------- 批量导入：多选 txt，逐本提交 ----------------
+    var batchQueue by remember { mutableStateOf(BatchQueue()) }
+    var showBatch by remember { mutableStateOf(false) }
+    var batchRunning by remember { mutableStateOf(false) }
+
+    fun runBatch(uris: Map<String, Uri>) {
+        if (batchRunning || uris.isEmpty()) return
+        batchRunning = true
+        showBatch = true
+        scope.launch(Dispatchers.IO) {
+            val q = batchQueue
+            var item = q.nextPending()
+            while (item != null) {
+                val cur = item
+                cur.status = BatchQueue.Status.GENERATING
+                var tmp: File? = null
+                try {
+                    tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
+                    val uri = uris[cur.key] ?: error("文件不存在")
+                    context.contentResolver.openInputStream(uri)?.use { ins ->
+                        tmp.outputStream().use { ins.copyTo(it) }
+                    }
+                    val name = bookNameFromUri(context, uri) ?: cur.name
+                    val preview = repo.previewImport(tmp, group = defaultTocGroup())
+                    val meta = commitOne(tmp, preview, name) { done, total ->
+                        cur.done = done
+                        cur.total = total
+                    }
+                    cur.status = BatchQueue.Status.DONE
+                    cur.chapters = meta.chapters.size
+                } catch (e: CancellationException) {
+                    cur.status = BatchQueue.Status.SKIPPED
+                    runCatching { tmp?.delete() }
+                    break
+                } catch (e: Exception) {
+                    cur.status = BatchQueue.Status.FAILED
+                    cur.error = e.message
+                    runCatching { tmp?.delete() }
+                    HearBookLog.error("批量导入", "「${cur.name}」失败：${e.message}")
+                }
+                item = q.nextPending()
+            }
+            batchRunning = false
+            withContext(Dispatchers.Main) {
+                val ok = q.doneCount
+                val fail = q.failedCount
+                toast = "批量导入完成：成功 $ok 本" + if (fail > 0) "，失败 $fail 本" else ""
+                reloadReads()
+            }
+        }
+    }
+
+    val pickMultiple = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val q = BatchQueue()
+        q.enqueue(uris.mapIndexed { i, u -> u.toString() to (bookNameFromUri(context, u) ?: "未命名${i + 1}") })
+        batchQueue = q
+        runBatch(uris.associateBy({ it.toString() }, { it }))
     }
 
     val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -372,6 +461,7 @@ fun HearBookScreen(
                     pickCover.launch("image/*")
                 },
                 onImport = { pickTxt.launch("text/plain") },
+                onImportBatch = { pickMultiple.launch(arrayOf("text/plain")) },
                 onSettings = { onSwitchTab(com.github.maplesukid.lreader.compose.PagerDestination.Settings.index) },
                 onRename = { b ->
                     renameBookId = b.id
@@ -413,12 +503,105 @@ fun HearBookScreen(
                     vm.pendingChapterTab = tab
                     vm.openBook(b.id)
                 },
+                onOpenDetail = { b -> detailBookId = b.id },
+                groups = allGroups,
+                selectedGroup = selectedGroup,
+                onSelectGroup = { selectedGroup = it },
+                onSetGroup = { b, g ->
+                    scope.launch(Dispatchers.IO) {
+                        repo.setBookGroup(b.id, g)
+                        withContext(Dispatchers.Main) {
+                            toast = if (g.isEmpty()) "已移出分组" else "已放入「${g}」"
+                        }
+                    }
+                },
             )
+
+            // 书籍详情页（覆盖层）：信息 + 重新分章 + 导出 txt + 分组/封面/清理/删除
+            // 注意：这里仍在 book == null 分支里（subject-less when 不允许分支之间插语句）
+            val detailId = detailBookId
+            if (detailId != null) {
+                BookDetailPane(
+                    bookId = detailId,
+                    onBack = { detailBookId = null },
+                    onOpen = { id ->
+                        detailBookId = null
+                        vm.openBook(id)
+                    },
+                    onResplit = { id ->
+                        scope.launch(Dispatchers.IO) {
+                            vm.quiesceAudioTasks()
+                            vm.stopAll()
+                            val n = repo.resplitBook(id, defaultTocGroup())
+                            vm.clearAudioState()
+                            withContext(Dispatchers.Main) {
+                                reloadReads()
+                                toast = if (n > 0) "已重新分章：共 $n 章（音频与旧进度已清空）" else "重新分章失败"
+                            }
+                        }
+                    },
+                    onExportTxt = { id ->
+                        scope.launch(Dispatchers.IO) {
+                            val f = repo.exportBookTxt(id)
+                            withContext(Dispatchers.Main) {
+                                if (f == null) {
+                                    toast = "导出失败：没有正文"
+                                } else {
+                                    shareTxt(context, f)
+                                    toast = "已生成纯文本，选择应用发送"
+                                }
+                            }
+                        }
+                    },
+                    onSetGroup = { id, g ->
+                        scope.launch(Dispatchers.IO) {
+                            repo.setBookGroup(id, g)
+                            withContext(Dispatchers.Main) { toast = if (g.isEmpty()) "已移出分组" else "已放入「${g}」" }
+                        }
+                    },
+                    onPickCover = { b -> pendingCover = b; pickCover.launch("image/*") },
+                    onClearAudio = { b ->
+                        scope.launch(Dispatchers.IO) {
+                            vm.quiesceAudioTasks()
+                            repo.clearAudio(b.id)
+                            withContext(Dispatchers.Main) { toast = "已清掉「${b.name}」的音频" }
+                        }
+                    },
+                    onDelete = { b ->
+                        scope.launch(Dispatchers.IO) {
+                            repo.deleteBook(b.id)
+                            progress.clearBook(b.id)
+                            withContext(Dispatchers.Main) {
+                                detailBookId = null
+                                reloadReads()
+                                toast = "已删除「${b.name}」"
+                            }
+                        }
+                    },
+                )
+            }
+
+            if (showBatch) {
+                BatchImportDialog(
+                    queue = batchQueue,
+                    running = batchRunning,
+                    onCancelRest = {
+                        batchQueue.cancelRest()
+                        toast = "已取消剩余导入"
+                    },
+                    onDismiss = {
+                        if (!batchRunning) {
+                            showBatch = false
+                            batchQueue = BatchQueue()
+                        }
+                    },
+                )
+            }
             }
 
             // ---------------- 阅读（目录 / 正文）----------------
             else -> when {
-            route is ReadingSession.ReaderRoute.Loading -> {
+            route is HearBookViewModel.ReaderUiState.Loading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         "正在打开…",
@@ -526,10 +709,24 @@ fun HearBookScreen(
     // ---------------- 设置面板 ----------------
 
 
-    // ---------------- 朗读音色（Melo / Kokoro，多角色）----------------
+    // ---------------- 朗读音色（Melo / Kokoro / 系统语音，多角色）----------------
     if (showEnginePicker) {
         var vs by remember { mutableStateOf(vm.voiceState()) }
         val curModel = com.github.maplesukid.tts.local.TtsModels.byId(vs.first)
+        val isSystem = curModel.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM
+        // 系统语音列表跟设备走：打开弹窗时拉一次
+        var sysVoices by remember(curModel.id) {
+            mutableStateOf(emptyList<com.github.maplesukid.tts.local.SystemTtsEngine.SysVoice>())
+        }
+        LaunchedEffect(curModel.id) {
+            if (isSystem) sysVoices = withContext(Dispatchers.IO) { vm.systemVoices() }
+        }
+        // 统一成 (id, name)：内置走 TtsModels，系统走设备列表
+        val voiceOptions: List<Pair<Int, String>> = if (isSystem) {
+            sysVoices.map { it.id to it.label }
+        } else {
+            curModel.voices.map { it.id to it.name }
+        }
         AlertDialog(
             onDismissRequest = { showEnginePicker = false },
             title = { Text("朗读音色") },
@@ -537,7 +734,10 @@ fun HearBookScreen(
                 Column {
                     Text("模型", style = MaterialTheme.typography.labelMedium)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         com.github.maplesukid.tts.local.TtsModels.all.forEach { m ->
                             val on = m.id == curModel.id
                             Text(
@@ -552,12 +752,22 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        vm.setVoice(m.id, m.voices.first().id, -1)
+                                        val firstVoice = if (m.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
+                                        else m.voices.firstOrNull()?.id ?: 0
+                                        vm.setVoice(m.id, firstVoice, -1)
                                         vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
+                    }
+                    if (isSystem && sysVoices.isEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "这台设备没有可用的系统语音（可在系统设置里下载语音数据）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -567,10 +777,10 @@ fun HearBookScreen(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        curModel.voices.forEach { voice ->
-                            val on = voice.id == vs.second
+                        voiceOptions.forEach { (vid, vname) ->
+                            val on = vid == vs.second
                             Text(
-                                voice.name,
+                                vname,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (on) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -581,7 +791,7 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        vm.setVoice(vs.first, voice.id, vs.third)
+                                        vm.setVoice(vs.first, vid, vs.third)
                                         vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -614,10 +824,10 @@ fun HearBookScreen(
                                 }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         )
-                        curModel.voices.forEach { voice ->
-                            val on = voice.id == vs.third
+                        voiceOptions.forEach { (vid, vname) ->
+                            val on = vid == vs.third
                             Text(
-                                voice.name,
+                                vname,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (on) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -628,14 +838,14 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        vm.setVoice(vs.first, vs.second, voice.id)
+                                        vm.setVoice(vs.first, vs.second, vid)
                                         vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
                     }
-                    if (curModel.voices.size <= 1) {
+                    if (voiceOptions.size <= 1 && !isSystem) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "Melo 只有一个音色，多角色需要切到 Kokoro。",
@@ -656,23 +866,24 @@ fun HearBookScreen(
         HearBookImportDialog(
             preview = preview,
             defaultName = importName,
+            groups = tocGroups,
             onEncodingChange = { charset ->
                 val tmp = preview.file
                 scope.launch(Dispatchers.IO) {
                     try {
                         // 手动指定编码后保持：之后切规则也不再重跑自动探测
-                        val again = repo.previewImport(tmp, encoding = charset, rules = preview.ruleSet)
+                        val again = repo.previewImport(tmp, encoding = charset, group = preview.ruleSet)
                         withContext(Dispatchers.Main) { importPreview = again }
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) { toast = "切换编码失败：${e.message}" }
                     }
                 }
             },
-            onRulesChange = { rules ->
+            onRulesChange = { group ->
                 val tmp = preview.file
                 scope.launch(Dispatchers.IO) {
                     try {
-                        val again = repo.previewImport(tmp, encoding = preview.encoding, rules = rules)
+                        val again = repo.previewImport(tmp, encoding = preview.encoding, group = group)
                         withContext(Dispatchers.Main) { importPreview = again }
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) { toast = "切换规则失败：${e.message}" }

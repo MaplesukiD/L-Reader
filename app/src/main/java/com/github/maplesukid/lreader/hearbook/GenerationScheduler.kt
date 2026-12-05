@@ -45,6 +45,7 @@ class GenerationScheduler(
         val curSentences: List<String>
         val curRanges: List<IntRange>
         val chapterCount: Int
+        suspend fun replaceRules(): List<ReplaceRule>
         fun reportStatus(text: String)
         fun ensurePlaybackService()
     }
@@ -53,6 +54,12 @@ class GenerationScheduler(
         /** 默认向前预取章数（设置里没值时的兜底） */
         private const val PREFETCH_AHEAD = 5
     }
+
+    /**
+     * 首句预览过的组（"bid/ch/group"）：整组完成时要替换预览条目而不是追加。
+     * 跑完即删；中途作废的残留无害（播放器按 id 查找，找不到就当普通追加）。
+     */
+    private val previewGroups = mutableSetOf<String>()
 
     // 任务队列：排队/优先级/取消由 AudioTaskManager 负责
     private val taskQueue = AudioTaskManager(
@@ -158,6 +165,7 @@ class GenerationScheduler(
         _ready.value = emptySet()
         // 文件都没了，采样缓存里的起点全部作废（下次打开重算）
         startsCache.clear()
+        previewGroups.clear()
         playback.update { it.copy(generated = 0, readyGroups = playback.base) }
         scope.launch { refreshReady() }
     }
@@ -216,8 +224,14 @@ class GenerationScheduler(
         if (deps.bookId != expectBook || deps.sig != expectSig) return
         // 播放列表从 playBase 开始连续追加，前面的组不占位。
         // 列表是持久的：只往尾部续，乱序到达的丢弃（文件已落盘，开章时补齐）。
+        // 有首句预览占位的组：原地替换成整组文件，不断声。
         if (group == playback.base + playback.loaded) {
-            deps.player?.appendGenerated(HearBookPlayer.keyOf(expectBook, ch), group, file, playback.mediaMeta)
+            val key = HearBookPlayer.keyOf(expectBook, ch)
+            if (previewGroups.remove("$expectBook/$ch/$group")) {
+                deps.player?.replaceGroupItem(key, group, file, playback.mediaMeta)
+            } else {
+                deps.player?.appendGenerated(key, group, file, playback.mediaMeta)
+            }
             playback.loaded += 1
             playback.ready = playback.base + playback.loaded
         }
@@ -269,7 +283,7 @@ class GenerationScheduler(
             // 当前章复用界面已解析的结果，保证合成组界和显示组界一致；
             // 后台章走统一入口解析
             val parsed = if (ch == deps.curCh && deps.curSentences.isNotEmpty() && deps.curRanges.isNotEmpty()) null
-            else ChapterLoader.parse("", chapter.content, myFirst, mySize)
+            else ChapterLoader.parse("", chapter.content, myFirst, mySize, deps.replaceRules())
             val sentences = parsed?.sentences ?: deps.curSentences
             val ranges = parsed?.ranges ?: deps.curRanges
 
@@ -343,6 +357,36 @@ class GenerationScheduler(
                     WavUtils.writeSilence(file, t.sampleRate, 250)
                     250
                 } else {
+                    // 首句预播：当前章第一组先合第一句（≤80 字）顶上，点播放立刻有声；
+                    // 整组随后就到。只对正在听的章做，后台预取不凑这个热闹
+                    if (!exists && ch == deps.curCh && i == startFrom && text.length > 100 && deps.hearOn) {
+                        val firstSent = TxtParser.splitSentences(text).firstOrNull()?.take(80).orEmpty()
+                        if (firstSent.isNotEmpty()) {
+                            val pvFile = File(file.parentFile, "${file.nameWithoutExtension}.preview.wav")
+                            val pvDur = runCatching { t.synthesizeTo(firstSent, pvFile) }.getOrNull() ?: 0
+                            if (pvDur > 0 && taskQueue.generation() == myGen && deps.bookId == bid) {
+                                val dd = playback.durations.toMutableList()
+                                // 当前章的 durations 表可能还没建（签名刚换）：按需补齐
+                                while (dd.size <= i) dd.add(0)
+                                dd[i] = pvDur
+                                playback.durations = dd
+                                deps.player?.appendGenerated(HearBookPlayer.keyOf(bid, ch), i, pvFile, playback.mediaMeta)
+                                previewGroups.add("$bid/$ch/$i")
+                                // 等的就是这一组：直接从预览出声，不用等整组
+                                val want = playback.pendingSeek
+                                if (want != null && want.first == i) {
+                                    playback.pendingSeek = null
+                                    deps.player?.seekInGroup(i - playback.base, 0)
+                                    deps.player?.play()
+                                    deps.ensurePlaybackService()
+                                    playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
+                                    deps.reportStatus("在播：第 ${i + 1}/${ranges.size} 组")
+                                }
+                            } else {
+                                runCatching { pvFile.delete() }
+                            }
+                        }
+                    }
                     // 「开始」日志：用来区分「没开始合成」和「合成了但卡住」
                     HearBookLog.info("合成", "第${ch + 1}章 组${i + 1}/$total ${chars}字 开始…")
                     t.synthesizeTo(text, file)

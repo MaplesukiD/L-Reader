@@ -1,10 +1,19 @@
 package com.github.maplesukid.lreader.hearbook
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
 /**
  * 二开新增：txt 自动分章 + 分句 + 分组（已用 hearbook-proto/parser_test.py 验证）
  * 分句细到"一点一句"保证点击精度；合成时把相邻短句拼成一组（约120字），一组一次调用。
  */
-data class HearChapter(val index: Int, val title: String, val content: String)
+data class HearChapter(
+    val index: Int,
+    val title: String,
+    val content: String,
+    /** 卷名：splitChapters 从"第X卷/第X部"标题行解析；纯卷行只记卷，不开章 */
+    val volume: String = "",
+)
 
 object TxtParser {
     /**
@@ -31,43 +40,156 @@ object TxtParser {
      * 章/卷/集/部/篇：后面直接接标题也认。
      * 回/节：必须是独立分隔（空格/标点/行尾），否则「第三节课」「第一回合」会被误判成章节。
      */
-    private val chapterRegexes = listOf(
-        Regex("""^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*"""),
-        Regex("""^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)"""),
-        Regex("""^Chapter\s+\d+.*""", RegexOption.IGNORE_CASE),
-        Regex("""^(序章|楔子|引子|番外|终章|后记|前言).*""")
-    )
-    private val lenientExtraRegexes = listOf(
-        Regex("""^\d{1,4}[.\s、:：].{1,40}"""),
-        Regex("""^[一二三四五六七八九十]{1,3}[、\s].{1,40}"""),
-    )
-    private val majorOnlyRegexes = listOf(
-        Regex("""^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*"""),
-        Regex("""^Chapter\s+\d+.*""", RegexOption.IGNORE_CASE),
-        Regex("""^(序章|楔子|引子|番外|终章|后记|前言).*""")
-    )
-    private val numberedOnlyRegexes = listOf(
-        Regex("""^\d{1,4}[.\s、:：].{1,40}"""),
-        Regex("""^Chapter\s+\d+.*""", RegexOption.IGNORE_CASE),
-    )
     private val sentencePattern = Regex("""[^。！？!?…\n]+[。！？!?…]*["”’']?""")
 
-    fun isChapterTitle(line: String): Boolean = isChapterTitle(line, ChapterRules.STANDARD)
+    /**
+     * 分章规则组（assets/toc_rules.json 里的一组，可被设置页选用）：
+     * id 稳定、name 给人看、priority 越大越先试、patterns 按顺序匹配。
+     * ignoreCase 与 patterns 等长（缺省全 false）。
+     */
+    @Serializable
+    data class TocRuleGroup(
+        val id: String,
+        val name: String,
+        val priority: Int = 0,
+        val patterns: List<String>,
+        val ignoreCase: List<Boolean> = emptyList(),
+    ) {
+        /** 编译后的正则：匹配逻辑只读它，不反复编译 */
+        val regexes: List<Regex> by lazy {
+            patterns.mapIndexed { i, p ->
+                if (ignoreCase.getOrElse(i) { false }) Regex(p, RegexOption.IGNORE_CASE)
+                else Regex(p)
+            }
+        }
+    }
 
-    fun isChapterTitle(line: String, rules: ChapterRules): Boolean {
+    @Serializable
+    private data class TocLibrary(
+        val version: Int = 1,
+        val groups: List<TocRuleGroup> = emptyList(),
+    )
+
+    private val tocJson = Json { ignoreUnknownKeys = true }
+
+    /** 解析规则库文件：坏了返回空，调用方回退内置 */
+    fun parseTocGroups(json: String): List<TocRuleGroup> =
+        runCatching {
+            tocJson.decodeFromString<TocLibrary>(json).groups.sortedByDescending { it.priority }
+        }.getOrDefault(emptyList())
+
+    /** 内置规则组：与 assets/toc_rules.json 同源，asset 读不到时的退路 */
+    val builtinTocGroups: List<TocRuleGroup> by lazy {
+        listOf(
+            TocRuleGroup(
+                id = "web", name = "网络小说（推荐）", priority = 100,
+                patterns = listOf(
+                    """^[【《\[［\(（]*第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*""",
+                    """^[【《\[［\(（]*第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)""",
+                    """^[【《\[［\(（]*Chapter\s+\d+.*""",
+                    """^[【《\[［\(（]*(序章|楔子|引子|番外|终章|后记|前言|序言).*""",
+                    """^[【《\[［\(（]*(Prologue|Epilogue).*""",
+                    """^No\.\s*\d{1,4}[.\s、:：].{1,40}""",
+                    """^\d{1,4}[.\s、:：].{1,40}""",
+                    """^[一二三四五六七八九十]{1,3}[、\s].{1,40}""",
+                ),
+                ignoreCase = listOf(false, false, true, false, true, false, false, false),
+            ),
+            TocRuleGroup(
+                id = "standard", name = "标准", priority = 80,
+                patterns = listOf(
+                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*""",
+                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)""",
+                    """^Chapter\s+\d+.*""",
+                    """^(序章|楔子|引子|番外|终章|后记|前言).*""",
+                ),
+                ignoreCase = listOf(false, false, true, false),
+            ),
+            TocRuleGroup(
+                id = "lenient", name = "宽松", priority = 60,
+                patterns = listOf(
+                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*""",
+                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)""",
+                    """^Chapter\s+\d+.*""",
+                    """^(序章|楔子|引子|番外|终章|后记|前言).*""",
+                    """^\d{1,4}[.\s、:：].{1,40}""",
+                    """^[一二三四五六七八九十]{1,3}[、\s].{1,40}""",
+                ),
+                ignoreCase = listOf(false, false, true, false, false, false),
+            ),
+            TocRuleGroup(
+                id = "major_only", name = "仅卷章", priority = 40,
+                patterns = listOf(
+                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*""",
+                    """^Chapter\s+\d+.*""",
+                    """^(序章|楔子|引子|番外|终章|后记|前言).*""",
+                ),
+                ignoreCase = listOf(false, true, false),
+            ),
+            TocRuleGroup(
+                id = "numbered", name = "纯数字", priority = 20,
+                patterns = listOf(
+                    """^\d{1,4}[.\s、:：].{1,40}""",
+                    """^Chapter\s+\d+.*""",
+                ),
+                ignoreCase = listOf(false, true),
+            ),
+        ).sortedByDescending { it.priority }
+    }
+
+    /** 旧枚举 → 规则组：导入管线逐步切到组，枚举只留作兼容入口 */
+    fun groupFor(rules: ChapterRules): TocRuleGroup {
+        val id = when (rules) {
+            ChapterRules.STANDARD -> "standard"
+            ChapterRules.LENIENT -> "lenient"
+            ChapterRules.MAJOR_ONLY -> "major_only"
+            ChapterRules.NUMBERED -> "numbered"
+        }
+        return builtinTocGroups.first { it.id == id }
+    }
+
+    /** 默认规则组：网络小说（老"标准"能认的它都认，外加括号/英文/No. 体） */
+    fun defaultTocGroup(): TocRuleGroup =
+        builtinTocGroups.first { it.id == "web" }
+
+    fun groupById(groups: List<TocRuleGroup>, id: String): TocRuleGroup =
+        groups.firstOrNull { it.id == id } ?: defaultTocGroup()
+
+    /** 卷标记：name 是卷名，rest 是同一行跟在卷后面的章节标题（可空） */
+    data class VolumeMark(val name: String, val rest: String)
+
+    private val volumeRegexes = listOf(
+        Regex("""^(第[一二三四五六七八九十百千万零〇两0-9\s]{1,8}[卷部集])\s*(.*)$"""),
+        Regex("""^((?:Volume|Book|Part)\s+[IVX\d]{1,8})\s*(.*)$""", RegexOption.IGNORE_CASE),
+    )
+
+    /**
+     * 卷解析：只认短行（卷标题都很短），正文里"第一卷烟"这种长句不受影响。
+     * 返回 null = 不是卷行，调用方走原来的章节/正文判断。
+     */
+    fun parseVolume(line: String): VolumeMark? {
+        val t = line.trim()
+        if (t.isEmpty() || t.length > 40) return null
+        for (re in volumeRegexes) {
+            val m = re.matchEntire(t) ?: continue
+            return VolumeMark(m.groupValues[1].trim(), m.groupValues[2].trim())
+        }
+        return null
+    }
+
+    fun isChapterTitle(line: String): Boolean = isChapterTitle(line, defaultTocGroup())
+
+    fun isChapterTitle(line: String, rules: ChapterRules): Boolean =
+        isChapterTitle(line, groupFor(rules))
+
+    /** 结构护栏（长度/结尾句读）所有组共用；真正认不认由规则组的正则决定 */
+    fun isChapterTitle(line: String, group: TocRuleGroup): Boolean {
         val t = line.trim()
         // 标题一般不会太长，但「第12章 关于xx（求月票）」这类也常见，放宽到 60
         if (t.isEmpty() || t.length > 60) return false
         // 以句读结尾的多半是正文，不是标题
         if (t.last() in "。！？；，、!?;,") return false
-        return when (rules) {
-            ChapterRules.STANDARD -> chapterRegexes.any { it.matches(t) }
-            ChapterRules.LENIENT ->
-                chapterRegexes.any { it.matches(t) } ||
-                    lenientExtraRegexes.any { it.matches(t) }
-            ChapterRules.MAJOR_ONLY -> majorOnlyRegexes.any { it.matches(t) }
-            ChapterRules.NUMBERED -> numberedOnlyRegexes.any { it.matches(t) }
-        }
+        return group.regexes.any { it.matches(t) }
     }
 
     /**
@@ -126,19 +248,40 @@ object TxtParser {
         return tokens.joinToString(" AND ") { "text:$it" }
     }
 
-    fun splitChapters(text: String): List<HearChapter> {
+    fun splitChapters(
+        text: String,
+        rules: ChapterRules = ChapterRules.STANDARD,
+    ): List<HearChapter> = splitChapters(text, groupFor(rules))
+
+    fun splitChapters(
+        text: String,
+        group: TocRuleGroup,
+    ): List<HearChapter> {
         val result = mutableListOf<HearChapter>()
         var title = "未命名"
+        var volume = ""
         val buf = mutableListOf<String>()
         fun flush() {
             val content = buf.joinToString("\n").trim()
-            if (content.isNotEmpty()) result.add(HearChapter(result.size, title, content))
+            if (content.isNotEmpty()) result.add(HearChapter(result.size, title, content, volume))
             buf.clear()
         }
-        text.lineSequence().forEach { line ->
-            if (isChapterTitle(line)) {
-                flush(); title = line.trim()
-            } else if (line.isNotBlank()) buf.add(line.trim())
+        text.lineSequence().forEach { raw ->
+            val line = raw.trim()
+            if (line.isEmpty()) return@forEach
+            val vol = parseVolume(line)
+            if (vol != null) {
+                // 卷名一定记下来；纯卷行只记卷，"第X卷 第Y章"按章开，
+                // rest 不是章节（如"第一卷 星尘"）整行当章节标题。
+                // 误判的 prose 短行（≤40 字）本来也会被章节正则吃掉，行为一致。
+                flush()
+                volume = vol.name
+                title = if (vol.rest.isNotEmpty() && isChapterTitle(vol.rest, group)) vol.rest else line
+                return@forEach
+            }
+            if (isChapterTitle(line, group)) {
+                flush(); title = line
+            } else buf.add(line)
         }
         flush()
         return result

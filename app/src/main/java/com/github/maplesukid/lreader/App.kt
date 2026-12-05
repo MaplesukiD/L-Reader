@@ -51,6 +51,8 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // 日志后端先装好：后面的初始化日志都要落盘
+        com.github.maplesukid.lreader.hearbook.AppLog.init(this)
         CrashHandler(this)
 
         // debug 才开：主线程 IO/网络、泄漏的 closeable 全记 logcat。

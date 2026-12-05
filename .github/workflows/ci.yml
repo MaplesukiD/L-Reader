@@ -1,0 +1,42 @@
+# PR 与主分支门禁：单测 + lint（release 构建见 release-apk.yml）。
+# 目标：10 分钟内跑完（Gradle 缓存 + 按需配置）。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Gradle wrapper validation
+        uses: gradle/wrapper-validation-action@v2
+
+      - name: Unit tests
+        run: ./gradlew :app:testAppDebugUnitTest --console=plain
+
+      - name: Lint
+        run: ./gradlew :app:lintAppDebug --console=plain
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/

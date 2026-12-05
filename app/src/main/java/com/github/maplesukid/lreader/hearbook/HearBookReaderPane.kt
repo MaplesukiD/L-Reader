@@ -101,6 +101,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -1002,6 +1003,9 @@ internal fun ReaderPane(
                         }
                     }
                     var layout by remember(pi, reader.chapter) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                    // 手势回调不随播放态重启：用 updatedState 读最新值，避免闭包过期
+                    val playingHereState = rememberUpdatedState(playingHere)
+                    val playingSentenceState = rememberUpdatedState(curSentence)
                     var rootPos by remember(pi) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
                     Text(
@@ -1030,7 +1034,31 @@ internal fun ReaderPane(
                                             if (size.width > 0) pos.x / size.width else 0.5f
                                         // 左 30% / 中 40% / 右 30%，和分页模式保持一致
                                         if (frac > 0.30f && frac < 0.70f) {
-                                            sheetOpen = true
+                                            // 听书时点到正在念的那句 = 从该句重播，不弹抽屉
+                                            val tapped = runCatching {
+                                                val lr = layout ?: return@runCatching -1
+                                                val off = lr.getOffsetForPosition(pos)
+                                                    .coerceIn(0, (lr.layoutInput.text.length - 1).coerceAtLeast(0))
+                                                var acc = 0
+                                                var si = range.first
+                                                for (s in range) {
+                                                    val len = reader.sentences.getOrNull(s)?.length ?: 0
+                                                    if (off < acc + len) {
+                                                        si = s
+                                                        break
+                                                    }
+                                                    acc += len
+                                                    si = s
+                                                }
+                                                si
+                                            }.getOrDefault(-1)
+                                            if (hearMode && playingHereState.value && tapped >= 0 &&
+                                                tapped == playingSentenceState.value
+                                            ) {
+                                                vm.playFromSentence(tapped)
+                                            } else {
+                                                sheetOpen = true
+                                            }
                                         }
                                     },
                                     onLongPress = { pos ->
@@ -1255,6 +1283,25 @@ internal fun ReaderPane(
     if (sheetOpen) {
         // 播放位置只在抽屉打开时订阅：正文不为 4Hz 位置刷新买单
         val positionMs by vm.positionMs.collectAsState()
+        val sleepModeVal by vm.sleepMode.collectAsState()
+        // 睡眠档位：分钟 → 本章完 → 本段完 → 关，点一下切一档
+        val lastSentence = (reader.sentences.size - 1).coerceAtLeast(0)
+        fun cycleSleep() {
+            when {
+                sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value == 15 -> vm.setSleepTimer(30)
+                sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value == 30 -> vm.setSleepTimer(60)
+                sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value >= 60 -> vm.sleepAtChapterEnd()
+                sleepModeVal == SleepTimer.SleepMode.CHAPTER_END -> vm.sleepAtGroupEnd(play.curGroup)
+                else -> if (sleepModeVal == SleepTimer.SleepMode.GROUP_END) vm.setSleepTimer(0)
+                else vm.setSleepTimer(15)
+            }
+        }
+        val sleepLabel = when (sleepModeVal) {
+            SleepTimer.SleepMode.MINUTES -> if (sleepNow.value > 0) "${sleepNow.value}分" else "睡眠"
+            SleepTimer.SleepMode.CHAPTER_END -> "本章完"
+            SleepTimer.SleepMode.GROUP_END -> "本段完"
+            else -> "睡眠"
+        }
         ReaderDrawer(
             hearMode = hearMode,
             readMode = readMode,
@@ -1272,7 +1319,7 @@ internal fun ReaderPane(
             chapter = reader.chapter,
             chapterTitles = chapterTitles,
             playing = play.playing,
-            sleepMinutes = sleepNow.value,
+            sleepLabel = sleepLabel,
             play = play,
             positionMs = positionMs,
             onDismiss = { sheetOpen = false },
@@ -1301,13 +1348,23 @@ internal fun ReaderPane(
                 )
             },
             onTogglePlay = { vm.togglePlayPause() },
-            onSleep = { m -> vm.setSleepTimer(m) },
+            onSleepNext = { cycleSleep() },
             onSkipBrackets = { v ->
                 settings.setSkipBrackets(v)
                 vm.onAudioOptionChanged()
             },
             onPrevChapter = { vm.prevChapter() },
             onNextChapter = { vm.nextChapter() },
+            onPrevSentence = {
+                if (play.chapter == reader.chapter) {
+                    vm.playFromSentence((playingSentence - 1).coerceIn(0, lastSentence))
+                }
+            },
+            onNextSentence = {
+                if (play.chapter == reader.chapter) {
+                    vm.playFromSentence((playingSentence + 1).coerceIn(0, lastSentence))
+                }
+            },
             onNightToggle = {
                 settings.setReadTheme(if (themeIdx == 2) 0 else 2)
             },

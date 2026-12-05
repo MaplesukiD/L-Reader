@@ -54,6 +54,7 @@ import com.github.maplesukid.lreader.hearbook.HearBookAudioScreen
 import com.github.maplesukid.lreader.hearbook.HearBookLogScreen
 import com.github.maplesukid.lreader.hearbook.HearBookQueueScreen
 import com.github.maplesukid.lreader.hearbook.HearBookScreen
+import com.github.maplesukid.lreader.hearbook.ReplaceRuleScreen
 import com.github.maplesukid.lreader.conf.AppConfig
 import kotlinx.coroutines.launch
 
@@ -95,7 +96,7 @@ fun MainPager() {
     ControlBottomBarVisibility(a11yTouchEnabled, scrollBehavior)
 
     // 页面路由：书架 / 目录 / 加载中 / 正文。底栏显隐只看它
-    val route by vm.route
+    val route by vm.uiState
         .collectAsState()
     val openBookId by vm.book
         .collectAsState()
@@ -107,7 +108,7 @@ fun MainPager() {
     ) {
         scope.launch { pagerState.scrollToPage(PagerDestination.Shelf.index) }
     }
-    val hideBottomBar = route is com.github.maplesukid.lreader.hearbook.ReadingSession.ReaderRoute.Reading
+    val hideBottomBar = route is com.github.maplesukid.lreader.hearbook.HearBookViewModel.ReaderUiState.Reading
 
     Box(Modifier.fillMaxSize()) {
             Scaffold(
@@ -174,6 +175,7 @@ fun MainPager() {
                                 SettingsSubPage.AUDIO -> HearBookAudioScreen()
                                 // OtherSettingsScreen 是 ColumnScope 扩展
                                 SettingsSubPage.APP -> Column { OtherSettingsScreen() }
+                                SettingsSubPage.RULES -> ReplaceRuleScreen(onBack = { subPage = SettingsSubPage.NONE })
                             }
                         }
                     }

@@ -146,6 +146,26 @@ class HearBookDaoTest {
     }
 
     @Test
+    fun dailyStatsArePerBook() = runBlocking {
+        dao.upsertBook(book("b1"))
+        dao.upsertBook(book("b2"))
+        dao.addDailyStats("2026-01-01", "b1", read = 60, listen = 10)
+        dao.addDailyStats("2026-01-01", "b2", read = 30, listen = 0)
+        dao.addDailyStats("2026-01-02", "b1", read = 20, listen = 0)
+
+        // 同天同书累加
+        dao.addDailyStats("2026-01-01", "b1", read = 5, listen = 5)
+        assertEquals(65, dao.dailyStats("2026-01-01", "b1")!!.readSeconds)
+        assertEquals(15, dao.dailyStats("2026-01-01", "b1")!!.listenSeconds)
+        // 另一本书不受影响
+        assertEquals(30, dao.dailyStats("2026-01-01", "b2")!!.readSeconds)
+        // 按天汇总含两本书
+        val day = dao.dailyStatsRange("2026-01-01", "2026-01-01")
+        assertEquals(95, day.sumOf { it.readSeconds })
+        assertEquals(15, day.sumOf { it.listenSeconds })
+    }
+
+    @Test
     fun deleteBookCascadeClearsEveryTable() = runBlocking {
         dao.upsertBook(book("b1"))
         dao.upsertChapters(listOf(chapter("b1", 0), chapter("b1", 1)))

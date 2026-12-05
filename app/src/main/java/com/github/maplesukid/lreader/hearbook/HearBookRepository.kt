@@ -6,6 +6,7 @@ import com.github.maplesukid.database.entities.hearbook.AudioGroupEntity
 import com.github.maplesukid.database.entities.hearbook.BookEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterEntity
 import com.github.maplesukid.database.entities.hearbook.ChapterFtsEntity
+import com.github.maplesukid.database.hearbook.HearBookDatabase
 import com.github.maplesukid.database.hearbook.hdb
 import com.github.maplesukid.tts.local.TtsModels
 import kotlinx.coroutines.NonCancellable
@@ -38,6 +39,8 @@ data class ChapterMeta(
      * 真实组数以运行中的生成任务（task.total）为准。
      */
     val groupCount: Int,
+    /** 卷名（导入时从"第X卷/第X部"解析）：目录按卷分组，空 = 无卷 */
+    val volume: String = "",
 )
 
 /** 一组音频的元信息：句区间 + 字数 + 时长 */
@@ -67,6 +70,8 @@ data class BookMeta(
     val script: String = "orig",
     val author: String = "",
     val totalChars: Int = 0,
+    /** 书架分组名：空 = 未分组 */
+    val group: String = "",
 )
 
 /** FTS 命中：章号 + 句号（可直接跳） + 去标记的片段 */
@@ -99,7 +104,7 @@ data class ImportPreview(
     val encoding: Charset,
     val encodingLabel: String,
     val encodingConfident: Boolean,
-    val ruleSet: TxtParser.ChapterRules,
+    val ruleSet: TxtParser.TocRuleGroup,
     val chapters: List<ImportPlanChapter>,
 )
 
@@ -117,8 +122,15 @@ data class ImportPreview(
  *   audio_group                       每组 s0/s1/chars/durMs/bytes（替代 groups.json）
  *
  * 不建外键、不做软删：删书只走 [deleteBook] 里的 deleteBookCascade。
+ *
+ * 测试隔离：单测传内存库（Room.inMemoryDatabaseBuilder），避免多个测试类
+ * 共用 [hdb] 文件单例——Robolectric 的 SQLite shadow 在跨类复用同一文件
+ * + @Transaction 并发时会报 Illegal connection pointer。
  */
-class HearBookRepository(context: Context) {
+class HearBookRepository(
+    context: Context,
+    private val db: HearBookDatabase = hdb,
+) {
 
     companion object {
         /** 导入时每批提交的章数 */
@@ -138,6 +150,12 @@ class HearBookRepository(context: Context) {
          * （repo 实例每个界面都 new 一个，锁放实例上等于没锁）。
          */
         private val mergeLocks = ConcurrentHashMap<String, Mutex>()
+
+        /** 内置规则只入库一次：并发首读可能撞上，用锁串行 */
+        private val rulesSeedMutex = Mutex()
+
+        @Volatile
+        private var rulesSeeded = false
 
         /** 音频总字节数缓存：gen 没变就直接复用，避免每次进设置页全盘遍历 */
         @Volatile
@@ -166,6 +184,8 @@ class HearBookRepository(context: Context) {
             skipBrackets: Boolean,
         /** 简繁：转换后的文本不同，音频必须分开存 */
         script: String = ScriptConverter.ORIG,
+        /** 替换规则版本：规则改了组界/文本跟着变，旧音频作废（无规则时 "0"，签名不变） */
+        rulesV: String = "0",
         ): String = buildString {
             append(modelId).append('|')
             append(modelVersion).append('|')
@@ -175,7 +195,8 @@ class HearBookRepository(context: Context) {
             append(parserV).append('|')
             append(firstSize).append('_').append(restSize).append('|')
             append(if (skipBrackets) 1 else 0).append('|')
-        append(script)
+            append(script).append('|')
+            append(rulesV)
         }
 
         /**
@@ -191,8 +212,8 @@ class HearBookRepository(context: Context) {
             }
             return runCatching {
                 val p = sig.split('|')
-                // 9 段是新签名（含末尾 script）；8 段是升级前的老签名，按原文处理
-                require(p.size == 8 || p.size == 9)
+                // 10 段是新签名（末尾 rulesV）；9/8 段是升级前的老签名，按原文/无规则处理
+                require(p.size in 8..10)
                 val modelId = safe(p[0])
                 val modelVersion = safe(p[1])
                 val sampleRate = p[2].toInt()
@@ -205,15 +226,16 @@ class HearBookRepository(context: Context) {
                 val rest = sizes[1].toInt()
                 val skip = p[7].toInt()
                 val script = if (p.size > 8) safe(p[8]) else "orig"
+                val rulesV = if (p.size > 9) safe(p[9]) else "0"
                 require(sampleRate in 8000..96000 && parserV >= 0 && first > 0 && rest > 0)
-                "Mp${modelId}_${modelVersion}_v${voiceId}d${dialogId}_g${first}_${rest}_p${parserV}_s${sampleRate}_b${skip}_w${script}"
+                "Mp${modelId}_${modelVersion}_v${voiceId}d${dialogId}_g${first}_${rest}_p${parserV}_s${sampleRate}_b${skip}_w${script}_wr${rulesV}"
             }.getOrDefault("MpUnknown")
         }
     }
 
     private val ctx = context.applicationContext
 
-    private val dao get() = hdb.dao()
+    private val dao get() = db.dao()
 
     // ---------------- 目录 ----------------
 
@@ -406,6 +428,7 @@ class HearBookRepository(context: Context) {
                 title = c.title,
                 chars = c.chars,
                 groupCount = c.plannedGroups,
+                volume = c.volume,
             )
         }
         return BookMeta(
@@ -419,6 +442,7 @@ class HearBookRepository(context: Context) {
             script = e.script,
             author = e.author,
             totalChars = e.totalChars,
+            group = e.group,
         )
     }
 
@@ -498,22 +522,41 @@ class HearBookRepository(context: Context) {
      * 导入预览：只做编码探测 + 第一遍标题收集，不写库。
      * [encoding]/[rules] 为空 = 自动探测/默认规则；手动改了就按指定的重跑一遍。
      */
+    @Volatile
+    private var tocCache: List<TxtParser.TocRuleGroup>? = null
+
+    /**
+     * 分章规则组（设置/导入预览二选一用）：读 assets/toc_rules.json，
+     * 读坏了回退内置（和 json 同源，单测锁死两者一致）。
+     */
+    fun tocGroups(): List<TxtParser.TocRuleGroup> {
+        tocCache?.let { return it }
+        val loaded = runCatching {
+            ctx.assets.open("toc_rules.json").use { ins ->
+                TxtParser.parseTocGroups(ins.readBytes().toString(Charsets.UTF_8))
+            }
+        }.getOrDefault(emptyList())
+        val groups = if (loaded.isNotEmpty()) loaded else TxtParser.builtinTocGroups
+        tocCache = groups
+        return groups
+    }
+
     suspend fun previewImport(
         src: File,
         encoding: Charset? = null,
-        rules: TxtParser.ChapterRules = TxtParser.ChapterRules.STANDARD,
+        group: TxtParser.TocRuleGroup = TxtParser.defaultTocGroup(),
     ): ImportPreview {
         val detected = detectCharset(src)
         val charset = encoding ?: detected.charset
         val titles = withContext(Dispatchers.IO) {
-            collectChapterTitles(src, charset, rules)
+            collectChapterTitles(src, charset, group)
         }
         return ImportPreview(
             file = src,
             encoding = charset,
             encodingLabel = if (encoding != null) charset.name() else detected.label,
             encodingConfident = encoding != null || detected.confident,
-            ruleSet = rules,
+            ruleSet = group,
             chapters = titles.map { ImportPlanChapter(title = it) }.toMutableList(),
         )
     }
@@ -531,7 +574,7 @@ class HearBookRepository(context: Context) {
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
         val charset = preview.encoding
-        val rules = preview.ruleSet
+        val group = preview.ruleSet
         val plans = preview.chapters
 
         // 绝不复用旧 id：旧目录只是历史垃圾，新书一律新 UUID
@@ -539,6 +582,8 @@ class HearBookRepository(context: Context) {
         val now = System.currentTimeMillis()
         val metas = ArrayList<ChapterMeta>(plans.size.coerceAtLeast(1))
         var totalChars = 0
+        // 导入时的规则快照：索引/组界都用同一份，中途改规则不影响这一本
+        val replace = replaceRules()
 
         dao.upsertBook(
             BookEntity(
@@ -551,13 +596,13 @@ class HearBookRepository(context: Context) {
         val ftsPending = ArrayList<ChapterFtsEntity>(IMPORT_BATCH * 4)
         var outIdx = 0
         // 计划执行走 ImportAssembler（纯逻辑，可单测）；这里只管落库
-        val assembler = ImportAssembler(plans) { title, text ->
+        val assembler = ImportAssembler(plans) { title, text, volume ->
             val t = text.trim()
             if (t.isEmpty()) return@ImportAssembler
-            val planned = plannedGroups(t, firstGroupSize, groupSize)
-            pending += ChapterEntity(id, outIdx, title, t.length, t, planned)
-            metas += ChapterMeta(outIdx, title, t.length, planned)
-            ftsPending += ftsRowsOf(id, outIdx, title, t)
+            val planned = plannedGroups(t, firstGroupSize, groupSize, replace)
+            pending += ChapterEntity(id, outIdx, title, t.length, t, planned, volume)
+            metas += ChapterMeta(outIdx, title, t.length, planned, volume)
+            ftsPending += ftsRowsOf(id, outIdx, title, t, replace)
             outIdx++
             totalChars += t.length
             if (pending.size >= IMPORT_BATCH) flushChapters(pending, ftsPending)
@@ -565,6 +610,7 @@ class HearBookRepository(context: Context) {
         }
         try {
             var title = "未命名"
+            var curVolume = ""
             val buf = StringBuilder()
 
             java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { reader ->
@@ -577,9 +623,22 @@ class HearBookRepository(context: Context) {
                         line = line.trimStart('\uFEFF')
                         first = false
                     }
-                    if (TxtParser.isChapterTitle(line, rules)) {
+                    // 卷行优先：卷名一定记下来；纯卷行不开章，
+                    // "第X卷 第Y章"按章开；rest 不是章节（如"第一卷 星尘"）整行当章节标题
+                    val vol = TxtParser.parseVolume(line)
+                    if (vol != null) {
                         if (buf.isNotEmpty()) {
-                            assembler.accept(title, buf.toString())
+                            assembler.accept(title, buf.toString(), curVolume)
+                            buf.setLength(0)
+                        }
+                        curVolume = vol.name
+                        title = if (vol.rest.isNotEmpty() && TxtParser.isChapterTitle(vol.rest, group)) vol.rest
+                        else line
+                        continue
+                    }
+                    if (TxtParser.isChapterTitle(line, group)) {
+                        if (buf.isNotEmpty()) {
+                            assembler.accept(title, buf.toString(), curVolume)
                             buf.setLength(0)
                         }
                         title = line
@@ -590,7 +649,7 @@ class HearBookRepository(context: Context) {
                 }
             }
             if (buf.isNotEmpty()) {
-                assembler.accept(title, buf.toString())
+                assembler.accept(title, buf.toString(), curVolume)
             }
             assembler.flush()
             flushChapters(pending, ftsPending)
@@ -635,7 +694,7 @@ class HearBookRepository(context: Context) {
     private fun collectChapterTitles(
         src: File,
         charset: Charset,
-        rules: TxtParser.ChapterRules,
+        group: TxtParser.TocRuleGroup,
     ): List<String> {
         val out = ArrayList<String>(256)
         java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { r ->
@@ -647,7 +706,7 @@ class HearBookRepository(context: Context) {
                     first = false
                 }
                 line = line.trim()
-                if (TxtParser.isChapterTitle(line, rules)) out.add(line)
+                if (TxtParser.isChapterTitle(line, group)) out.add(line)
             }
         }
         return out
@@ -748,22 +807,134 @@ class HearBookRepository(context: Context) {
         return false
     }
 
-    /** 预计组数：和运行时分组规则保持一致（首组小、之后放大） */
-    private fun plannedGroups(content: String, firstGroupSize: Int, groupSize: Int): Int =
-        ChapterLoader.parse("", content, firstGroupSize, groupSize).ranges.size
+    /** 预计组数：和运行时分组规则保持一致（首组小、之后放大，同样先过替换规则） */
+    private fun plannedGroups(
+        content: String,
+        firstGroupSize: Int,
+        groupSize: Int,
+        rules: List<ReplaceRule>,
+    ): Int = ChapterLoader.parse("", content, firstGroupSize, groupSize, rules).ranges.size
+
+    // ---------------- 替换规则 ----------------
+
+    /**
+     * 当前规则（按 sort/id 排好序）。表空时把内置默认规则入库，
+     * 新用户和升级用户开箱即用，不用手动建第一批规则。
+     */
+    suspend fun replaceRules(): List<ReplaceRule> {
+        var rows = dao.replaceRules()
+        if (rows.isEmpty() && !rulesSeeded) {
+            rulesSeedMutex.withLock {
+                rows = dao.replaceRules()
+                if (rows.isEmpty()) {
+                    for (r in ReplaceRules.defaults()) {
+                        dao.upsertReplaceRule(r.toEntity().copy(id = 0))
+                    }
+                    rows = dao.replaceRules()
+                    rulesSeeded = true
+                }
+            }
+        }
+        return rows.map(ReplaceRule::fromEntity)
+    }
+
+    /** 规则版本号：进音频签名 + FTS 重建判断 */
+    suspend fun rulesVersion(): String = ReplaceRules.version(replaceRules())
+
+    /** 保存（新增 id=0；编辑带 id 走 REPLACE）；正则编不过直接抛，不入库 */
+    suspend fun saveReplaceRule(rule: ReplaceRule): Long {
+        require(ReplaceRules.isValidPattern(rule.pattern)) { "正则编译失败：${rule.pattern}" }
+        return dao.upsertReplaceRule(rule.toEntity())
+    }
+
+    suspend fun deleteReplaceRule(id: Long) = dao.deleteReplaceRule(id)
+
+    suspend fun setBookGroup(bookId: String, group: String) {
+        dao.updateBookGroup(bookId, group)
+    }
+
+    suspend fun bookFtsRulesVersion(bookId: String): String =
+        dao.book(bookId)?.ftsRulesV ?: ""
 
     /** 只取章节标题：扫盘/列表用，不读正文 */
     suspend fun chapterTitle(bookId: String, index: Int): String? =
         dao.chapterTitle(bookId, index)
 
     /**
+     * 重新分章：把全章正文拼回纯文本，按当前规则重切。
+     * 章节/索引/音频/进度全部按新章重建（组界变了，旧音频与旧偏移都作废）；
+     * 书的基本信息（书名/封面/导入时间）保留。
+     * @return 新章数；0 = 这本书没有正文可切
+     */
+    suspend fun resplitBook(
+        bookId: String,
+        group: TxtParser.TocRuleGroup = TxtParser.defaultTocGroup(),
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Int {
+        val book = dao.book(bookId) ?: return 0
+        val count = dao.chapterCount(bookId)
+        if (count <= 0) return 0
+        val replace = replaceRules()
+        val joined = buildString {
+            for (i in 0 until count) {
+                val c = dao.chapterContent(bookId, i) ?: continue
+                if (isNotEmpty()) append("\n\n")
+                append(c)
+            }
+        }
+        if (joined.isBlank()) return 0
+        val chapters = TxtParser.splitChapters(joined, group)
+        if (chapters.isEmpty()) return 0
+        dao.deleteChapters(bookId)
+        dao.deleteFtsOfBook(bookId)
+        dao.deleteAudioChaptersOfBook(bookId)
+        dao.deleteAudioGroupsOfBook(bookId)
+        dao.deleteAudioProgressOfBook(bookId)
+        dao.deleteProgress(bookId)
+        // 只清音频（a 开头的章目录/合并文件），封面 cover.jpg 保留
+        for (f in bookDir(bookId).listFiles().orEmpty()) {
+            if (f.name.startsWith("a")) deleteTree(f)
+        }
+        bumpAudioGeneration()
+        val pending = ArrayList<ChapterEntity>(chapters.size)
+        val ftsPending = ArrayList<ChapterFtsEntity>(chapters.size * 4)
+        var totalChars = 0
+        // flushChapters 会 clear 复用：章数另计数，不能用 pending.size
+        var made = 0
+        for ((idx, ch) in chapters.withIndex()) {
+            val t = ch.content.trim()
+            if (t.isEmpty()) continue
+            val planned = plannedGroups(t, book.firstGroupSize, book.groupSize, replace)
+            pending += ChapterEntity(bookId, idx, ch.title, t.length, t, planned, ch.volume)
+            ftsPending += ftsRowsOf(bookId, idx, ch.title, t, replace)
+            totalChars += t.length
+            made++
+            if (pending.size >= IMPORT_BATCH) flushChapters(pending, ftsPending)
+            onProgress(idx + 1, chapters.size)
+        }
+        flushChapters(pending, ftsPending)
+        dao.updateBookStats(bookId, totalChars, made.coerceAtLeast(1))
+        return made
+    }
+
+    /**
      * 一章的 FTS 行：标题占 sent = -1，之后每句一行。
+     * 先过替换规则（和正文显示同一入口）：索引里存的是规则后的文本，
+     * 查询侧同样先执行规则再分词，否则规则改过的词查不中。
      * 和 [TxtParser.spaceForFts] 配对——索引和查询必须用同一个函数处理。
      */
-    private fun ftsRowsOf(bookId: String, idx: Int, title: String, content: String): List<ChapterFtsEntity> {
+    private fun ftsRowsOf(
+        bookId: String,
+        idx: Int,
+        title: String,
+        content: String,
+        rules: List<ReplaceRule> = emptyList(),
+    ): List<ChapterFtsEntity> {
+        val rt = ReplaceRules.apply(title, ReplaceRules.SCOPE_INDEX, rules)
+        val rc = ReplaceRules.apply(content, ReplaceRules.SCOPE_INDEX, rules)
         val out = ArrayList<ChapterFtsEntity>(64)
-        out += ChapterFtsEntity(bookId, idx, -1, TxtParser.spaceForFts(title), title)
-        val sents = TxtParser.splitSentences(content)
+        out += ChapterFtsEntity(bookId, idx, -1, TxtParser.spaceForFts(rt), rt)
+        val sents = TxtParser.splitSentences(rc)
         for ((i, sent) in sents.withIndex()) {
             if (sent.isNotBlank()) out += ChapterFtsEntity(bookId, idx, i, TxtParser.spaceForFts(sent), sent)
         }
@@ -771,34 +942,44 @@ class HearBookRepository(context: Context) {
     }
 
     /**
-     * 老书（v2 时代导入的）没有 FTS 行：打开时发现就后台补一次。
-     * chapterContent 是一章一查，开销和当初导入另一遍流式相当，只跑一次。
+     * 索引兜底 + 规则变更重建：没索引、或索引用的规则版本对不上当前，
+     * 就删了重建（先删后建：中途被杀下次进来重新删建，可断点续跑）。
+     * chapterContent 是一章一查，开销和当初导入另一遍流式相当，只在需要时跑。
      */
     suspend fun ensureFts(bookId: String) {
-        if (dao.ftsRowCount(bookId) > 0) return
+        val rulesV = rulesVersion()
+        val applied = dao.book(bookId)?.ftsRulesV ?: ""
+        if (dao.ftsRowCount(bookId) > 0 && applied == rulesV) return
+        val rules = replaceRules()
+        dao.deleteFtsOfBook(bookId)
         val count = dao.chapterCount(bookId)
-        if (count <= 0) return
+        if (count <= 0) {
+            dao.updateBookFtsRulesV(bookId, rulesV)
+            return
+        }
         val batch = ArrayList<ChapterFtsEntity>(512)
         for (i in 0 until count) {
             val content = dao.chapterContent(bookId, i) ?: continue
             val title = dao.chapterTitle(bookId, i) ?: ""
-            batch += ftsRowsOf(bookId, i, title, content)
+            batch += ftsRowsOf(bookId, i, title, content, rules)
             if (batch.size >= 512) {
                 dao.insertFts(batch.toList())
                 batch.clear()
             }
         }
         if (batch.isNotEmpty()) dao.insertFts(batch)
+        dao.updateBookFtsRulesV(bookId, rulesV)
     }
 
     /**
      * 全书搜索走倒排索引：毫秒级，不再逐章读盘。返回 (章, 句, 片段)。
-     * 索引建在原文上；开了简繁显示时，用户输入的可能是另一边的写法，
-     * 两种都查一遍按 (章, 句) 去重（多一次毫秒级查询，无感）。
+     * 索引建在规则后的文本上；查询先过同一套规则再按脚本转写，
+     * 两种写法都查一遍按 (章, 句) 去重（多一次毫秒级查询，无感）。
      */
     suspend fun searchFts(bookId: String, rawQuery: String, limit: Int = 200): List<FtsHit> {
         val script = dao.book(bookId)?.script ?: ScriptConverter.ORIG
-        val queries = ScriptConverter.queryVariants(rawQuery, script)
+        val ruled = ReplaceRules.apply(rawQuery, ReplaceRules.SCOPE_INDEX, replaceRules())
+        val queries = ScriptConverter.queryVariants(ruled, script)
             .mapNotNull { TxtParser.buildFtsQuery(it) }
             .distinct()
         if (queries.isEmpty()) return emptyList()
@@ -821,6 +1002,34 @@ class HearBookRepository(context: Context) {
             }
         }
         return out
+    }
+
+    /**
+     * 导出整本纯文本：标题 + 正文拼回 txt，写进 App 缓存目录。
+     * 无正文返回 null；文件名里的非法字符已替换。
+     */
+    suspend fun exportBookTxt(bookId: String): File? = withContext(Dispatchers.IO) {
+        val meta = readMeta(bookId) ?: return@withContext null
+        if (meta.chapterCount <= 0) return@withContext null
+        val sb = StringBuilder()
+        for (i in 0 until meta.chapterCount) {
+            val title = dao.chapterTitle(bookId, i) ?: "第${i + 1}章"
+            val content = dao.chapterContent(bookId, i).orEmpty()
+            if (i > 0) sb.append("\n\n")
+            sb.append(title).append('\n').append(content.trim())
+        }
+        if (sb.isEmpty()) return@withContext null
+        val safeName = meta.name.take(60).filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' || it == ' ' }.ifBlank { bookId }
+        val out = File(ctx.cacheDir, "export/$safeName.txt")
+        runCatching {
+            out.parentFile?.mkdirs()
+            out.writeText(sb.toString())
+        }.getOrNull() ?: return@withContext null
+        if (out.length() <= 0) {
+            runCatching { out.delete() }
+            return@withContext null
+        }
+        out
     }
 
     /**

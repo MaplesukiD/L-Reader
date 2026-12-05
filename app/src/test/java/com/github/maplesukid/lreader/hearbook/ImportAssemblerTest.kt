@@ -15,9 +15,19 @@ class ImportAssemblerTest {
 
     private fun run(plans: List<ImportPlanChapter>, inputs: List<Pair<String, String>>): List<Pair<String, String>> {
         val out = mutableListOf<Pair<String, String>>()
-        val asm = ImportAssembler(plans) { t, x -> out.add(t to x) }
+        val asm = ImportAssembler(plans) { t, x, _ -> out.add(t to x) }
         runBlocking {
             for ((t, x) in inputs) asm.accept(t, x)
+            asm.flush()
+        }
+        return out
+    }
+
+    private fun runVolumed(plans: List<ImportPlanChapter>, inputs: List<Triple<String, String, String>>): List<Triple<String, String, String>> {
+        val out = mutableListOf<Triple<String, String, String>>()
+        val asm = ImportAssembler(plans) { t, x, v -> out.add(Triple(t, x, v)) }
+        runBlocking {
+            for ((t, x, v) in inputs) asm.accept(t, x, v)
             asm.flush()
         }
         return out
@@ -89,6 +99,39 @@ class ImportAssemblerTest {
             listOf("第一章" to "aaa", "第二章" to "bbb", "分界在此" to "ccc"),
             out,
         )
+    }
+
+    @Test
+    fun volumeFollowsChapter() {
+        val out = runVolumed(
+            listOf(plan("第一卷"), plan("第一章"), plan("第二章")),
+            listOf(
+                Triple("第一卷", "卷首语", "第一卷"),
+                Triple("第一章", "aaa", "第一卷"),
+                Triple("第二章", "bbb", "第一卷"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                Triple("第一卷", "卷首语", "第一卷"),
+                Triple("第一章", "aaa", "第一卷"),
+                Triple("第二章", "bbb", "第一卷"),
+            ),
+            out,
+        )
+    }
+
+    @Test
+    fun mergeUpKeepsFirstVolume() {
+        val out = runVolumed(
+            listOf(plan("第一章"), plan("第二章").apply { mergeUp = true }),
+            listOf(
+                Triple("第一章", "aaa", "第一卷"),
+                Triple("第二章", "bbb", "第二卷"),
+            ),
+        )
+        // 合并进上一章：卷跟被并入的那章走
+        assertEquals(listOf(Triple("第一章", "aaa\nbbb", "第一卷")), out)
     }
 
     @Test

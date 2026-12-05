@@ -4,6 +4,7 @@ import android.content.Context
 import com.github.maplesukid.tts.local.EngineState
 import com.github.maplesukid.tts.local.LocalTts
 import com.github.maplesukid.tts.local.SherpaTtsEngine
+import com.github.maplesukid.tts.local.SystemTtsEngine
 import com.github.maplesukid.tts.local.TtsError
 import com.github.maplesukid.tts.local.TtsModels
 import com.github.maplesukid.tts.local.VoiceRef
@@ -29,11 +30,19 @@ class HearBookTts(context: Context) {
         /** 契约：调用方保证 ≤80 字 */
         private const val MAX_SEGMENT_CHARS = 80
 
+        /** 系统引擎单次上限：长段按句读切到 500 字以内，调用次数少一个量级 */
+        private const val MAX_SYSTEM_SEGMENT_CHARS = 500
+
         /** 分段优先在这些字符后断开 */
         private const val CUTS = "。！？；…，、,.!?;"
     }
 
-    private val engine: LocalTts = SherpaTtsEngine(context.applicationContext.assets)
+    private val appContext = context.applicationContext
+    private val sherpa: LocalTts = SherpaTtsEngine(appContext.assets)
+    private val system = SystemTtsEngine(context.applicationContext)
+
+    /** 当前模型对应的引擎：系统语音走系统引擎，其余走 sherpa */
+    private fun eng(): LocalTts = if (modelId == TtsModels.SYSTEM) system else sherpa
 
     @Volatile
     private var modelId: String = TtsModels.MELO
@@ -62,16 +71,17 @@ class HearBookTts(context: Context) {
 
     /** 优先用引擎真实采样率；引擎还没加载时才退回模型目录的常量 */
     val sampleRate: Int
-        get() = engine.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(modelId).sampleRate
+        get() = eng().sampleRate.takeIf { it > 0 } ?: TtsModels.byId(modelId).sampleRate
 
-    val isReady: Boolean get() = engine.state.value == EngineState.Ready
+    val isReady: Boolean get() = eng().state.value == EngineState.Ready
 
     suspend fun ensure(): Boolean {
-        if (engine.state.value == EngineState.Ready) return true
-        if (engine.prepare(modelId)) return true
+        val e = eng()
+        if (e.state.value == EngineState.Ready) return true
+        if (e.prepare(modelId)) return true
         if (!loadFailedLogged) {
             loadFailedLogged = true
-            HearBookLog.error("引擎", "模型「$modelId」加载失败（state=${engine.state.value}）")
+            HearBookLog.error("引擎", "模型「$modelId」加载失败（state=${e.state.value}）")
         }
         return false
     }
@@ -89,10 +99,12 @@ class HearBookTts(context: Context) {
         }
         // 先按引号边界切成旁白/对白片段，各用各的音色，最后按原文顺序拼起来。
         // 以前整段只看开头定音色，"他说：“你好。”然后走了"这种整段按旁白念，
-        // 引号里的对白串了音色。分角色 + 长片段再按句读切到 80 字以内。
+        // 引号里的对白串了音色。分角色 + 长片段再按句读切分（sherpa 80 字以内；
+        // 系统引擎单次能吃长文本，切 500 字以内减少调用次数）。
+        val maxSeg = if (modelId == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
         val pieces = ArrayList<Pair<String, Boolean>>()
         for (rs in TxtParser.splitRoleSegments(speakText)) {
-            for (seg in splitSegments(rs.text)) pieces.add(seg to rs.dialog)
+            for (seg in splitSegments(rs.text, maxSeg)) pieces.add(seg to rs.dialog)
         }
         if (pieces.isEmpty()) {
             WavUtils.writeSilence(outFile, sampleRate, 250)
@@ -100,9 +112,10 @@ class HearBookTts(context: Context) {
         }
         val chunks = ArrayList<FloatArray>(pieces.size)
         var samples = 0
+        val e = eng()
         for ((seg, dialog) in pieces) {
             val vid = if (dialogVoiceId >= 0 && dialog) dialogVoiceId else voiceId
-            engine.speak(seg, VoiceRef(modelId, vid)) { pcm ->
+            e.speak(seg, VoiceRef(modelId, vid)) { pcm ->
                 chunks.add(pcm)
                 samples += pcm.size
             }.onFailure { err -> throw HearBookTtsException(err) }
@@ -115,12 +128,38 @@ class HearBookTts(context: Context) {
         return (samples * 1000L / sampleRate.toLong()).toInt()
     }
 
-    fun cancel() = engine.cancel()
+    fun cancel() {
+        sherpa.cancel()
+        system.cancel()
+    }
 
     suspend fun close() {
-        engine.cancel()
-        runCatching { engine.release() }
+        sherpa.cancel()
+        system.cancel()
+        runCatching { sherpa.release() }
             .onFailure { HearBookLog.warn("引擎", "释放本地引擎失败：${it.message}") }
+        runCatching { system.release() }
+            .onFailure { HearBookLog.warn("引擎", "释放系统引擎失败：${it.message}") }
+    }
+
+    /** 系统语音列表（跟设备走）：设置页语音选择用；引擎未初始化返回空 */
+    suspend fun systemVoices(): List<SystemTtsEngine.SysVoice> = system.voices()
+
+    fun systemVoiceName(id: Int): String = system.voiceName(id)
+
+    /**
+     * 模型文件缺失判断：sherpa 看 assets 下有没有东西；系统引擎永远可用。
+     * 开章失败时用它决定提示"切系统引擎"还是"模型加载失败"。
+     */
+    /** 当前模型的模型文件是否缺失 */
+    fun isCurrentModelMissing(): Boolean = isModelMissing(modelId)
+
+    fun isModelMissing(model: String): Boolean {
+        if (model == TtsModels.SYSTEM) return false
+        return runCatching {
+            val files = appContext.assets.list("tts/$model")
+            files == null || files.isEmpty()
+        }.getOrDefault(false)
     }
 
     /** float PCM -> 16bit 单声道小端 */
@@ -137,12 +176,12 @@ class HearBookTts(context: Context) {
         return out
     }
 
-    /** 按句读切 ≤80 字；没有句读就硬切 */
-    private fun splitSegments(text: String): List<String> {
+    /** 按句读切分（默认 ≤80 字）；没有句读就硬切 */
+    private fun splitSegments(text: String, maxLen: Int = MAX_SEGMENT_CHARS): List<String> {
         val out = ArrayList<String>()
         var start = 0
         while (start < text.length) {
-            val end = minOf(start + MAX_SEGMENT_CHARS, text.length)
+            val end = minOf(start + maxLen, text.length)
             var cut = end
             if (end < text.length) {
                 for (i in end - 1 downTo start + 1) {

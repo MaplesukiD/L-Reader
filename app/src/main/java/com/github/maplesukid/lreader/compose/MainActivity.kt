@@ -36,7 +36,7 @@ import com.github.maplesukid.lreader.conf.AppConfig
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
-import io.github.oshai.kotlinlogging.KotlinLogging
+
 
 
 fun Context.asAppCompatActivity(): AppCompatActivity {
@@ -50,11 +50,6 @@ fun Context.asActivity(): Activity {
 
 class MainActivity : ComposeActivity() {
     private val vm: HearBookViewModel by viewModels()
-
-    companion object {
-        private const val TAG = "MainActivity"
-        private val logger = KotlinLogging.logger(TAG)
-    }
 
     /**
      * 音量键翻页：阅读页独占，不再依赖正文里的 focusRequester（搜索框、

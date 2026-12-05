@@ -17,6 +17,7 @@ import com.github.maplesukid.database.entities.hearbook.ChapterIndexRow
 import com.github.maplesukid.database.entities.hearbook.ChapterReadEntity
 import com.github.maplesukid.database.entities.hearbook.DailyStatsEntity
 import com.github.maplesukid.database.entities.hearbook.ProgressEntity
+import com.github.maplesukid.database.entities.hearbook.ReplaceRuleEntity
 import com.github.maplesukid.database.entities.hearbook.ProgressTextRow
 import kotlinx.coroutines.flow.Flow
 
@@ -53,13 +54,19 @@ abstract class HearBookDao {
     @Query("UPDATE book SET script = :script WHERE id = :id")
     abstract suspend fun updateBookScript(id: String, script: String)
 
+    @Query("UPDATE book SET `group` = :group WHERE id = :id")
+    abstract suspend fun updateBookGroup(id: String, group: String)
+
+    @Query("UPDATE book SET ftsRulesV = :version WHERE id = :id")
+    abstract suspend fun updateBookFtsRulesV(id: String, version: String)
+
     // ---------------- chapter ----------------
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertChapters(chapters: List<ChapterEntity>)
 
     /** 只查索引，不读正文 */
-    @Query("SELECT idx, title, chars, plannedGroups FROM chapter WHERE bookId = :bookId ORDER BY idx")
+    @Query("SELECT idx, title, chars, plannedGroups, volume FROM chapter WHERE bookId = :bookId ORDER BY idx")
     abstract suspend fun chapterIndex(bookId: String): List<ChapterIndexRow>
 
     @Query("SELECT content FROM chapter WHERE bookId = :bookId AND idx = :idx")
@@ -120,23 +127,25 @@ abstract class HearBookDao {
     // ---------------- daily_stats ----------------
 
     /**
-     * 按日期累加。拆成「读 + 写」两步而不是用 SQLite 的 UPSERT 语法：
+     * 按日期+书累加。拆成「读 + 写」两步而不是用 SQLite 的 UPSERT 语法：
      * `ON CONFLICT ... DO UPDATE` 需要 SQLite 3.24（Android 11+），
      * 本 App minSdk 21，老系统上会直接抛语法错误。
+     * v5 以前攒的总量 bookId 记 ""（不知道是哪本书的），查总数时一起算。
      */
-    @Query("SELECT * FROM daily_stats WHERE date = :date")
-    abstract suspend fun dailyStats(date: String): DailyStatsEntity?
+    @Query("SELECT * FROM daily_stats WHERE date = :date AND bookId = :bookId")
+    abstract suspend fun dailyStats(date: String, bookId: String): DailyStatsEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertDailyStats(stats: DailyStatsEntity)
 
     /** 累加一条统计；不存在则插入。整体在事务里执行。 */
     @Transaction
-    open suspend fun addDailyStats(date: String, read: Int, listen: Int) {
-        val old = dailyStats(date)
+    open suspend fun addDailyStats(date: String, bookId: String, read: Int, listen: Int) {
+        val old = dailyStats(date, bookId)
         upsertDailyStats(
             DailyStatsEntity(
                 date = date,
+                bookId = bookId,
                 readSeconds = (old?.readSeconds ?: 0) + read,
                 listenSeconds = (old?.listenSeconds ?: 0) + listen,
             )
@@ -145,6 +154,20 @@ abstract class HearBookDao {
 
     @Query("SELECT * FROM daily_stats WHERE date >= :from AND date <= :to ORDER BY date")
     abstract suspend fun dailyStatsRange(from: String, to: String): List<DailyStatsEntity>
+
+    // ---------------- replace_rule ----------------
+
+    @Query("SELECT * FROM replace_rule ORDER BY sort, id")
+    abstract suspend fun replaceRules(): List<ReplaceRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertReplaceRule(rule: ReplaceRuleEntity): Long
+
+    @Query("DELETE FROM replace_rule WHERE id = :id")
+    abstract suspend fun deleteReplaceRule(id: Long)
+
+    @Query("DELETE FROM replace_rule")
+    abstract suspend fun clearReplaceRules()
 
     // ---------------- annotation ----------------
 

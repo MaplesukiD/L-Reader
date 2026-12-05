@@ -1,12 +1,8 @@
 -keepattributes SourceFile,LineNumberTable
 -keepattributes Exceptions,InnerClasses,Signature
 
-# Logger
--keepclassmembers class ch.qos.logback.classic.pattern.* { <init>(); }
--keep class ch.qos.logback.** { *; }
--keep class org.slf4j.impl.** { *; }
+# Logger（Timber：无需 keep；slf4j-api 仅接口，混淆不影响）
 -keepattributes *Annotation*
--dontwarn ch.qos.logback.core.net.*
 
 -keepnames class * extends java.lang.Exception
 

@@ -48,12 +48,51 @@ import java.nio.charset.Charset
 internal fun HearBookImportDialog(
     preview: ImportPreview,
     defaultName: String,
+    groups: List<TxtParser.TocRuleGroup>,
     onEncodingChange: (Charset?) -> Unit,
-    onRulesChange: (TxtParser.ChapterRules) -> Unit,
+    onRulesChange: (TxtParser.TocRuleGroup) -> Unit,
     onConfirm: (name: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember(preview) { mutableStateOf(defaultName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { ImportPreviewTitle() },
+        text = {
+            ImportPreviewBody(
+                preview = preview,
+                name = name,
+                onNameChange = { name = it },
+                groups = groups,
+                onEncodingChange = onEncodingChange,
+                onRulesChange = onRulesChange,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name.ifBlank { defaultName }) }) { Text("导入") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+/** 对话框标题：线上和截图共用同一份（见 BatchImportTitle 的注释）。 */
+@Composable
+internal fun ImportPreviewTitle() {
+    Text("导入预览", fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+internal fun ImportPreviewBody(
+    preview: ImportPreview,
+    name: String,
+    onNameChange: (String) -> Unit,
+    groups: List<TxtParser.TocRuleGroup>,
+    onEncodingChange: (Charset?) -> Unit,
+    onRulesChange: (TxtParser.TocRuleGroup) -> Unit,
+) {
     // 改任意字段后 +1，强制用最新计划重组（计划对象是可变的）
     var revision by remember(preview) { mutableStateOf(0) }
     var renaming by remember(preview) { mutableStateOf<Int?>(null) }
@@ -65,18 +104,14 @@ internal fun HearBookImportDialog(
         revision++
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("导入预览", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("书名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+    Column(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = onNameChange,
+            label = { Text("书名") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "编码：${preview.encodingLabel}" +
@@ -97,6 +132,7 @@ internal fun HearBookImportDialog(
                 )
                 Spacer(Modifier.height(4.dp))
                 RulesRow(
+                    groups = if (groups.isEmpty()) listOf(preview.ruleSet) else groups,
                     current = preview.ruleSet,
                     onPick = onRulesChange,
                 )
@@ -139,14 +175,6 @@ internal fun HearBookImportDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(name.ifBlank { defaultName }) }) { Text("导入") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
 }
 
 @Composable
@@ -178,21 +206,16 @@ private fun EncodingRow(
 
 @Composable
 private fun RulesRow(
-    current: TxtParser.ChapterRules,
-    onPick: (TxtParser.ChapterRules) -> Unit,
+    groups: List<TxtParser.TocRuleGroup>,
+    current: TxtParser.TocRuleGroup,
+    onPick: (TxtParser.TocRuleGroup) -> Unit,
 ) {
-    val options = listOf(
-        TxtParser.ChapterRules.STANDARD to "标准",
-        TxtParser.ChapterRules.LENIENT to "宽松",
-        TxtParser.ChapterRules.MAJOR_ONLY to "仅卷章",
-        TxtParser.ChapterRules.NUMBERED to "纯数字",
-    )
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        for ((rules, label) in options) {
-            ChoiceChip(label, rules == current) { onPick(rules) }
+        for (g in groups) {
+            ChoiceChip(g.name, g.id == current.id) { onPick(g) }
         }
     }
 }

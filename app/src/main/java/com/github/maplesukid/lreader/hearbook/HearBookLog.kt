@@ -3,6 +3,7 @@ package com.github.maplesukid.lreader.hearbook
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import timber.log.Timber
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,6 +36,12 @@ object HearBookLog {
     fun add(level: Level, tag: String, message: String) {
         val e = Entry(System.currentTimeMillis(), level, tag, message)
         _entries.update { list -> (listOf(e) + list).take(MAX) }
+        // 同步写一份给 Timber（logcat + 环形文件）：日志页照旧读内存，这里只管落盘
+        when (level) {
+            Level.INFO -> Timber.tag(tag.ifBlank { "HearBook" }).i(message)
+            Level.WARN -> Timber.tag(tag.ifBlank { "HearBook" }).w(message)
+            Level.ERROR -> Timber.tag(tag.ifBlank { "HearBook" }).e(message)
+        }
     }
 
     fun info(tag: String, message: String) = add(Level.INFO, tag, message)

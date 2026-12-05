@@ -6,6 +6,13 @@ plugins {
     id("com.google.devtools.ksp")
     id("com.mikepenz.aboutlibraries.plugin")
     alias(libs.plugins.compose.compiler)
+    // 截图对比：recordRoborazziAppDebug / verifyRoborazziAppDebug
+    id("io.github.takahirom.roborazzi") version "1.36.0"
+}
+
+// 截图基线：record 落盘到 app/screenshot 并提交，verify 在 CI 里比对同一目录
+roborazzi {
+    outputDir.set(layout.projectDirectory.dir("screenshot"))
 }
 
 static def buildTime() {
@@ -171,10 +178,10 @@ dependencies {
 
 
 
-    implementation(libs.logging)
+    // 日志后端：Timber + 环形文件（见 AppLog），替代 logback-android（APK 更小）
+    implementation(libs.timber)
+    // slf4j-api 保留：sherpa 等三方库运行时可能直接打 slf4j 日志
     implementation(libs.slf4j.api)
-//    implementation(libs.slf4j.simple)
-    implementation(libs.logback.android)
 
     implementation libs.activityKtx
     implementation libs.bundles.andorid.base
@@ -194,6 +201,9 @@ dependencies {
 
     // 内存泄漏：只在 debug 包里装，release 包零依赖
     debugImplementation(libs.leakcanary.android)
+
+    // 整本预生成（后台任务，可取消、可断点续跑）
+    implementation(libs.work.runtime.ktx)
 
 
     implementation(libs.splitties.systemservices)
@@ -239,6 +249,8 @@ implementation(libs.media3.session)
     testImplementation(libs.robolectric)
     testImplementation(libs.test.core)
     testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.espresso.core)
 }

@@ -174,6 +174,23 @@ class HearBookProgress(context: Context) {
 
     suspend fun weekListenSeconds(): Int = statsStore.weekListenSeconds()
 
+    /** 单本维度：某天 / 近 7 天 / 累计 / 连续阅读天数 */
+    suspend fun readSeconds(offset: Int, bookId: String): Int =
+        statsStore.readSeconds(offset, bookId)
+
+    suspend fun listenSeconds(offset: Int, bookId: String): Int =
+        statsStore.listenSeconds(offset, bookId)
+
+    suspend fun weekReadSeconds(bookId: String): Int = statsStore.weekReadSeconds(bookId)
+
+    suspend fun weekListenSeconds(bookId: String): Int = statsStore.weekListenSeconds(bookId)
+
+    suspend fun totalReadSeconds(bookId: String): Int = statsStore.totalReadSeconds(bookId)
+
+    suspend fun totalListenSeconds(bookId: String): Int = statsStore.totalListenSeconds(bookId)
+
+    suspend fun readStreakDays(bookId: String): Int = statsStore.readStreakDays(bookId)
+
     // ---------------- 设置（仍留 SharedPreferences）----------------
 
     /**

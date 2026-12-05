@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.github.maplesukid.tts.local.SystemTtsEngine
 import com.github.maplesukid.tts.local.TtsModels
 
 /**
@@ -83,11 +84,6 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 全工程唯一的"在哪一屏"状态：直接暴露 ReadingSession 的路由，不再另维护一份 */
     val route: StateFlow<ReadingSession.ReaderRoute> = reading.route
 
-    /**
-     * 打开书时直接落到目录页的哪个 tab（0=目录，1=标注，2=书签）。
-     * 一次性的：ChapterPane 建组合时消费一次就清零，避免切书回来还停在旧 tab。
-     */
-    var pendingChapterTab: Int = -1
     override val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -134,12 +130,6 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
      * 只暴露"正在播第几章"：目录/书架订阅这个，
      * 不再让它俩跟着每句播放位置一起重组。
      */
-    /** 音量键翻页请求：Activity.onKeyDown 发射，阅读页消费（+1 下一页 / -1 上一页） */
-    val pageTurnRequests = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 1)
-
-    /** 音量键当前是否归阅读页：搜索/抽屉/选区/二级页打开时交还系统音量 */
-    @Volatile var volumeKeysArmed: Boolean = false
-
     val playingChapter: StateFlow<Int> = _play
         .map { it.chapter }
         .distinctUntilChanged()
@@ -155,14 +145,6 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
     /** 当前播到第几句：句级高亮/跟读只订阅它，不跟整个 play 重组 */
     val curSentence: StateFlow<Int> get() = playback.curSentence
-
-    /** 章页数表变化计数：页脚的「已读/全书页数」靠它刷新 */
-    private val _pageCountTick = MutableStateFlow(0)
-    val pageCountTick: StateFlow<Int> = _pageCountTick
-
-    fun bumpPageCount() {
-        _pageCountTick.update { it + 1 }
-    }
 
     /** 给后台预分页读一章正文（不开章、不碰播放器） */
     suspend fun readChapterForPrefetch(bookId: String, chapter: Int): HearChapter? =
@@ -293,6 +275,12 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             override val voiceLabel get() = this@HearBookSession.voiceLabel
             override suspend fun computeSigState(first: Int, rest: Int) =
                 prepareSigState(first, rest)
+            override suspend fun replaceRules(): List<ReplaceRule> =
+                this@HearBookSession.replaceRules()
+            override fun isCurrentModelMissing(): Boolean =
+                this@HearBookSession.isCurrentModelMissing()
+            override fun consumeChapterEnd(): Boolean =
+                this@HearBookSession.consumeChapterEnd()
             override fun applyHearFlag(on: Boolean) = this@HearBookSession.applyHearFlag(on)
             override fun stopAll() = this@HearBookSession.stopAll()
             override fun reportStatus(text: String) {
@@ -304,6 +292,9 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
     override suspend fun computeSigState(first: Int, rest: Int): BookOpener.SigState =
         prepareSigState(first, rest)
+
+    override suspend fun replaceRules(): List<ReplaceRule> =
+        repo?.replaceRules() ?: emptyList()
 
     // ---------------- 初始化 ----------------
 
@@ -397,6 +388,13 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     fun voiceState(): Triple<String, Int, Int> =
         _voice.value.let { Triple(it.modelId, it.voiceId, it.dialogVoiceId) }
 
+    /** 系统语音列表（跟设备走）：设置页/语音弹窗按需拉，不缓存 */
+    suspend fun systemVoices(): List<SystemTtsEngine.SysVoice> =
+        tts?.systemVoices() ?: emptyList()
+
+    /** 当前模型文件是否缺失：缺失就提示切系统引擎，而不是只报加载失败 */
+    override fun isCurrentModelMissing(): Boolean = tts?.isCurrentModelMissing() ?: false
+
     /** 换音色：写设置、重算签名，旧音频按新签名重新生成 */
     fun setVoice(model: String, voice: Int, dialog: Int) {
         if (model == ttsModel && voice == ttsVoice && dialog == dialogVoice) return
@@ -478,6 +476,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                 skipBrackets = skip,
                 // 简繁：转换后的文本不同，音频必须分桶存放
                 script = _book.value?.script ?: ScriptConverter.ORIG,
+                // 替换规则：规则改了文本/组界，旧音频作废
+                rulesV = repo?.rulesVersion() ?: "0",
             ),
             engineReady = ready,
         )
@@ -600,8 +600,36 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 剩余定时分钟数，0 = 未开启 */
     val sleepMinutes: StateFlow<Int> get() = sleepTimer.sleepMinutes
 
+    /** 睡眠模式：分钟倒计时 / 本章播完停 / 本段播完停 */
+    val sleepMode: StateFlow<SleepTimer.SleepMode> get() = sleepTimer.mode
+
     /** minutes <= 0 表示取消 */
     fun setSleepTimer(minutes: Int) = sleepTimer.setSleepTimer(minutes)
+
+    /** 本章播完就停 */
+    fun sleepAtChapterEnd() = sleepTimer.sleepAtChapterEnd()
+
+    /** 本段（组）播完就停 */
+    fun sleepAtGroupEnd(fromGroup: Int) = sleepTimer.sleepAtGroupEnd(fromGroup)
+
+    /**
+     * 本章播完回调：睡眠定时吃掉就停播并返回 true（调用方不再连播）。
+     * 睡眠没开返回 false，调用方走正常连播。
+     */
+    override fun consumeChapterEnd(): Boolean {
+        if (!sleepTimer.consumeChapterEnd()) return false
+        pause()
+        _status.value = "本章播完，已按睡眠定时停止"
+        return true
+    }
+
+    /** 切组回调：本段定时吃掉就暂停并返回 true */
+    fun consumeGroupChange(newGroup: Int): Boolean {
+        if (!sleepTimer.consumeGroupChange(newGroup)) return false
+        pause()
+        _status.value = "播完本段，已按睡眠定时停止"
+        return true
+    }
 
     /** 外部（音频管理页）删了文件后刷新"已完成"标记 */
     fun refreshChapters() {
@@ -682,6 +710,10 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         if (group !in playBase until readyGroups) return
         val bid = bookId
         scope.launch { progress?.saveAudio(bid, ch, group) }
+        // 本段睡眠：切到别的组就停
+        if (consumeGroupChange(group)) {
+            _status.value = "播完本段，已按睡眠定时停止"
+        }
     }
 
     /**

@@ -37,10 +37,60 @@ class SleepTimer(
     /** 剩余定时分钟数，0 = 未开启 */
     val sleepMinutes: StateFlow<Int> = _sleepMinutes
 
+    /** 睡眠模式：分钟倒计时 / 本章播完停 / 本段播完停 */
+    enum class SleepMode { OFF, MINUTES, CHAPTER_END, GROUP_END }
+
+    private val _mode = MutableStateFlow(SleepMode.OFF)
+    val mode: StateFlow<SleepMode> = _mode
+
+    /** 本段模式的起点组：播到别的组就停 */
+    @Volatile
+    private var groupStart = -1
+
     /** 用户手动恢复播放：淡出作废 + 音量拉回（原来 resume() 开头两行） */
     fun disarmForResume() {
         fadeGuard++
         deps.setPlayerVolume(1f)
+    }
+
+    /** 本章播完就停：连播逻辑看到它会先停，不再接下一章 */
+    fun sleepAtChapterEnd() {
+        sleepJob?.cancel()
+        sleepJob = null
+        fadeGuard++
+        _sleepMinutes.value = 0
+        _mode.value = SleepMode.CHAPTER_END
+        deps.reportStatus("本章播完自动暂停")
+    }
+
+    /** 本段（组）播完就停：切到别的组即停 */
+    fun sleepAtGroupEnd(fromGroup: Int) {
+        sleepJob?.cancel()
+        sleepJob = null
+        fadeGuard++
+        _sleepMinutes.value = 0
+        groupStart = fromGroup
+        _mode.value = SleepMode.GROUP_END
+        deps.reportStatus("播完本段自动暂停")
+    }
+
+    /**
+     * 本章播完回调：定时吃掉就返回 true（调用方直接停，不再连播）。
+     * 模式不对返回 false，调用方走正常连播。
+     */
+    fun consumeChapterEnd(): Boolean {
+        if (_mode.value != SleepMode.CHAPTER_END) return false
+        _mode.value = SleepMode.OFF
+        return true
+    }
+
+    /** 切组回调：本段模式下组变了就返回 true（调用方暂停），否则 false */
+    fun consumeGroupChange(newGroup: Int): Boolean {
+        if (_mode.value != SleepMode.GROUP_END) return false
+        if (newGroup == groupStart) return false
+        _mode.value = SleepMode.OFF
+        groupStart = -1
+        return true
     }
 
     /** minutes <= 0 表示取消 */
@@ -49,6 +99,7 @@ class SleepTimer(
         sleepJob = null
         fadeGuard++
         deps.setPlayerVolume(1f)
+        _mode.value = if (minutes > 0) SleepMode.MINUTES else SleepMode.OFF
         if (minutes <= 0) {
             _sleepMinutes.value = 0
             deps.reportStatus("已取消睡眠定时")

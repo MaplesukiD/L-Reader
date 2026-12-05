@@ -36,6 +36,10 @@ class BookOpener(
         val progress: HearBookProgress?
         val hearOn: Boolean
         val voiceLabel: String
+        suspend fun replaceRules(): List<ReplaceRule>
+        /** 本章播完回调：睡眠定时吃掉就返回 true（直接停，不再连播） */
+        fun consumeChapterEnd(): Boolean
+        fun isCurrentModelMissing(): Boolean
         /** 算签名（读 tts/设置/当前书脚本，行为和原来 Session.prepareSigState 一致） */
         suspend fun computeSigState(first: Int, rest: Int): SigState
         fun applyHearFlag(on: Boolean)
@@ -266,7 +270,7 @@ class BookOpener(
     ): Boolean {
             val ch = r.readChapter(bid, chapter) ?: return false
             if (reading.bookId != bid || !reading.isCurrentOpen(openGen)) return false
-            val parsed = ChapterLoader.parse(ch.title, ch.content, reading.firstGroupSize, reading.groupSize)
+            val parsed = ChapterLoader.parse(ch.title, ch.content, reading.firstGroupSize, reading.groupSize, deps.replaceRules())
             if (reading.bookId != bid || !reading.isCurrentOpen(openGen)) return false
             val sents = parsed.sentences
             val paras = parsed.paragraphs
@@ -392,7 +396,10 @@ class BookOpener(
             if (!engineReady) {
                 // 不许卡在「合成中」：引擎不可用就直接退回可阅读状态
                 playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
-                deps.reportStatus("本地引擎不可用：模型加载失败，暂不出声")
+                deps.reportStatus(
+                    if (deps.isCurrentModelMissing()) "模型文件缺失，可到设置页切换系统引擎朗读"
+                    else "本地引擎不可用（模型加载失败），暂不出声",
+                )
                 return true
             }
             val allReady = playback.generated >= ranges.size
@@ -461,7 +468,7 @@ class BookOpener(
             reading.sentenceIndexAt(charOffset)
         } else {
             val ch = r.readChapter(bid, chapter) ?: return
-            val parsed = ChapterLoader.parse(ch.title, ch.content, reading.firstGroupSize, reading.groupSize)
+            val parsed = ChapterLoader.parse(ch.title, ch.content, reading.firstGroupSize, reading.groupSize, deps.replaceRules())
             ChapterLoader.sentenceIndexAt(parsed.sentenceStarts, charOffset)
         }
         jumpTo(chapter, sentence, intent)
@@ -482,7 +489,7 @@ class BookOpener(
                 // 跨章：只读一次目标章，把句号换成字符偏移
                 val ch = r.readChapter(bid, chapter)
                 if (ch == null) 0 else {
-                    val parsed = ChapterLoader.parse(ch.title, ch.content, reading.firstGroupSize, reading.groupSize)
+                    val parsed = ChapterLoader.parse(ch.title, ch.content, reading.firstGroupSize, reading.groupSize, deps.replaceRules())
                     parsed.sentenceStarts.getOrElse(sentence) { 0 }
                 }
             }
@@ -525,6 +532,7 @@ class BookOpener(
                 gen = gen,
                 loadChapter = { r.readChapter(bid, it) },
                 touch = { r.touchChapter(bid, it) },
+                rules = deps.replaceRules(),
             )
         }
     }
@@ -573,6 +581,8 @@ class BookOpener(
         }
         // 只有还停在阅读页听书时才连播
         if (reading.reader.value?.chapter != ch) return
+        // 睡眠定时（本章完）：吃掉这次连播，直接停
+        if (deps.consumeChapterEnd()) return
         if (deps.progress?.autoNext() == false) {
             deps.reportStatus("本章播完（已关闭自动连播）")
             return
