@@ -58,6 +58,13 @@
             </intent-filter>
         </service>
 
+        <!-- 整本后台生成：WorkManager 的前台服务要声明 dataSync 类型，
+             否则 Android 14+ startForeground 直接抛异常（lint: SpecifyForegroundServiceType） -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
