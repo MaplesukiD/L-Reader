@@ -98,6 +98,14 @@ android {
     testOptions {
         unitTests.returnDefaultValues = true
         unitTests.includeAndroidResources = true
+        // 固定 SQLite 引擎。Robolectric 默认按"本机有没有 nativeruntime"在 NATIVE / LEGACY 之间切换：
+        // 本地 Windows 缓存里没有 nativeruntime → LEGACY（全绿），CI 自动下载 → NATIVE（8 个 DB 测试挂）。
+        // 固定成 LEGACY，两边跑同一套引擎，结论才可比。
+        // 已知差异：Robolectric 的 NATIVE 引擎对 `列:中文` 形式的 FTS4 查询返回 0 命中
+        // （真机正常），迁移测试的旧库夹具也没建索引；要迁到 NATIVE 得先处理这两点。
+        unitTests.all {
+            systemProperty "robolectric.sqliteMode", "LEGACY"
+        }
     }
 
     buildTypes {
