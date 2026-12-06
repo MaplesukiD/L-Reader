@@ -28,6 +28,23 @@ jobs:
       - name: Gradle wrapper validation
         uses: gradle/wrapper-validation-action@v2
 
+      - name: 缓存 sherpa-onnx AAR
+        uses: actions/cache@v4
+        with:
+          path: lib-tts-local/libs/sherpa-onnx.aar
+          key: tts-aar-sherpa203-v1
+
+      # AAR 不入库（.gitignore: lib-tts-local/libs/*.aar），缺了 JetifyTransform 直接失败；
+      # 单测只需要 AAR 编类，不需要语音模型 assets。
+      - name: 拉取 sherpa-onnx AAR（不入库，CI 现拉）
+        run: |
+          set -e
+          mkdir -p lib-tts-local/libs
+          if [ ! -f lib-tts-local/libs/sherpa-onnx.aar ]; then
+            curl -fL --retry 3 --retry-delay 2 -o lib-tts-local/libs/sherpa-onnx.aar \
+              https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
+          fi
+
       - name: Unit tests
         run: ./gradlew :app:testAppDebugUnitTest --console=plain
 
