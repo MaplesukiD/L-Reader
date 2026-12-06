@@ -39,6 +39,9 @@ class SystemTtsEngine(
         /** 单次合成上限：引擎卡住也别无限等 */
         private const val SYNTH_TIMEOUT_MS = 120_000L
 
+        /** 暖机上限：1 个字很快，超时就放弃（不影响可用性） */
+        private const val PROBE_TIMEOUT_MS = 20_000L
+
         /** wav 头：按 chunk 走，data 不一定紧跟 fmt（部分 ROM 会塞多余块） */
         private data class WavHead(
             val dataOffset: Int,
@@ -186,7 +189,55 @@ class SystemTtsEngine(
             return false
         }
         _state.value = EngineState.Ready
+        // 预热拿真实采样率：各家 ROM 默认不同（16k/24k），签名按它算；
+        // 不预热的话首次签名用 16000 常量，下次开书变 24k 就换桶整本重合成。
+        // 预热失败不影响可用性：首次成功合成后 updateRateFrom 会纠正。
+        try {
+            warmUpSampleRate()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 忽略：不影响引擎可用
+        }
         true
+    }
+
+    /**
+     * 1 字暖机：synthesizeToFile 到临时文件，读头拿采样率后删掉。
+     * prepare 持有 mutex：和 speak 串行，不会和并发合成撞车。
+     */
+    private suspend fun warmUpSampleRate() {
+        val t = tts ?: return
+        if (cachedRate > 0) return
+        val probe = File.createTempFile("sys-probe", ".wav", appContext.cacheDir)
+        try {
+            val mark = "probe-" + System.nanoTime()
+            val done = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                suspendCancellableCoroutine { cont ->
+                    t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String) = Unit
+                        override fun onDone(utteranceId: String) {
+                            if (utteranceId == mark && cont.isActive) cont.resume(true)
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String) {
+                            if (utteranceId == mark && cont.isActive) cont.resume(false)
+                        }
+
+                        override fun onError(utteranceId: String, errorCode: Int) {
+                            if (utteranceId == mark && cont.isActive) cont.resume(false)
+                        }
+                    })
+                    val r = t.synthesizeToFile("啊", Bundle(), probe, mark)
+                    if (r != TextToSpeech.SUCCESS && cont.isActive) cont.resume(false)
+                    cont.invokeOnCancellation { runCatching { t.stop() } }
+                }
+            } ?: false
+            if (done) updateRateFrom(probe)
+        } finally {
+            runCatching { probe.delete() }
+        }
     }
 
     /**

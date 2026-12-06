@@ -16,7 +16,9 @@ import androidx.work.workDataOf
 import com.github.maplesukid.tts.local.TtsModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -179,11 +181,15 @@ class GenerateAllWorker(
             // 模型缺失这类持久错误会每次都炸：重试 2 次还不行就认失败，别无限退避
             return if (runAttemptCount >= 2) Result.failure() else Result.retry()
         } finally {
-            // 自建的引擎自己关：共享的不动（前台还在用），否则模型常驻到进程被杀
-            if (sharedEngine == null) {
-                try {
-                    tts.close()
-                } catch (ignored: Exception) {
+            // 自建的引擎自己关：共享的不动（前台还在用），否则模型常驻到进程被杀。
+            // 硬取消会把协程置为 cancelled：套 NonCancellable，否则 close 里的 withLock 直接抛，
+            // 模型还是留到进程被杀。
+            withContext(NonCancellable) {
+                if (sharedEngine == null) {
+                    try {
+                        tts.close()
+                    } catch (ignored: Exception) {
+                    }
                 }
             }
             scope.cancel()
