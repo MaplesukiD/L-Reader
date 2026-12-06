@@ -33,6 +33,7 @@
 ### 听书
 
 - **全部离线**：sherpa-onnx 在本机合成，不联网、不需要插件或 Key
+- **零网络依赖**：应用不申请 `INTERNET` 权限，没有服务端 / 远程 TTS / 在线接口，断网、飞行模式照常用
 - 两个内置模型：
   - **Melo 中文**：单音色，体积小、加载快（默认）
   - **Kokoro 多音色**：8 个中文音色
@@ -112,7 +113,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1
   （不要 `model.onnx`，fp32 版 170MB，手机用不上）
 - Kokoro：<https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2>
 
-缺这些资源不影响编译，但听书会提示「模型加载失败」。带齐两个模型的 debug 包约 275MB。
+缺这些资源不影响编译，但听书会提示「模型加载失败」。带齐两个模型的 APK 约 250MB。
 
 ---
 
