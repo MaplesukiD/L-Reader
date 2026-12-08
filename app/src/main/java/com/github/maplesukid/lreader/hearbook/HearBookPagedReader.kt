@@ -484,6 +484,22 @@ fun PagedReader(
                 }
             }
         }
+            // 所有翻页模式都能在章边界翻章：左右边缘细条点一下 = 上一页/下一页，
+            // 末页再点就走 goPage 的越界分支进下一章（覆盖/平移模式 Pager 自己不会越界）
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(26.dp)
+                    .pointerInput(pages.size) { detectTapGestures { goPage.value(-1) } }
+            )
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(26.dp)
+                    .pointerInput(pages.size) { detectTapGestures { goPage.value(1) } }
+            )
     }
     }
 }

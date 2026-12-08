@@ -77,6 +77,17 @@ class HearBookPlayer(context: Context) {
     /** 合并模式下上次发出的相对组号（轮询翻译位置，跨组才调 onGroupChanged 存收听进度） */
     private var lastMergedGroup = 0
 
+    /**
+     * 当前章总组数（Session 在开章时通过 setter 传进来）。
+     * 章末判定走组粒度：最后一组播完即章末，不再看播放列表顺序。
+     */
+    @Volatile
+    private var chapterTotalGroups: Int = 0
+
+    fun setChapterTotalGroups(n: Int) {
+        chapterTotalGroups = n.coerceAtLeast(0)
+    }
+
     private val _playing = MutableStateFlow(false)
     val playing: StateFlow<Boolean> = _playing
 
@@ -329,6 +340,7 @@ class HearBookPlayer(context: Context) {
                     currentKey = null
                     chapterBase = 0
                     clearMerged()
+                    chapterTotalGroups = 0
                     _curGroup.value = 0
                 } else {
                     chapterBase = (chapterBase - before).coerceAtLeast(0)
@@ -367,6 +379,7 @@ class HearBookPlayer(context: Context) {
                         currentKey = null
                         chapterBase = 0
                         clearMerged()
+                        chapterTotalGroups = 0
                         _curGroup.value = 0
                     }
                 }
@@ -483,6 +496,7 @@ class HearBookPlayer(context: Context) {
             chapterBase = 0
             currentKey = null
             clearMerged()
+            chapterTotalGroups = 0
             _curGroup.value = 0
             _positionMs.value = 0
             _playing.value = false
@@ -571,7 +585,15 @@ class HearBookPlayer(context: Context) {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) {
-                    if (p.currentMediaItemIndex >= p.mediaItemCount - 1) {
+                    // 章末按组粒度判定：当前章最后一组播完即章末，
+                    // 不再依赖播放列表顺序（列表是按章持久保留的，尾部可能还有别的章）
+                    val atLastGroup = if (mergedKey != null && mergedPrefix.isNotEmpty()) {
+                        mergedGroupAt(p.currentPosition.coerceAtLeast(0L)).first + 1 >= mergedPrefix.size
+                    } else {
+                        val rel = (p.currentMediaItemIndex - chapterBase).coerceAtLeast(0)
+                        rel + 1 >= chapterTotalGroups.coerceAtLeast(1)
+                    }
+                    if (atLastGroup) {
                         _playing.value = false
                         onEnded?.invoke()
                     }

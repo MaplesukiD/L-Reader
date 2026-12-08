@@ -9,9 +9,8 @@ class ImportAssemblerTest {
     private fun plan(
         title: String,
         drop: Boolean = false,
-        mergeUp: Boolean = false,
         splitKeyword: String? = null,
-    ) = ImportPlanChapter(title, drop, mergeUp, splitKeyword)
+    ) = ImportPlanChapter(title, drop, splitKeyword)
 
     private fun run(plans: List<ImportPlanChapter>, inputs: List<Pair<String, String>>): List<Pair<String, String>> {
         val out = mutableListOf<Pair<String, String>>()
@@ -56,24 +55,6 @@ class ImportAssemblerTest {
     }
 
     @Test
-    fun mergeUpAppendsToPrevious() {
-        val out = run(
-            listOf(plan("第一章"), plan("第二章").apply { mergeUp = true }),
-            listOf("第一章" to "aaa", "第二章" to "bbb"),
-        )
-        assertEquals(listOf("第一章" to "aaa\nbbb"), out)
-    }
-
-    @Test
-    fun mergeUpOnFirstChapterIsIgnored() {
-        val out = run(
-            listOf(plan("第一章").apply { mergeUp = true }),
-            listOf("第一章" to "aaa"),
-        )
-        assertEquals(listOf("第一章" to "aaa"), out)
-    }
-
-    @Test
     fun splitAtKeywordLine() {
         val out = run(
             listOf(plan("第一章").apply { splitKeyword = "分界" }),
@@ -86,15 +67,15 @@ class ImportAssemblerTest {
     }
 
     @Test
-    fun splitWinsOverMerge() {
+    fun splitInLaterChapterKeepsPrevious() {
         val out = run(
             listOf(
                 plan("第一章"),
-                plan("第二章").apply { mergeUp = true; splitKeyword = "分界" },
+                plan("第二章").apply { splitKeyword = "分界" },
             ),
             listOf("第一章" to "aaa", "第二章" to "bbb\n分界在此\nccc"),
         )
-        // 拆分优先：前半独立成章（不并入第一章），后半另起一章
+        // 拆分：前半独立成章，后半另起一章
         assertEquals(
             listOf("第一章" to "aaa", "第二章" to "bbb", "分界在此" to "ccc"),
             out,
@@ -119,19 +100,6 @@ class ImportAssemblerTest {
             ),
             out,
         )
-    }
-
-    @Test
-    fun mergeUpKeepsFirstVolume() {
-        val out = runVolumed(
-            listOf(plan("第一章"), plan("第二章").apply { mergeUp = true }),
-            listOf(
-                Triple("第一章", "aaa", "第一卷"),
-                Triple("第二章", "bbb", "第二卷"),
-            ),
-        )
-        // 合并进上一章：卷跟被并入的那章走
-        assertEquals(listOf(Triple("第一章", "aaa\nbbb", "第一卷")), out)
     }
 
     @Test

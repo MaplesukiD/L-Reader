@@ -124,6 +124,15 @@ class ReadingSession {
         reader.value = null
     }
 
+    /**
+     * 无缝续读跨章：正文已经在 Pane 的连续章节流里，只更新当前章/锚点，
+     * 不重载正文（不断流、不跳动）。进度落盘由调用方照常用 save 方法做。
+     */
+    fun setChapterWithoutReload(bookId: String, chapter: Int, sentence: Int = 0) {
+        curCh = chapter
+        setAnchor(bookId, chapter, sentence)
+    }
+
     /** 换书/关书：清掉章节级状态，书本身由调用方决定是否清 */
     fun resetChapter() {
         setContent(-1, null)

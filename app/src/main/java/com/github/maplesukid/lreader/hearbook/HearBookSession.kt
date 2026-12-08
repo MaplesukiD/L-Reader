@@ -548,6 +548,15 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     fun saveReadingPosition(chapter: Int, sentence: Int) = opener.saveReadingPosition(chapter, sentence)
 
     /**
+     * 无缝续读跨章：只更新当前章/锚点/路由，不重载正文
+     * （正文已在 Pane 的连续章节流里，重载会断流跳动）。
+     */
+    fun setChapterWithoutReload(chapter: Int, sentence: Int = 0) {
+        reading.setChapterWithoutReload(bookId, chapter, sentence)
+        reading.setRoute(ReadingSession.ReaderRoute.Reading(bookId, chapter))
+    }
+
+    /**
      * 只换正文，完全不碰播放器和播放状态。
      * 阅读模式翻章走这条；[openChapter] 是给听书用的（会 reset 播放列表）。
      *

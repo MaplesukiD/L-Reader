@@ -435,11 +435,17 @@ fun HearBookScreen(
                 },
                 onDelete = { b ->
                     scope.launch(Dispatchers.IO) {
-                        repo.deleteBook(b.id)
-                        progress.clearBook(b.id)
+                        // 删除失败必须让用户看到原因，不能静默什么都不发生
+                        val err = runCatching {
+                            vm.quiesceAudioTasks()
+                            repo.deleteBook(b.id)
+                            progress.clearBook(b.id)
+                        }.exceptionOrNull()
+                        if (err != null) HearBookLog.error("书架", "删除「${b.name}」失败：$err")
                         withContext(Dispatchers.Main) {
                             reloadReads()
-                            toast = "已删除「${b.name}」"
+                            toast = if (err == null) "已删除「${b.name}」"
+                            else "删除失败：${err.message ?: err.javaClass.simpleName}"
                         }
                     }
                 },
@@ -526,12 +532,17 @@ fun HearBookScreen(
                     },
                     onDelete = { b ->
                         scope.launch(Dispatchers.IO) {
-                            repo.deleteBook(b.id)
-                            progress.clearBook(b.id)
+                            val err = runCatching {
+                                vm.quiesceAudioTasks()
+                                repo.deleteBook(b.id)
+                                progress.clearBook(b.id)
+                            }.exceptionOrNull()
+                            if (err != null) HearBookLog.error("详情", "删除「${b.name}」失败：$err")
                             withContext(Dispatchers.Main) {
                                 detailBookId = null
                                 reloadReads()
-                                toast = "已删除「${b.name}」"
+                                toast = if (err == null) "已删除「${b.name}」"
+                                else "删除失败：${err.message ?: err.javaClass.simpleName}"
                             }
                         }
                     },
@@ -816,23 +827,11 @@ fun HearBookScreen(
             preview = preview,
             defaultName = importName,
             groups = tocGroups,
-            onEncodingChange = { charset ->
-                val tmp = preview.file
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        // 手动指定编码后保持：之后切规则也不再重跑自动探测
-                        val again = repo.previewImport(tmp, encoding = charset, group = preview.ruleSet)
-                        withContext(Dispatchers.Main) { importPreview = again }
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) { toast = "切换编码失败：${e.message}" }
-                    }
-                }
-            },
             onRulesChange = { group ->
                 val tmp = preview.file
                 scope.launch(Dispatchers.IO) {
                     try {
-                        val again = repo.previewImport(tmp, encoding = preview.encoding, group = group)
+                        val again = repo.previewImport(tmp, group = group)
                         withContext(Dispatchers.Main) { importPreview = again }
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) { toast = "切换规则失败：${e.message}" }

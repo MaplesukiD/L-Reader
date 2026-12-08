@@ -166,6 +166,13 @@ class HearBookViewModel(
     fun saveReadingPosition(chapter: Int, sentence: Int) =
         HearBookSession.saveReadingPosition(chapter, sentence)
 
+    /** 无缝续读跨章：只更新当前章/锚点/路由，不重载正文 */
+    fun setChapterWithoutReload(chapter: Int, sentence: Int = 0) =
+        HearBookSession.setChapterWithoutReload(chapter, sentence)
+
+    /** 替换规则（流式预解析正文用，和合成同一份口径） */
+    suspend fun replaceRules(): List<ReplaceRule> = HearBookSession.replaceRules()
+
     suspend fun switchScript(bookId: String, script: String) =
         HearBookSession.switchScript(bookId, script)
 

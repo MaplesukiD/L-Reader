@@ -297,6 +297,8 @@ class BookOpener(
             playback.durations = WavUtils.resolveDurations(charCounts, rawDurs)
             playback.generated = info.generated
             r.touchChapter(reading.bookId, chapter)
+            // 章末组粒度判定用：开章就把总组数告诉播放器
+            deps.player?.setChapterTotalGroups(ranges.size)
 
             val cover = r.coverFile(reading.bookId).takeIf { it.exists() }
             playback.mediaMeta = MediaMetadata.Builder()
@@ -580,8 +582,7 @@ class BookOpener(
             deps.reportStatus("等后面音频生成…")
             return
         }
-        // 只有还停在阅读页听书时才连播
-        if (reading.reader.value?.chapter != ch) return
+        // 无缝连播：后台/锁屏照样接下一章，不再要求"停在阅读页"
         // 睡眠定时（本章完）：吃掉这次连播，直接停
         if (deps.consumeChapterEnd()) return
         if (deps.progress?.autoNext() == false) {

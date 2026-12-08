@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
@@ -101,6 +103,14 @@ fun ReaderDrawer(
     skipBrackets: Boolean,
     chapter: Int,
     chapterTitles: List<String>,
+    chapterFraction: Float,
+    bookFraction: Float,
+    chapterChars: List<Int>,
+    scrubLabel: String?,
+    onChapterScrub: (Float) -> Unit,
+    onChapterScrubEnd: () -> Unit,
+    onBookScrub: (Float) -> Unit,
+    onBookScrubEnd: () -> Unit,
     playing: Boolean,
     /** 睡眠按钮文案（调用方按模式拼好：N分/本章完/本段完/睡眠） */
     sleepLabel: String,
@@ -165,6 +175,14 @@ fun ReaderDrawer(
             skipBrackets = skipBrackets,
             chapter = chapter,
             chapterTitles = chapterTitles,
+            chapterFraction = chapterFraction,
+            bookFraction = bookFraction,
+            chapterChars = chapterChars,
+            scrubLabel = scrubLabel,
+            onChapterScrub = onChapterScrub,
+            onChapterScrubEnd = onChapterScrubEnd,
+            onBookScrub = onBookScrub,
+            onBookScrubEnd = onBookScrubEnd,
             playing = playing,
             sleepLabel = sleepLabel,
             play = play,
@@ -227,6 +245,14 @@ internal fun ReaderDrawerContent(
     skipBrackets: Boolean,
     chapter: Int,
     chapterTitles: List<String>,
+    chapterFraction: Float,
+    bookFraction: Float,
+    chapterChars: List<Int>,
+    scrubLabel: String?,
+    onChapterScrub: (Float) -> Unit,
+    onChapterScrubEnd: () -> Unit,
+    onBookScrub: (Float) -> Unit,
+    onBookScrubEnd: () -> Unit,
     playing: Boolean,
     /** 睡眠按钮文案（调用方按模式拼好：N分/本章完/本段完/睡眠） */
     sleepLabel: String,
@@ -271,6 +297,17 @@ internal fun ReaderDrawerContent(
     var stage by remember { mutableStateOf(1) }
 
     Column(Modifier.fillMaxWidth()) {
+        // 阅读进度：只有一根全书进度条，拖动时滑块上方显示「第N章 章名前几个字」
+        ReaderProgressBar(
+            chapterFraction = chapterFraction,
+            bookFraction = bookFraction,
+            scrubLabel = scrubLabel,
+            onChapterScrub = onChapterScrub,
+            onChapterScrubEnd = onChapterScrubEnd,
+            onBookScrub = onBookScrub,
+            onBookScrubEnd = onBookScrubEnd,
+            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+        )
             // 听书模式：抽屉顶部常驻一个播放器（进度滑块 + 大按钮 + 上下章 + 倍速 + 睡眠）
             if (hearMode) {
                 DrawerPlayerBlock(
@@ -988,31 +1025,27 @@ internal fun ReaderProgressBar(
     onBookScrubEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tint = MaterialTheme.colorScheme.primary
-    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Slider(
-                value = chapterFraction.coerceIn(0f, 1f),
-                onValueChange = onChapterScrub,
-                onValueChangeFinished = onChapterScrubEnd,
-                modifier = Modifier.weight(1f),
-            )
+    // 只有一根全书进度条：拖动时滑块上方显示「第N章 章名前几个字」
+    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val frac = bookFraction.coerceIn(0f, 1f)
+        val labelW = 150.dp
+        val maxX = (maxWidth - labelW).coerceAtLeast(0.dp)
+        Column(Modifier.fillMaxWidth()) {
             Text(
-                scrubLabel ?: "${(chapterFraction * 100).toInt()}%",
+                text = scrubLabel ?: "",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.widthIn(min = 56.dp),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.offset(x = maxX * frac).width(labelW),
+            )
+            Slider(
+                value = frac,
+                onValueChange = onBookScrub,
+                onValueChangeFinished = onBookScrubEnd,
+                modifier = Modifier.fillMaxWidth().height(36.dp),
             )
         }
-        // 全书细条：无 thumb，和上面的章节滑块一眼区分；照样可拖
-        Slider(
-            value = bookFraction.coerceIn(0f, 1f),
-            onValueChange = onBookScrub,
-            onValueChangeFinished = onBookScrubEnd,
-            modifier = Modifier.fillMaxWidth().height(20.dp),
-            thumb = {},
-        )
     }
 }
 

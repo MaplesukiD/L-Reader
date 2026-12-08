@@ -35,13 +35,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.nio.charset.Charset
 
 /**
  * 导入预览：第一遍只读了标题，还没写库。
  *
- * 在这里可以：改书名、换编码重跑、换分章规则重跑、给章节改名/合并/拆分/删除。
- * 确认后才真正写库。编码或规则一切换就重跑第一遍，之前的改名/合并等编辑会丢掉
+ * 在这里可以：改书名、换分章规则重跑，给章节改名/拆分/删除。
+ * 确认后才真正写库。规则一切换就重跑第一遍，之前的改名等编辑会丢掉
  * （标题列表本身都变了，旧编辑对不上新行）——这是故意的，不做跨规则的编辑映射。
  */
 @Composable
@@ -49,7 +48,6 @@ internal fun HearBookImportDialog(
     preview: ImportPreview,
     defaultName: String,
     groups: List<TxtParser.TocRuleGroup>,
-    onEncodingChange: (Charset?) -> Unit,
     onRulesChange: (TxtParser.TocRuleGroup) -> Unit,
     onConfirm: (name: String) -> Unit,
     onDismiss: () -> Unit,
@@ -65,7 +63,6 @@ internal fun HearBookImportDialog(
                 name = name,
                 onNameChange = { name = it },
                 groups = groups,
-                onEncodingChange = onEncodingChange,
                 onRulesChange = onRulesChange,
             )
         },
@@ -90,7 +87,6 @@ internal fun ImportPreviewBody(
     name: String,
     onNameChange: (String) -> Unit,
     groups: List<TxtParser.TocRuleGroup>,
-    onEncodingChange: (Charset?) -> Unit,
     onRulesChange: (TxtParser.TocRuleGroup) -> Unit,
 ) {
     // 改任意字段后 +1，强制用最新计划重组（计划对象是可变的）
@@ -114,15 +110,9 @@ internal fun ImportPreviewBody(
         )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "编码：${preview.encodingLabel}" +
-                        if (preview.encodingConfident) "" else "（不太确定，可手动换）",
+                    "编码：${preview.encodingLabel}（自动识别）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(4.dp))
-                EncodingRow(
-                    current = preview.encoding,
-                    onPick = onEncodingChange,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -139,7 +129,7 @@ internal fun ImportPreviewBody(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "共 ${preview.chapters.count { !it.drop }} 章" +
-                        "（点标题改名；合并=并入上一章；拆分=关键词所在行另起一章）",
+                        "（点标题改名；拆分=关键词所在行另起一章）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -160,11 +150,6 @@ internal fun ImportPreviewBody(
                             splitting = splitting == index,
                             onRename = { renaming = index },
                             onRenameDone = { renaming = null; touch() },
-                            onToggleMerge = {
-                                plan.mergeUp = !plan.mergeUp
-                                if (plan.mergeUp) plan.splitKeyword = null
-                                touch()
-                            },
                             onToggleDrop = {
                                 plan.drop = !plan.drop
                                 touch()
@@ -175,33 +160,6 @@ internal fun ImportPreviewBody(
                     }
                 }
             }
-}
-
-@Composable
-private fun EncodingRow(
-    current: Charset,
-    onPick: (Charset?) -> Unit,
-) {
-    val options: List<Pair<Charset?, String>> = remember {
-        listOf(
-            null to "自动",
-            Charsets.UTF_8 to "UTF-8",
-            Charset.forName("GBK") to "GBK",
-            Charset.forName("GB18030") to "GB18030",
-            Charsets.UTF_16LE to "UTF-16LE",
-            Charsets.UTF_16BE to "UTF-16BE",
-            Charset.forName("Big5") to "Big5",
-        )
-    }
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        for ((cs, label) in options) {
-            val on = if (cs == null) false else cs.name() == current.name()
-            ChoiceChip(label, on) { onPick(cs) }
-        }
-    }
 }
 
 @Composable
@@ -257,7 +215,6 @@ private fun ImportChapterRow(
     splitting: Boolean,
     onRename: () -> Unit,
     onRenameDone: () -> Unit,
-    onToggleMerge: () -> Unit,
     onToggleDrop: () -> Unit,
     onSplit: () -> Unit,
     onSplitDone: () -> Unit,
@@ -282,21 +239,6 @@ private fun ImportChapterRow(
                     .clickable(onClick = onRename)
             )
         }
-        if (plan.mergeUp) {
-            Text(
-                "↑ 将并入上一章",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            MiniAction(if (plan.mergeUp) "取消合并" else "合并↑", onToggleMerge)
-            MiniAction("拆分", onSplit)
-            MiniAction(if (plan.drop) "恢复" else "删除", onToggleDrop)
-        }
         if (renaming) {
             var draft by remember(plan) { mutableStateOf(plan.title) }
             OutlinedTextField(
@@ -310,25 +252,6 @@ private fun ImportChapterRow(
                     TextButton(onClick = {
                         if (draft.isNotBlank()) plan.title = draft.trim()
                         onRenameDone()
-                    }) { Text("确定") }
-                }
-            )
-        }
-        if (splitting) {
-            var keyword by remember(plan) { mutableStateOf(plan.splitKeyword ?: "") }
-            OutlinedTextField(
-                value = keyword,
-                onValueChange = { keyword = it },
-                placeholder = { Text("输入该行包含的文字") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                trailingIcon = {
-                    TextButton(onClick = {
-                        plan.splitKeyword = keyword.trim().ifBlank { null }
-                        if (plan.splitKeyword != null) plan.mergeUp = false
-                        onSplitDone()
                     }) { Text("确定") }
                 }
             )

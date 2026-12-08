@@ -78,7 +78,11 @@ class HearBookTts(context: Context) {
     suspend fun ensure(): Boolean {
         val e = eng()
         if (e.state.value == EngineState.Ready) return true
-        if (e.prepare(modelId)) return true
+        // 崩在原生层时 Java 崩溃捕获抓不到，靠这两行日志定位是"加载中"还是"合成中"
+        HearBookLog.info("引擎", "开始加载模型 $modelId")
+        val ok = e.prepare(modelId)
+        HearBookLog.info("引擎", "加载模型 $modelId 结果=$ok state=${e.state.value}")
+        if (ok) return true
         if (!loadFailedLogged) {
             loadFailedLogged = true
             HearBookLog.error("引擎", "模型「$modelId」加载失败（state=${e.state.value}）")
@@ -124,13 +128,18 @@ class HearBookTts(context: Context) {
         }
         val chunks = ArrayList<FloatArray>(pieces.size)
         var samples = 0
+        HearBookLog.info("合成", "开始 ${pieces.size} 段，共 ${speakText.length} 字，model=$model voice=$voice")
         for ((seg, dialog) in pieces) {
             val vid = if (dialogVoice >= 0 && dialog) dialogVoice else voice
             e.speak(seg, VoiceRef(model, vid)) { pcm ->
                 chunks.add(pcm)
                 samples += pcm.size
-            }.onFailure { err -> throw HearBookTtsException(err) }
+            }.onFailure { err ->
+                HearBookLog.error("合成", "speak 失败：$err")
+                throw HearBookTtsException(err)
+            }
         }
+        HearBookLog.info("合成", "完成 ${pieces.size} 段，${samples} 采样点")
         if (samples <= 0) {
             WavUtils.writeSilence(outFile, sampleRate, 250)
             return 250

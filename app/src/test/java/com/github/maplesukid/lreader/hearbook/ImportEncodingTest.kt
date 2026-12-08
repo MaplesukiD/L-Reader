@@ -75,13 +75,10 @@ class ImportEncodingTest {
     }
 
     @Test
-    fun manualEncodingOverridesAutoDetect() = runBlocking {
+    fun autoDetectReadsUtf8File() = runBlocking {
         val text = "第一章 引子\n正文。\n"
         val file = tmpFile(text.toByteArray(Charsets.UTF_8))
-        // 手动指定 GBK 读 UTF-8 文件：标题解析必然失败（乱码行不是标题）
-        val forced = repo.previewImport(file, encoding = Charset.forName("GBK"))
-        assertEquals(Charset.forName("GBK"), forced.encoding)
-        // 自动探测能正确读出来
+        // 自动探测能正确读出来（手动指定编码的入口已删除，只走自动识别）
         val auto = repo.previewImport(file)
         assertEquals(listOf("第一章 引子"), auto.chapters.map { it.title })
     }

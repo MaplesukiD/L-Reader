@@ -81,7 +81,7 @@ data class FtsHit(
     val snippet: String,
 )
 
-/** 编码探测结果：label 给预览页显示，confident 为 false 时提示用户可手动换 */
+/** 编码探测结果：label 给预览页显示（自动识别，不再手动换） */
 data class DetectedEncoding(
     val charset: Charset,
     val label: String,
@@ -92,8 +92,6 @@ data class DetectedEncoding(
 data class ImportPlanChapter(
     var title: String,
     var drop: Boolean = false,
-    /** 并入上一章（保留上一章标题） */
-    var mergeUp: Boolean = false,
     /** 按关键词拆分：包含该关键词的行成为新章标题 */
     var splitKeyword: String? = null,
 )
@@ -504,7 +502,7 @@ class HearBookRepository(
 
     /**
      * 导入分两步：先 [previewImport] 只读标题（不写库），给用户看目录预览、
-     * 改编码/换规则/改名/合并/拆分/删除；确认后再 [commitImport] 流式写库。
+     * 改名/换规则/拆分/删除；确认后再 [commitImport] 流式写库。
      */
 
     suspend fun importTxt(
@@ -519,8 +517,8 @@ class HearBookRepository(
     }
 
     /**
-     * 导入预览：只做编码探测 + 第一遍标题收集，不写库。
-     * [encoding]/[rules] 为空 = 自动探测/默认规则；手动改了就按指定的重跑一遍。
+     * 导入预览：只做编码自动探测 + 第一遍标题收集，不写库。
+     * [group] 为空 = 默认规则；手动换规则就按指定的重跑一遍。
      */
     @Volatile
     private var tocCache: List<TxtParser.TocRuleGroup>? = null
@@ -543,19 +541,18 @@ class HearBookRepository(
 
     suspend fun previewImport(
         src: File,
-        encoding: Charset? = null,
         group: TxtParser.TocRuleGroup = TxtParser.defaultTocGroup(),
     ): ImportPreview {
         val detected = detectCharset(src)
-        val charset = encoding ?: detected.charset
+        val charset = detected.charset
         val titles = withContext(Dispatchers.IO) {
             collectChapterTitles(src, charset, group)
         }
         return ImportPreview(
             file = src,
             encoding = charset,
-            encodingLabel = if (encoding != null) charset.name() else detected.label,
-            encodingConfident = encoding != null || detected.confident,
+            encodingLabel = detected.label,
+            encodingConfident = detected.confident,
             ruleSet = group,
             chapters = titles.map { ImportPlanChapter(title = it) }.toMutableList(),
         )

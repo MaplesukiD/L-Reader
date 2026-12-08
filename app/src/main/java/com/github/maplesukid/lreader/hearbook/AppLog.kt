@@ -14,28 +14,48 @@ import java.util.Locale
  *
  * - debug：logcat（DebugTree）+ 文件；
  * - release：只写文件（logcat 不刷用户设备日志）；
+ * - 文件放在 filesDir（cache 会被系统清理，崩溃日志不能丢）；
  * - 文件是简单的环形追加（超 512KB 丢最旧的四分之一），卸载自动清；
- * - [HearBookLog] 的每条记录都会顺手写一份进来，日志页照旧读内存。
+ * - [HearBookLog] 的每条记录都会顺手写一份进来，日志页直接读文件。
  */
 object AppLog {
 
     private const val FILE_NAME = "hearbook.log"
     private const val MAX_BYTES = 512 * 1024L
 
+    /** 落盘文件句柄：崩溃时 [recentLines] 直接读它，不用再等 Context */
+    @Volatile
+    private var logFile: File? = null
+
     fun init(context: Context) {
         if (Timber.forest().isNotEmpty()) return
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
         }
+        val f = File(context.filesDir, FILE_NAME)
+        logFile = f
         Timber.plant(
             FileTree(
-                File(context.cacheDir, FILE_NAME),
+                f,
                 MAX_BYTES,
             ),
         )
     }
 
-    fun file(context: Context): File = File(context.cacheDir, FILE_NAME)
+    fun file(context: Context): File = File(context.filesDir, FILE_NAME)
+
+    /**
+     * 取日志文件最后 [n] 行（给 [CrashHandler] 拼崩溃上下文用）。
+     * 文件不存在/读失败返回空列表，不抛。
+     */
+    fun recentLines(n: Int): List<String> {
+        val f = logFile ?: return emptyList()
+        if (n <= 0 || !f.isFile) return emptyList()
+        return runCatching {
+            val lines = f.readLines()
+            if (lines.size <= n) lines else lines.takeLast(n)
+        }.getOrDefault(emptyList())
+    }
 
     class FileTree(
         private val file: File,

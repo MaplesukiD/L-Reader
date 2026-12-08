@@ -8,8 +8,7 @@ package com.github.maplesukid.lreader.hearbook
  *
  * - drop：整章丢弃（parsedIdx 照增，后面的对齐不错位）；
  * - 改名：空标题视为没改；
- * - 拆分优先于合并：关键词命中的行成为新章标题，之后的内容另起一章；
- * - 合并：拼进上一章（还攒在手里的那章），上一章不存在时当普通章。
+ * - 拆分：关键词命中的行成为新章标题，之后的内容另起一章。
  */
 class ImportAssembler(
     private val plans: List<ImportPlanChapter>,
@@ -47,10 +46,6 @@ class ImportAssembler(
                 }
                 return
             }
-        }
-        if (plan?.mergeUp == true && heldTitle != null && heldText != null) {
-            heldText = (heldText + "\n" + rawText).trim()
-            return
         }
         flush()
         heldTitle = newTitle

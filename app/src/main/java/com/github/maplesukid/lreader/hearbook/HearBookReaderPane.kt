@@ -14,9 +14,6 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
@@ -26,6 +23,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
@@ -50,6 +48,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -269,6 +268,7 @@ internal fun ReaderPane(
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     ReaderWindowEffects(brightness = brightness, orientation = orientation, fullscreen = fullscreen)
     // 滚动位置：rememberSaveable 跨旋转保留，listState 用它做初始位置；
+    // 流里每章前面多一个标题 item，新流长度 = 段数 + 1，上限按这个钳。
     // 章节切换时 key 变化自动清零（进章定位会再按锚点滚到正确位置）。
     // 不保存的话，旋转后列表从 0 开始，700ms 防抖一过还会把"读到第 0 段"写进进度。
     var firstVisiblePara by rememberSaveable(bookId, reader.chapter) { mutableStateOf(0) }
@@ -277,7 +277,7 @@ internal fun ReaderPane(
         else if (reader.sentences.isNotEmpty()) 1
         else 0
     val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = firstVisiblePara.coerceIn(0, (paraCount - 1).coerceAtLeast(0))
+        initialFirstVisibleItemIndex = firstVisiblePara.coerceIn(0, paraCount.coerceAtLeast(0))
     )
     var lastUserScrollAt by remember { mutableStateOf(0L) }
     var autoScrolling by remember { mutableStateOf(false) }
@@ -311,6 +311,8 @@ internal fun ReaderPane(
     // 倍速从会话读：抽屉里改了这里要跟着变，不再镜像一份
     val speed by vm.speed.collectAsState()
     val readMode by settings.readMode.collectAsState()
+    // 听书不再强制滚动：保留用户选的翻页方式，跟读靠 followPlaying 自动翻页
+    val isPaged = readMode >= 1
     // 搜索框开关：旋转后保持打开（查询词在对话框内部同样 rememberSaveable）
     var showSearch by rememberSaveable { mutableStateOf(false) }
     val autoPage by settings.autoPage.collectAsState()
@@ -351,36 +353,161 @@ internal fun ReaderPane(
     val bookMeta = vm.book.collectAsState().value
     val totalChapters = bookMeta?.chapters?.size ?: 0
     val sentenceCount = reader.sentences.size.coerceAtLeast(1)
+
+    // ===== 连续章节流（滚动模式无缝续读）：打开章 + 按需追加的相邻章 =====
+    // 滚动列表装的不是"当前章段落"，而是摊平的流 item（每章一个标题 item + 若干段落 item）。
+    // 高亮/选区/划线仍只作用于 reader.chapter 的段落；跨到新章只更新会话章号，不重载正文。
+    var stream by remember(bookId, reader.chapter) {
+        mutableStateOf(
+            listOf(
+                StreamChapter(
+                    chapter = reader.chapter,
+                    title = reader.title,
+                    sentences = reader.sentences,
+                    paras = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+                    else if (reader.sentences.isNotEmpty()) listOf(0 until reader.sentences.size)
+                    else emptyList(),
+                )
+            )
+        )
+    }
+    var loadingStream by remember(bookId) { mutableStateOf(false) }
+
+    /** 流 item 摊平：每章先一个标题 item，再是段落 item（key 带章号，跨章不冲突） */
+    val streamItems = remember(stream) {
+        val out = ArrayList<StreamItem>(stream.sumOf { it.paras.size + 1 })
+        for (sc in stream) {
+            out.add(StreamItem.Title(sc.chapter, splitChapterTitle(sc.title)))
+            sc.paras.forEachIndexed { pi, r -> out.add(StreamItem.Para(sc.chapter, pi, r)) }
+        }
+        out
+    }
+
+    /** 可见首 item 所在的章（滚动模式的"当前可见章"） */
+    val streamChapter: Int = streamItems.getOrNull(firstVisiblePara)?.chapter ?: reader.chapter
+    val streamData: StreamChapter? = remember(stream, streamChapter) {
+        stream.firstOrNull { it.chapter == streamChapter }
+    }
+    /** 可见首 item 在该章内的首句号（标题 item = 0） */
+    val streamSentence: Int = remember(streamData, firstVisiblePara, streamItems) {
+        val v = streamItems.getOrNull(firstVisiblePara)
+        if (v is StreamItem.Para) streamData?.paras?.getOrNull(v.paraIdx)?.first ?: 0 else 0
+    }
+    val streamCount: Int = (streamData?.sentences?.size ?: 0).coerceAtLeast(1)
+    /** 滚动模式的进度章号（分页仍用打开章） */
+    val progressChapter = if (isPaged) reader.chapter else streamChapter
+
+    /** (章, 段) → 流 item 下标，找不到返回 -1 */
+    fun streamItemIndex(chapter: Int, paraIdx: Int): Int =
+        streamItems.indexOfFirst { it is StreamItem.Para && it.chapter == chapter && it.paraIdx == paraIdx }
+
+    /** 章正文解析（流式追加用）：和打开章同一份规则/分组口径，解析放后台线程 */
+    suspend fun parseStreamChapter(next: Int, b: BookMeta): StreamChapter? {
+        val ch = vm.readChapterForPrefetch(bookId, next) ?: return null
+        val rules = vm.replaceRules()
+        val parsed = withContext(Dispatchers.Default) {
+            ChapterLoader.parse(
+                ch.title, ch.content,
+                b.firstGroupSize.takeIf { it > 0 } ?: 120,
+                b.groupSize.takeIf { it > 0 } ?: 400,
+                rules,
+            )
+        }
+        return StreamChapter(
+            chapter = next, title = parsed.title, sentences = parsed.sentences,
+            paras = parsed.paragraphs.ifEmpty {
+                if (parsed.sentences.isNotEmpty()) listOf(0 until parsed.sentences.size) else emptyList()
+            },
+        )
+    }
+
+    /** 把下一章接进流里；流尾变化/已在流里就跳过 */
+    fun loadNextIntoStream() {
+        if (loadingStream || isPaged) return
+        val b = bookMeta ?: return
+        val next = (stream.lastOrNull()?.chapter ?: reader.chapter) + 1
+        if (next >= b.chapters.size) return
+        if (stream.any { it.chapter == next }) return
+        loadingStream = true
+        paneScope.launch {
+            try {
+                val sc = parseStreamChapter(next, b) ?: return@launch
+                if ((stream.lastOrNull()?.chapter ?: reader.chapter) + 1 == next &&
+                    stream.none { it.chapter == next }
+                ) {
+                    stream = stream + sc
+                }
+            } finally {
+                loadingStream = false
+            }
+        }
+    }
+
+    /** 把上一章接进流头；前面加了若干 item，滚回原位置保持视觉不动 */
+    fun loadPrevIntoStream(fromItem: Int) {
+        if (loadingStream || isPaged) return
+        val prev = (stream.firstOrNull()?.chapter ?: reader.chapter) - 1
+        if (prev < 0) return
+        if (stream.any { it.chapter == prev }) return
+        val b = bookMeta ?: return
+        loadingStream = true
+        paneScope.launch {
+            try {
+                val sc = parseStreamChapter(prev, b) ?: return@launch
+                if ((stream.firstOrNull()?.chapter ?: reader.chapter) - 1 == prev &&
+                    stream.none { it.chapter == prev }
+                ) {
+                    val added = sc.paras.size + 1
+                    stream = listOf(sc) + stream
+                    runCatching { listState.scrollToItem((fromItem + added).coerceAtLeast(0)) }
+                }
+            } finally {
+                loadingStream = false
+            }
+        }
+    }
+
+    /** 只保留 reader.chapter 与可见章 ±1；删掉头部的旧章后把滚动位置前移同样数量 */
+    fun trimStream(vis: Int) {
+        if (stream.size <= 1) return
+        val keep = { c: Int -> c == reader.chapter || c in (vis - 1)..(vis + 1) }
+        val dropHead = stream.takeWhile { !keep(it.chapter) }
+        val tailDropped = stream.drop(dropHead.size).any { !keep(it.chapter) }
+        if (dropHead.isEmpty() && !tailDropped) return
+        val k = dropHead.sumOf { it.paras.size + 1 }
+        stream = stream.drop(dropHead.size).filter { keep(it.chapter) }
+        if (k > 0) paneScope.launch { runCatching { listState.scrollToItem((firstVisiblePara - k).coerceAtLeast(0)) } }
+    }
     val posInChapter = when {
-        play.chapter == reader.chapter && playingSentence >= 0 -> playingSentence
-        else -> {
+        play.chapter == reader.chapter && playingSentence >= 0 ->
+            playingSentence.coerceIn(0, sentenceCount - 1)
+        isPaged -> {
             val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
             else listOf(0 until reader.sentences.size)
-            ps.getOrNull(firstVisiblePara)?.first ?: 0
+            (ps.getOrNull(firstVisiblePara)?.first ?: 0).coerceIn(0, sentenceCount - 1)
         }
-    }.coerceIn(0, sentenceCount - 1)
+        else -> streamSentence.coerceIn(0, streamCount - 1)
+    }
     // 分页模式用真实页码，滚动模式用全书估算页码
     var pagerPage by remember { mutableStateOf(1 to 1) }
     var pagerSentence by remember(reader.chapter) { mutableStateOf(0) }
-    // 听书不再强制滚动：保留用户选的翻页方式，跟读靠 followPlaying 自动翻页
-    val isPaged = readMode >= 1
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
-    // 章内进度：分页模式按页算，滚动模式按句子算
+    // 章内进度：分页模式按页算，滚动模式按可见章的句子算
     val withinChapter = if (isPaged) {
         (pagerPage.first.toFloat() / pagerPage.second.coerceAtLeast(1)).coerceIn(0f, 1f)
     } else {
-        (posInChapter + 1f) / sentenceCount
+        (streamSentence + 1f) / streamCount
     }
     val bookPct = if (totalChapters > 0)
-        (((reader.chapter + withinChapter) / totalChapters) * 100).toInt().coerceIn(0, 100) else 0
+        (((progressChapter + withinChapter) / totalChapters) * 100).toInt().coerceIn(0, 100) else 0
 
-    // 页脚：整本 TXT 的估算页码（随字号变化）
+    // 页脚：整本 TXT 的估算页码（随字号变化）；滚动模式跟可见章走
     val totalChars = remember(bookMeta) { bookMeta?.chapters?.sumOf { it.chars } ?: 0 }
-    val readChars = remember(bookMeta, reader.chapter, withinChapter) {
-        val before = bookMeta?.chapters?.take(reader.chapter)?.sumOf { it.chars } ?: 0
-        val curLen = bookMeta?.chapters?.getOrNull(reader.chapter)?.chars ?: 0
+    val readChars = remember(bookMeta, progressChapter, reader.chapter, withinChapter) {
+        val before = bookMeta?.chapters?.take(progressChapter)?.sumOf { it.chars } ?: 0
+        val curLen = bookMeta?.chapters?.getOrNull(progressChapter)?.chars ?: 0
         before + (withinChapter * curLen).toInt()
     }
     val charsPerPage = (fontSize * 24).coerceAtLeast(240)
@@ -427,7 +554,7 @@ internal fun ReaderPane(
         }
     }
 
-    // 进章定位
+    // 进章定位（流里每章前面多一个标题 item，下标 +1）
     LaunchedEffect(reader.chapter) {
         val saved = vm.anchorFor(reader.chapter)
             ?: progress.textProgress(bookId)?.takeIf { it.first == reader.chapter }?.second
@@ -440,7 +567,7 @@ internal fun ReaderPane(
             val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
             else listOf(0 until reader.sentences.size)
             val pi = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
-            listState.scrollToItem(pi)
+            listState.scrollToItem(pi + 1)
         }
         autoScrolling = false
         lastCentered = -1
@@ -457,14 +584,14 @@ internal fun ReaderPane(
         val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
         else listOf(0 until reader.sentences.size)
         val pi = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
-        runCatching { listState.scrollToItem(pi) }
+        runCatching { listState.scrollToItem(streamItemIndex(reader.chapter, pi).takeIf { it >= 0 } ?: (pi + 1)) }
     }
 
-    // 章内阅读百分比落盘（目录里显示「已读 x%」）
-    LaunchedEffect(reader.chapter, bookId) {
+    // 章内阅读百分比落盘（目录里显示「已读 x%」）：滚动模式跟可见章走
+    LaunchedEffect(reader.chapter, streamChapter, bookId) {
         snapshotFlow { (withinChapter * 100).toInt() }
             .debounce(800)
-            .collect { pct -> progress.saveChapterPercent(bookId, reader.chapter, pct) }
+            .collect { pct -> progress.saveChapterPercent(bookId, progressChapter, pct) }
     }
 
     // 阅读 / 收听时长统计（已抽到 HearBookReadingStats.kt）
@@ -509,8 +636,35 @@ internal fun ReaderPane(
         }
     }
 
+    // 快滑到底了就把下一章接进来；滑到流头就把上一章接进来（只滚动模式）
+    LaunchedEffect(listState, stream.size, bookId, reader.chapter, isPaged) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { last ->
+                if (isPaged || loadingStream) return@collect
+                if (last >= streamItems.size - 6) loadNextIntoStream()
+            }
+    }
+    LaunchedEffect(listState, stream.size, bookId, reader.chapter, isPaged) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { first ->
+                if (isPaged || loadingStream) return@collect
+                if (first == 0) loadPrevIntoStream(first)
+            }
+    }
+
+    // 跨过章界：只更新会话章号/锚点/进度，不重载正文（正文已在流里）；
+    // 旧章选区清掉；离远的旧章移出流（滚动位置同步前移）
+    LaunchedEffect(streamChapter, bookId) {
+        if (isPaged || streamChapter == reader.chapter) return@LaunchedEffect
+        clearSelection()
+        // 先落盘（此时 curCh 还是旧章，偏移记 0；恢复靠句号）
+        vm.saveReadingPosition(streamChapter, streamSentence)
+        vm.setChapterWithoutReload(streamChapter, streamSentence)
+        trimStream(streamChapter)
+    }
+
     // 阅读进度落盘：滚动模式看列表，分页模式看当前页首句
-    LaunchedEffect(reader.chapter, bookId, isPaged) {
+    LaunchedEffect(reader.chapter, bookId, isPaged, stream.size) {
         if (isPaged) {
             snapshotFlow { pagerSentence }
                 .drop(1)   // 丢掉首帧，避免覆盖已保存的位置
@@ -523,9 +677,12 @@ internal fun ReaderPane(
                 .debounce(700)
                 .collect { item ->
                     if (holdAnchor) return@collect
-                    val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
-                    else listOf(0 until reader.sentences.size)
-                    vm.saveReadingPosition(reader.chapter, ps.getOrNull(item)?.first ?: 0)
+                    val vi = streamItems.getOrNull(item) ?: return@collect
+                    // 标题 item：保持上次位置，不覆盖
+                    if (vi is StreamItem.Para) {
+                        val sc = stream.firstOrNull { it.chapter == vi.chapter }
+                        vm.saveReadingPosition(vi.chapter, sc?.paras?.getOrNull(vi.paraIdx)?.first ?: 0)
+                    }
                 }
         }
     }
@@ -610,30 +767,18 @@ internal fun ReaderPane(
         ChapterPages.clear(bookId)
         vm.bumpPageCount()
     }
-    // 页头标题：把「第X章」编号和章节名拆开，中间空一格
-    val headerTitle = remember(reader.title) { splitChapterTitle(reader.title) }
-    // 页脚：已读页数 / 全书总页数（未读部分按平均每页字数估算，越读越准）
-    val footerPages = remember(bookMeta, reader.chapter, pagerPage, pagerSentence, firstVisiblePara, pageCountTick) {
-        val b = bookMeta
-        if (b == null || b.chapters.isEmpty()) 0 to 0
+    // 页头标题：跟随当前可见章（滚动模式下可能已经滚进下一章）
+    val headerTitle = remember(reader.chapter, streamChapter, reader.title, streamData, bookMeta) {
+        if (isPaged) splitChapterTitle(reader.title)
         else {
-            val curPages = ChapterPages.pagesOf(bookId)[reader.chapter]
-                ?: ChapterPages.pagesBetween(bookId, b.chapters, reader.chapter, reader.chapter)
-            val before = ChapterPages.pagesBetween(bookId, b.chapters, 0, reader.chapter - 1)
-            val inChapter = if (isPaged) {
-                pagerPage.first.coerceIn(1, curPages.coerceAtLeast(1))
-            } else {
-                // 滚动模式按当前段落比例折算
-                val total = reader.sentences.size.coerceAtLeast(1)
-                val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
-                else listOf(0 until reader.sentences.size)
-                val sent = ps.getOrNull(firstVisiblePara)?.first ?: 0
-                ((sent.toFloat() / total) * curPages).toInt().coerceIn(0, curPages)
-            }
-            val total = ChapterPages.pagesBetween(bookId, b.chapters, 0, b.chapters.size - 1)
-            (before + inChapter) to total
+            val t = streamData?.title
+                ?: bookMeta?.chapters?.getOrNull(streamChapter)?.title
+                ?: reader.title
+            splitChapterTitle(t)
         }
     }
+    // 页脚页码：只按字数估，滚动/分页都跟着当前位置走，不会再"不动"
+    val footerPages = curPage to totalPage
 
     // 跟读开关跟着播放状态走：开始播 4 秒后才允许自动翻页（刚开播别抢用户的滚动）
     LaunchedEffect(playingHere) {
@@ -652,11 +797,11 @@ internal fun ReaderPane(
             curGroupRange != null -> curGroupRange.first
             else -> return@LaunchedEffect
         }
-        // 句子 → 所在段落，滚动定位按段落来
+        // 句子 → 所在段落 → 流 item，滚动定位按段落来
         val paraList = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
         else listOf(0 until reader.sentences.size)
         val paraIdx = TxtParser.paragraphIndexOf(paraList, target).let { if (it < 0) 0 else it }
-        centerOnSentence(paraIdx)
+        centerOnSentence(streamItemIndex(reader.chapter, paraIdx).takeIf { it >= 0 } ?: (paraIdx + 1))
     }
 
     // 屏幕常亮：看书时常亮，听书时正常灭屏（省电）
@@ -681,18 +826,18 @@ internal fun ReaderPane(
         if (userDragging) lastUserScrollAt = SystemClock.elapsedRealtime()
     }
     // 自动滚动：纯阅读 + 滚动模式，按倍速匀速下滚（40dp/s 为 1.0 倍基准）
-    LaunchedEffect(autoPage, autoScrollSpeed, isPaged, playingHere, reader.chapter) {
+    LaunchedEffect(autoPage, autoScrollSpeed, isPaged, playingHere, streamChapter) {
         if (!autoPage || playingHere || isPaged) return@LaunchedEffect
         val pxPerSec = with(density) { 40.dp.toPx() } * autoScrollSpeed
         val tick = 50L
         while (true) {
             kotlinx.coroutines.delay(tick)
             if (SystemClock.elapsedRealtime() - lastUserScrollAt < 3000) continue
-            // 到章尾：自动接下一章，而不是原地空转
+            // 到书尾：自动接下一章，而不是原地空转（流会自动追加）
             if (!listState.canScrollForward) {
                 val total = vm.book.value?.chapters?.size ?: 0
-                if (reader.chapter + 1 < total) {
-                    vm.openChapterForReading(reader.chapter + 1)
+                if (streamChapter + 1 < total) {
+                    vm.openChapterForReading(streamChapter + 1)
                 }
                 return@LaunchedEffect
             }
@@ -753,7 +898,10 @@ internal fun ReaderPane(
                 savedSentence = s
                 jumpTick++
             } else {
-                runCatching { listState.scrollToItem(paraOfSentence(s)) }
+                val pi = paraOfSentence(s)
+                runCatching {
+                    listState.scrollToItem(streamItemIndex(reader.chapter, pi).takeIf { it >= 0 } ?: (pi + 1))
+                }
             }
         }
     }
@@ -786,13 +934,18 @@ internal fun ReaderPane(
                 }
                 IconButton(onClick = {
                     // 在当前位置钉一个书签：读到哪钉到哪，回目录"书签"tab可跳回
-                    val sent = posInChapter
-                    val off = reader.sentences.take(sent).sumOf { it.length }
-                    val snip = reader.sentences.getOrNull(sent).orEmpty()
+                    // （滚动模式跟可见章走，分页/跟读跟打开章走）
+                    val bmPlaying = play.chapter == reader.chapter && playingSentence >= 0
+                    val bmChapter = if (isPaged || bmPlaying) reader.chapter else streamChapter
+                    val bmSents = if (bmChapter == reader.chapter) reader.sentences
+                    else streamData?.takeIf { it.chapter == bmChapter }?.sentences ?: reader.sentences
+                    val sent = posInChapter.coerceIn(0, (bmSents.size - 1).coerceAtLeast(0))
+                    val off = bmSents.take(sent).sumOf { it.length }
+                    val snip = bmSents.getOrNull(sent).orEmpty()
                     paneScope.launch {
                         progress.addBookmark(
                             bookId,
-                            HearBookmark(reader.chapter, off, snip, System.currentTimeMillis()),
+                            HearBookmark(bmChapter, off, snip, System.currentTimeMillis()),
                         )
                         withContext(Dispatchers.Main) {
                             android.widget.Toast.makeText(context, "已添加书签", android.widget.Toast.LENGTH_SHORT).show()
@@ -910,14 +1063,6 @@ internal fun ReaderPane(
                     }
                 }
             } else {
-                // 滚动（听书）模式：章节标题常驻在正文上方，切章后更新
-                Text(
-                    headerTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.text,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                )
             Box(
                 Modifier
                     .weight(1f)
@@ -954,7 +1099,24 @@ internal fun ReaderPane(
                 // 否则切换阅读/听书时正文密度会突然变化，看起来像被"压缩"了
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
-                itemsIndexed(paras) { pi, range ->
+                // 连续章节流：每章一个标题 item + 若干段落 item，读完一章直接接出下一章。
+                // 只有打开章（reader.chapter）的段落才有高亮/选区/划线/长按，其他章纯展示。
+                items(streamItems.size, key = { i -> streamItems[i].key }) { idx ->
+                    val item = streamItems[idx]
+                    if (item is StreamItem.Title) {
+                        // 番茄式章名：左对齐、比正文大一点、加粗，上下留白拉开章界
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontSize = (fontSize + 2).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.text,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 10.dp),
+                        )
+                    } else if (item is StreamItem.Para && item.chapter == reader.chapter) {
+                        val pi = item.paraIdx
+                        val range = item.range
                     // 把整段拼成一条富文本，当前朗读句在段内高亮
                     // 颜色先在组合期读出来：buildAnnotatedString 的 lambda 不是 @Composable，
                     // 在里面读 MaterialTheme 会报 "Composable invocations can only happen..."
@@ -1082,6 +1244,32 @@ internal fun ReaderPane(
                             blockLayouts[pi] = BlockLayout(rootPos, lr, paraAbsBase)
                         },
                     )
+                    } else if (item is StreamItem.Para) {
+                        // 相邻章段落：纯展示，不高亮不选区（点中间可开抽屉）
+                        val sc = stream.firstOrNull { it.chapter == item.chapter }
+                        val text = remember(item, sc) {
+                            buildString {
+                                for (si in item.range) append(sc?.sentences?.getOrNull(si).orEmpty())
+                            }
+                        }
+                        Text(
+                            text = text,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = (paraGap / 2).dp)
+                                .pointerInput(item) {
+                                    detectTapGestures(
+                                        onTap = { pos ->
+                                            val frac =
+                                                if (size.width > 0) pos.x / size.width else 0.5f
+                                            if (frac > 0.30f && frac < 0.70f) sheetOpen = true
+                                        }
+                                    )
+                                },
+                            style = readerTextStyle(fontSize, lineHeight, fontFamily),
+                            color = palette.text,
+                        )
+                    }
                 }
             }
                 // 底部渐变：正文在页脚处自然淡出，不硬切
@@ -1097,61 +1285,6 @@ internal fun ReaderPane(
                         )
                 )
             }
-            }
-
-            // 进度条：上 = 本章（拖动松手跳句），下 = 全书（拖动松手可跨章跳）。
-            // 选区时让位给操作条，不叠在一起。
-            if (selStart == null) {
-                val chapterChars = bookMeta?.chapters?.map { it.chars } ?: emptyList()
-                val bookFrac = if (totalChars > 0) readChars.toFloat() / totalChars else 0f
-                val scrubLabel = when {
-                    scrubBook != null -> {
-                        val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, scrubBook!!)
-                        "→ 第${ch + 1}章"
-                    }
-                    scrubChapter != null -> "${(scrubChapter!! * 100).toInt()}%"
-                    else -> null
-                }
-                ReaderProgressBar(
-                    chapterFraction = scrubChapter ?: withinChapter,
-                    bookFraction = scrubBook ?: bookFrac,
-                    scrubLabel = scrubLabel,
-                    onChapterScrub = { v ->
-                        if (scrubChapter == null) holdAnchor = true
-                        scrubChapter = v
-                    },
-                    onChapterScrubEnd = {
-                        val frac = scrubChapter
-                        scrubChapter = null
-                        if (frac != null) {
-                            val sent = (frac * reader.sentences.size).toInt()
-                                .coerceIn(0, maxOf(0, reader.sentences.size - 1))
-                            seekToSentence(sent)
-                        }
-                    },
-                    onBookScrub = { v ->
-                        if (scrubBook == null) holdAnchor = true
-                        scrubBook = v
-                    },
-                    onBookScrubEnd = {
-                        val frac = scrubBook
-                        scrubBook = null
-                        if (frac != null && chapterChars.isNotEmpty()) {
-                            val (ch, off) = ReadingProgress.locateBookPosition(chapterChars, frac)
-                            paneScope.launch {
-                                if (ch == reader.chapter) {
-                                    seekToSentence(ReadingProgress.sentenceAtOffset(reader.sentences, off))
-                                } else {
-                                    vm.jumpToOffset(
-                                        ch, off,
-                                        if (hearMode) HearBookSession.OpenIntent.Listen()
-                                        else HearBookSession.OpenIntent.Read(),
-                                    )
-                                }
-                            }
-                        }
-                    },
-                )
             }
 
             // 页脚：左下 已读页数/全书总页数，右下 时间 + 电量
@@ -1280,6 +1413,20 @@ internal fun ReaderPane(
         }
     }
 
+    // 抽屉进度条：上 = 本章（拖动松手跳句），下 = 全书（拖动松手可跨章跳）。
+    // UI 搬进抽屉，状态与落盘/防抖逻辑留在正文；拖动中只预览位置，松手才真正 seek。
+    val chapterChars = bookMeta?.chapters?.map { it.chars } ?: emptyList()
+    val bookFrac = if (totalChars > 0) readChars.toFloat() / totalChars else 0f
+    val scrubLabel = when {
+        scrubBook != null -> {
+            val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, scrubBook!!)
+            val t = bookMeta?.chapters?.getOrNull(ch)?.title?.take(10).orEmpty()
+            "第${ch + 1}章 $t"
+        }
+        scrubChapter != null -> "第${reader.chapter + 1}章 ${(scrubChapter!! * 100).toInt()}%"
+        else -> null
+    }
+
     if (sheetOpen) {
         // 播放位置只在抽屉打开时订阅：正文不为 4Hz 位置刷新买单
         val positionMs by vm.positionMs.collectAsState()
@@ -1369,6 +1516,45 @@ internal fun ReaderPane(
                 settings.setReadTheme(if (themeIdx == 2) 0 else 2)
             },
             onSeekTo = { group, offset -> vm.seekTo(group, offset) },
+            chapterFraction = scrubChapter ?: withinChapter,
+            bookFraction = scrubBook ?: bookFrac,
+            chapterChars = chapterChars,
+            scrubLabel = scrubLabel,
+            onChapterScrub = { v ->
+                if (scrubChapter == null) holdAnchor = true
+                scrubChapter = v
+            },
+            onChapterScrubEnd = {
+                val frac = scrubChapter
+                scrubChapter = null
+                if (frac != null) {
+                    val sent = (frac * reader.sentences.size).toInt()
+                        .coerceIn(0, maxOf(0, reader.sentences.size - 1))
+                    seekToSentence(sent)
+                }
+            },
+            onBookScrub = { v ->
+                if (scrubBook == null) holdAnchor = true
+                scrubBook = v
+            },
+            onBookScrubEnd = {
+                val frac = scrubBook
+                scrubBook = null
+                if (frac != null && chapterChars.isNotEmpty()) {
+                    val (ch, off) = ReadingProgress.locateBookPosition(chapterChars, frac)
+                    paneScope.launch {
+                        if (ch == reader.chapter) {
+                            seekToSentence(ReadingProgress.sentenceAtOffset(reader.sentences, off))
+                        } else {
+                            vm.jumpToOffset(
+                                ch, off,
+                                if (hearMode) HearBookSession.OpenIntent.Listen()
+                                else HearBookSession.OpenIntent.Read(),
+                            )
+                        }
+                    }
+                }
+            },
             brightness = brightness,
             onBrightness = { brightness = it },
             orientation = orientation,
@@ -1408,10 +1594,14 @@ internal fun ReaderPane(
                             savedSentence = sent
                             jumpTick++
                         } else {
-                            // 滚动模式：列表项是「段」不是「句」，要先把句号映射到段号
+                            // 滚动模式：列表项是流 item（每章一个标题 item + 段落），先映射下标
                             val para = reader.paragraphs.indexOfFirst { sent in it }.coerceAtLeast(0)
                             paneScope.launch {
-                                runCatching { listState.scrollToItem(para) }
+                                runCatching {
+                                    listState.scrollToItem(
+                                        streamItemIndex(ch, para).takeIf { it >= 0 } ?: (para + 1)
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -1494,6 +1684,26 @@ internal fun SelAction(text: String, onClick: () -> Unit) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** 连续章节流里的一章：解析好的句子 + 段落，可直接渲染 */
+internal data class StreamChapter(
+    val chapter: Int,
+    val title: String,
+    val sentences: List<String>,
+    val paras: List<IntRange>,
+)
+
+/** 滚动列表的摊平 item：每章先一个标题 item，再是段落 item（key 带章号，跨章不冲突） */
+internal sealed interface StreamItem {
+    val key: String
+    val chapter: Int
+    data class Title(override val chapter: Int, val title: String) : StreamItem {
+        override val key: String get() = "t_$chapter"
+    }
+    data class Para(override val chapter: Int, val paraIdx: Int, val range: IntRange) : StreamItem {
+        override val key: String get() = "${chapter}_$paraIdx"
     }
 }
 
