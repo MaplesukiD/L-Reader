@@ -255,7 +255,16 @@ class PlaybackController(scope: CoroutineScope) {
             return
         }
         if (!deps.engineReady) {
-            deps.reportStatus("本地引擎不可用（模型加载失败），暂时只能阅读")
+            // 章节仍在 Preparing 加载模型时点播放，先挂起等待，引擎就绪后自动起播
+            if (state.value.phase == HearBookSession.PlaybackPhase.Preparing ||
+                state.value.phase == HearBookSession.PlaybackPhase.WaitingAudio
+            ) {
+                pendingSeek = group to offsetMs
+                update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
+                deps.reportStatus("正在加载语音引擎，准备完成后自动播放…")
+            } else {
+                deps.reportStatus("语音引擎未就绪，请检查模型或到设置切换系统语音")
+            }
             return
         }
         val ch = deps.curCh
@@ -330,7 +339,16 @@ class PlaybackController(scope: CoroutineScope) {
         val ch = deps.curCh
         if (ch < 0) return
         if (!deps.engineReady) {
-            deps.reportStatus("本地引擎不可用（模型加载失败），暂时只能阅读")
+            // 章节仍在 Preparing 加载模型时点播放，先挂起等待，引擎就绪后自动起播
+            if (state.value.phase == HearBookSession.PlaybackPhase.Preparing ||
+                state.value.phase == HearBookSession.PlaybackPhase.WaitingAudio
+            ) {
+                pendingSeek = group to offsetMs
+                update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
+                deps.reportStatus("正在加载语音引擎，准备完成后自动播放…")
+            } else {
+                deps.reportStatus("语音引擎未就绪，请检查模型或到设置切换系统语音")
+            }
             return
         }
         if (group < base) {
@@ -368,19 +386,20 @@ class PlaybackController(scope: CoroutineScope) {
         deps.invalidateWorkers()
         deps.player?.pause()
         deps.player?.dropChapter(HearBookPlayer.keyOf(deps.bookId, deps.curCh))
-        // 停之前记下当前组：续播要从这里继续，不能回章首
+        // 停之前记下当前组：续播时 base/ready 对齐到该组，避免 onGroupReady 因 group != base+loaded 永久挂起
         val pos = state.value.curGroup.coerceAtLeast(base)
+        base = pos
         pendingSeek = null
         waitingNext = false
         loaded = 0
-        ready = base
+        ready = pos
         // 停止就别在前台挂着了
         deps.stopService()
         state.value = HearBookSession.PlayState(
             chapter = deps.curCh,
             phase = if (deps.curCh >= 0) HearBookSession.PlaybackPhase.Paused else HearBookSession.PlaybackPhase.Idle,
             // playBase 必须跟内部字段一致：抽屉进度按对外状态算，续播按字段算
-            playBase = base,
+            playBase = pos,
             curGroup = pos,
             totalGroups = deps.curRanges.size,
         )

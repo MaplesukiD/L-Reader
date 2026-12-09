@@ -170,8 +170,6 @@ class ScreenshotTest {
                             preview = preview,
                             name = name,
                             onNameChange = { name = it },
-                            groups = TxtParser.builtinTocGroups,
-                            onRulesChange = {},
                         )
                     },
                     actions = {

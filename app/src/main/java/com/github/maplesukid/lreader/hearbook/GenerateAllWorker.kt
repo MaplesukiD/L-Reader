@@ -125,24 +125,26 @@ class GenerateAllWorker(
             val total = meta.chapterCount
             if (total <= 0) return Result.failure()
 
+            // 必须先 configure + ensure 让引擎学到真实采样率（如系统 TTS 24kHz），再算签名
+            tts.configure(needModel, needVoice, needDialog, progress.skipBrackets())
+            if (!tts.ensure()) {
+                HearBookLog.error("批量", "引擎不可用，整本生成中止")
+                return Result.failure()
+            }
+
             // 签名和在线听书完全一致：同一套引擎/音色/分组/脚本/规则
             val sig = HearBookRepository.signature(
-                modelId = progress.ttsModel(),
-                voiceId = progress.ttsVoice(),
-                dialogVoiceId = progress.dialogVoice(),
+                modelId = needModel,
+                voiceId = needVoice,
+                dialogVoiceId = needDialog,
                 sampleRate = tts.sampleRate.takeIf { it > 0 }
-                    ?: TtsModels.byId(progress.ttsModel()).sampleRate,
+                    ?: TtsModels.byId(needModel).sampleRate,
                 firstSize = meta.firstGroupSize,
                 restSize = meta.groupSize,
                 skipBrackets = progress.skipBrackets(),
                 script = meta.script,
                 rulesV = repo.rulesVersion(),
             )
-            tts.configure(progress.ttsModel(), progress.ttsVoice(), progress.dialogVoice(), progress.skipBrackets())
-            if (!tts.ensure()) {
-                HearBookLog.error("批量", "引擎不可用，整本生成中止")
-                return Result.failure()
-            }
 
             val playback = PlaybackController(scope)
             val cache = SentenceStartsCache()
@@ -165,6 +167,7 @@ class GenerateAllWorker(
                 while (!repo.isChapterReady(bookId, ch, sig) && !isStopped &&
                     System.currentTimeMillis() < deadline
                 ) {
+                    if (playback.tasks.value[ch]?.state == HearBookSession.TaskState.FAILED) break
                     setProgress(workDataOf(PROGRESS_DONE to ch, PROGRESS_TOTAL to total, PROGRESS_CURRENT to ch))
                     delay(1_000)
                 }
@@ -217,7 +220,7 @@ class GenerateAllWorker(
         override val sig: String = sig
         override val groupSize: Int = groupSize
         override val firstGroupSize: Int = firstGroupSize
-        override val curCh: Int = -1
+        override val curCh: Int get() = HearBookSession.curCh
         override val curSentences: List<String> = emptyList()
         override val curRanges: List<IntRange> = emptyList()
         override val chapterCount: Int = total

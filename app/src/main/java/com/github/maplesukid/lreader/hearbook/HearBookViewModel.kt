@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -88,7 +89,7 @@ class HearBookViewModel(
     val pageCountTick: StateFlow<Int> = _pageCountTick
 
     fun bumpPageCount() {
-        _pageCountTick.value += 1
+        _pageCountTick.update { it + 1 }
     }
 
     init {
@@ -213,10 +214,7 @@ class HearBookViewModel(
         showBatchDialog = true
         viewModelScope.launch(Dispatchers.IO) {
             val uriMap = uris.associateBy({ it.toString() }, { it })
-            val group = TxtParser.groupById(
-                batchRepo.tocGroups(),
-                AppSettings.get(app).tocGroup.value,
-            )
+            val group = TxtParser.defaultTocGroup()
             var item = q.nextPending()
             while (item != null) {
                 val cur = item

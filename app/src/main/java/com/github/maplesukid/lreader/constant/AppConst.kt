@@ -2,7 +2,6 @@ package com.github.maplesukid.lreader.constant
 
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
-import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.github.maplesukid.lreader.App
 import com.github.maplesukid.lreader.BuildConfig
 import com.github.maplesukid.lreader.app
@@ -15,7 +14,6 @@ import java.util.Locale
 object AppConst {
 
     val fileProviderAuthor = BuildConfig.APPLICATION_ID + ".fileprovider"
-    val localBroadcast by lazy { LocalBroadcastManager.getInstance(App.context) }
     val externalFilesDir by lazy { checkNotNull(App.context.getExternalFilesDir("")) { "getExternalFilesDir() == null" } }
     val externalCacheDir by lazy { checkNotNull(App.context.externalCacheDir) { "externalCacheDir == null" } }
 

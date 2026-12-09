@@ -134,13 +134,14 @@ class HearBookRepository(
         /** 导入时每批提交的章数 */
         private const val IMPORT_BATCH = 100
 
-        /** 音频目录变动计数，界面用它判断要不要重新扫描 */
-        @Volatile
-        var audioGeneration: Int = 0
-            private set
+        /** 音频目录变动计数（原子自增，避免多线程并发写丢失） */
+        private val audioGenerationCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val audioGeneration: Int
+            get() = audioGenerationCounter.get()
 
         fun bumpAudioGeneration() {
-            audioGeneration++
+            audioGenerationCounter.incrementAndGet()
         }
 
         /**
@@ -482,20 +483,12 @@ class HearBookRepository(
     }
 
     /**
-     * 删书：库内固定顺序级联删除，再删音频目录与封面（同一个方法里）。
-     * 书目录若还留着用户放进去的其他文件，保留目录本身，不误删。
+     * 删书：库内固定顺序级联删除，再整目录清理缓存与封面。
      */
     suspend fun deleteBook(bookId: String) {
         bumpAudioGeneration()
         dao.deleteBookCascade(bookId)
-        val dir = bookDir(bookId)
-        for (f in dir.listFiles().orEmpty()) {
-            if (f.name.startsWith("a")) deleteTree(f)
-        }
-        deleteTree(coverFile(bookId))
-        if (dir.exists() && !dir.delete()) {
-            HearBookLog.warn("文件", "书目录非空，保留：${dir.absolutePath}")
-        }
+        deleteTree(bookDir(bookId))
     }
 
     // ---------------- 导入 / 读章 ----------------
@@ -656,6 +649,7 @@ class HearBookRepository(
                 metas += ChapterMeta(0, "全文", 0, 0)
             }
             dao.updateBookStats(id, totalChars, metas.size)
+            dao.updateBookFtsRulesV(id, ReplaceRules.version(replace))
             onProgress(metas.size, maxOf(plans.size, metas.size))
             bumpAudioGeneration()
             return BookMeta(
@@ -730,6 +724,16 @@ class HearBookRepository(
         if (n >= 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte()) {
             return DetectedEncoding(Charsets.UTF_8, "UTF-8（BOM）", true)
         }
+        if (n >= 4 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte() &&
+            head[2] == 0x00.toByte() && head[3] == 0x00.toByte()
+        ) {
+            return DetectedEncoding(Charset.forName("UTF-32LE"), "UTF-32LE（BOM）", true)
+        }
+        if (n >= 4 && head[0] == 0x00.toByte() && head[1] == 0x00.toByte() &&
+            head[2] == 0xFE.toByte() && head[3] == 0xFF.toByte()
+        ) {
+            return DetectedEncoding(Charset.forName("UTF-32BE"), "UTF-32BE（BOM）", true)
+        }
         if (n >= 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte()) {
             return DetectedEncoding(Charsets.UTF_16BE, "UTF-16BE（BOM）", true)
         }
@@ -759,7 +763,7 @@ class HearBookRepository(
         if (isValidUtf8(head.copyOf(n))) {
             return DetectedEncoding(Charsets.UTF_8, "UTF-8（启发式）", false)
         }
-        return DetectedEncoding(Charset.forName("GBK"), "GBK（兜底）", false)
+        return DetectedEncoding(Charset.forName("GB18030"), "GB18030（兜底）", false)
     }
 
     /**
@@ -874,8 +878,12 @@ class HearBookRepository(
         val replace = replaceRules()
         val joined = buildString {
             for (i in 0 until count) {
+                val t = dao.chapterTitle(bookId, i)?.trim().orEmpty()
                 val c = dao.chapterContent(bookId, i) ?: continue
                 if (isNotEmpty()) append("\n\n")
+                if (t.isNotEmpty() && t != "未命名" && t != "全文") {
+                    append(t).append("\n\n")
+                }
                 append(c)
             }
         }
@@ -911,6 +919,7 @@ class HearBookRepository(
         }
         flushChapters(pending, ftsPending)
         dao.updateBookStats(bookId, totalChars, made.coerceAtLeast(1))
+        dao.updateBookFtsRulesV(bookId, ReplaceRules.version(replace))
         return made
     }
 
@@ -984,7 +993,8 @@ class HearBookRepository(
         val out = ArrayList<FtsHit>()
         for (match in queries) {
             if (out.size >= limit) break
-            for (row in dao.searchFts(bookId, match, limit)) {
+            val rows = runCatching { dao.searchFts(bookId, match, limit) }.getOrDefault(emptyList())
+            for (row in rows) {
                 val key = row.idx to row.sent.coerceAtLeast(0)
                 if (seen.add(key)) {
                     out.add(

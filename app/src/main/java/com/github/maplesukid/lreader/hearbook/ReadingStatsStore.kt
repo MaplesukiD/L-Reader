@@ -3,9 +3,8 @@ package com.github.maplesukid.lreader.hearbook
 import android.content.Context
 import com.github.maplesukid.database.hearbook.HearBookDatabase
 import com.github.maplesukid.database.hearbook.hdb
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 /**
  * 阅读 / 收听时长统计（按天 + 按书聚合在 daily_stats）。
@@ -21,12 +20,9 @@ class ReadingStatsStore(
 
     private val dao get() = db.dao()
 
-    /** 统计日期键：daily_stats 主键格式 yyyy-MM-dd */
-    private fun dayKey(offset: Int = 0): String {
-        val cal = Calendar.getInstance()
-        cal.add(Calendar.DAY_OF_YEAR, -offset)
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
-    }
+    /** 统计日期键：daily_stats 主键格式 yyyy-MM-dd（java.time 线程安全） */
+    private fun dayKey(offset: Int = 0): String =
+        LocalDate.now().minusDays(offset.toLong()).format(DateTimeFormatter.ISO_LOCAL_DATE)
 
     /** 记阅读秒数 */
     suspend fun addReadSeconds(bookId: String, sec: Int) {
@@ -70,28 +66,30 @@ class ReadingStatsStore(
         dao.dailyStatsRange(dayKey(6), dayKey(0))
             .filter { it.bookId == bookId }.sumOf { it.listenSeconds }
 
-    /** 单本累计阅读秒数（全部历史） */
+    /** 单本累计阅读秒数（SQL 聚合，不再全表扫描） */
     suspend fun totalReadSeconds(bookId: String): Int =
-        dao.dailyStatsRange("0000-00-00", "9999-99-99")
-            .filter { it.bookId == bookId }.sumOf { it.readSeconds }
+        dao.totalReadSecondsOfBook(bookId)
 
-    /** 单本累计收听秒数（全部历史） */
+    /** 单本累计收听秒数（SQL 聚合，不再全表扫描） */
     suspend fun totalListenSeconds(bookId: String): Int =
-        dao.dailyStatsRange("0000-00-00", "9999-99-99")
-            .filter { it.bookId == bookId }.sumOf { it.listenSeconds }
+        dao.totalListenSecondsOfBook(bookId)
 
     /**
-     * 连续阅读天数：今天没读就从昨天开始数，有阅读秒数即算一天。
-     * 上限 3650 天防极端循环。
+     * 连续阅读天数：单次查询全部有阅读记录的日期再内存计数（替代 3650 次 N+1 查询）。
      */
     suspend fun readStreakDays(bookId: String): Int {
-        var off = if (readSeconds(0, bookId) > 0) 0 else 1
+        val dates = dao.readDatesDescending(bookId).toHashSet()
+        if (dates.isEmpty()) return 0
+        val today = LocalDate.now()
+        var cursor = if (dates.contains(today.format(DateTimeFormatter.ISO_LOCAL_DATE))) {
+            today
+        } else {
+            today.minusDays(1)
+        }
         var streak = 0
-        while (off <= 3650) {
-            if (readSeconds(off, bookId) > 0) {
-                streak++
-                off++
-            } else break
+        while (streak < 3650 && dates.contains(cursor.format(DateTimeFormatter.ISO_LOCAL_DATE))) {
+            streak++
+            cursor = cursor.minusDays(1)
         }
         return streak
     }

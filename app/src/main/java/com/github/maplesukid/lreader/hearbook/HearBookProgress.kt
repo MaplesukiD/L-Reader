@@ -212,6 +212,13 @@ class HearBookProgress(context: Context) {
         sp.edit().putBoolean("defaults_migrated_v1", true).apply()
     }
 
+    /** v2 迁移：确保旧设备升级后默认进入阅读模式而非听书模式 */
+    fun defaultsMigratedV2(): Boolean = sp.getBoolean("defaults_migrated_v2", false)
+
+    fun setDefaultsMigratedV2() {
+        sp.edit().putBoolean("defaults_migrated_v2", true).apply()
+    }
+
     fun speed(): Float = sp.getFloat("speed", 1f)
 
     fun setSpeed(v: Float) {

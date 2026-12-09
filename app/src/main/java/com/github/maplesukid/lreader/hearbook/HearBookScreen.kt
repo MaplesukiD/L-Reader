@@ -130,6 +130,16 @@ fun HearBookScreen(
     val allGroups = remember(books) {
         books.mapNotNull { it.group.takeIf { g -> g.isNotBlank() } }.distinct().sorted()
     }
+    LaunchedEffect(allGroups) {
+        if (selectedGroup.isNotEmpty() && selectedGroup !in allGroups) selectedGroup = ""
+    }
+    var shelfSelectMode by remember { mutableStateOf(false) }
+    val shelfSelected = remember { mutableStateMapOf<String, Boolean>() }
+    LaunchedEffect(books) {
+        val valid = books.mapTo(HashSet()) { it.id }
+        shelfSelected.keys.retainAll(valid)
+        if (shelfSelected.isEmpty() && books.isEmpty()) shelfSelectMode = false
+    }
     /** 书籍详情页：覆盖层，null = 关闭 */
     var detailBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf("") }
@@ -182,12 +192,30 @@ fun HearBookScreen(
         runCatching { vm.refreshChapters() }
     }
 
-    // 返回键：正文 → 目录 → 书架，不退出 App。
+    // 书籍详情浮层打开时，按返回先关详情页，不直接退到"再按一次退出"
+    androidx.activity.compose.BackHandler(enabled = tab == 0 && detailBookId != null) {
+        detailBookId = null
+    }
+
+    // 返回键：多选退出 → 正文 → 目录 → 书架，不退出 App。
     // 只有书架 tab 实例注册：设置 tab 也存活着同一份会话状态，
     // 不判 tab 的话在设置页按返回会误关正在读的书
-    androidx.activity.compose.BackHandler(enabled = tab == 0 && route != HearBookViewModel.ReaderUiState.Shelf) {
-        if (route is HearBookViewModel.ReaderUiState.Reading) vm.closeReader()
-        else vm.backToShelf()
+    androidx.activity.compose.BackHandler(
+        enabled = tab == 0 && detailBookId == null &&
+            (shelfSelectMode || selectMode || route != HearBookViewModel.ReaderUiState.Shelf)
+    ) {
+        when {
+            shelfSelectMode -> {
+                shelfSelectMode = false
+                shelfSelected.clear()
+            }
+            selectMode -> {
+                selectMode = false
+                selected.clear()
+            }
+            route is HearBookViewModel.ReaderUiState.Reading -> vm.closeReader()
+            else -> vm.backToShelf()
+        }
     }
 
     val notifPerm = rememberLauncherForActivityResult(
@@ -229,16 +257,11 @@ fun HearBookScreen(
     /** 导入预览：第一遍只读标题，确认后才写库。取消/关闭对话框直接删临时文件 */
     var importPreview by remember { mutableStateOf<ImportPreview?>(null) }
     var importName by remember { mutableStateOf("") }
-    // 规则组：设置里的默认 + 导入对话框可临时切换（切换就重跑第一遍）
-    val tocGroups = remember(repo) { repo.tocGroups() }
-    val defaultGroupId by settings.tocGroup.collectAsState()
-    fun defaultTocGroup(): TxtParser.TocRuleGroup =
-        TxtParser.groupById(tocGroups, defaultGroupId)
 
     fun runPreview(tmp: File, name: String) {
         scope.launch(Dispatchers.IO) {
             try {
-                val preview = repo.previewImport(tmp, group = defaultTocGroup())
+                val preview = repo.previewImport(tmp, group = TxtParser.defaultTocGroup())
                 withContext(Dispatchers.Main) {
                     importName = name
                     importPreview = preview
@@ -247,6 +270,36 @@ fun HearBookScreen(
                 runCatching { tmp.delete() }
                 HearBookLog.error("导入", e.message ?: "未知错误")
                 withContext(Dispatchers.Main) { toast = "导入失败：${e.message}" }
+            }
+        }
+    }
+
+    fun deleteBooksNow(targets: List<BookMeta>) {
+        if (targets.isEmpty()) return
+        scope.launch {
+            val err = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                runCatching {
+                    for (b in targets) {
+                        GenerateAllWorker.cancel(context, b.id)
+                        if (HearBookSession.book.value?.id == b.id) {
+                            withContext(Dispatchers.Main) { vm.backToShelf() }
+                        }
+                    }
+                    vm.quiesceAudioTasks()
+                    for (b in targets) {
+                        repo.deleteBook(b.id)
+                    }
+                }.exceptionOrNull()
+            }
+            if (err != null) HearBookLog.error("书架", "删除失败：$err")
+            if (detailBookId != null && targets.any { it.id == detailBookId }) detailBookId = null
+            targets.forEach { shelfSelected.remove(it.id) }
+            if (shelfSelected.isEmpty()) shelfSelectMode = false
+            reloadReads()
+            toast = if (err == null) {
+                if (targets.size == 1) "已删除「${targets[0].name}」" else "已删除 ${targets.size} 本书"
+            } else {
+                "删除失败：${err.message ?: err.javaClass.simpleName}"
             }
         }
     }
@@ -387,23 +440,28 @@ fun HearBookScreen(
                 // repo.booksFlow() 已经按 book.lastReadAt DESC 排序，不用再在这里重排
                 books = books,
                 hint = hint,
-                voiceLabel = voiceLabel.label,
                 importing = importing,
                 onCancelImport = {
                     importJob?.cancel()
                     importJob = null
                     importProgress = null
                     toast = "已取消导入"
-                },                onOpen = { b ->
+                },
+                onOpen = { b ->
                     toast = ""
                     scope.launch { progress.touchBook(b.id) }
-                    // 点书 = 进目录，不再直接跳正文
+                    val last = lastReadMap[b.id]
+                    // 主流阅读器交互：点击书架书籍直接进入上次阅读位置继续阅读
+                    vm.openBookChapter(b.id, last?.first ?: 0)
+                },
+                onOpenCatalog = { b ->
+                    toast = ""
+                    scope.launch { progress.touchBook(b.id) }
                     vm.openBook(b.id)
                 },
                 onContinue = { b ->
                     toast = ""
                     scope.launch { progress.touchBook(b.id) }
-                    // 旁边的「继续」= 直接回到上次读到的地方
                     val last = lastReadMap[b.id]
                     if (last != null) {
                         vm.openBookChapter(b.id, last.first)
@@ -419,7 +477,6 @@ fun HearBookScreen(
                 },
                 onImport = { pickTxt.launch("text/plain") },
                 onImportBatch = { pickMultiple.launch(arrayOf("text/plain")) },
-                onSettings = { onSwitchTab(com.github.maplesukid.lreader.compose.PagerDestination.Settings.index) },
                 onRename = { b ->
                     renameBookId = b.id
                     renameText = b.name
@@ -433,38 +490,32 @@ fun HearBookScreen(
                         }
                     }
                 },
-                onDelete = { b ->
-                    scope.launch(Dispatchers.IO) {
-                        // 删除失败必须让用户看到原因，不能静默什么都不发生
-                        val err = runCatching {
-                            vm.quiesceAudioTasks()
-                            repo.deleteBook(b.id)
-                            progress.clearBook(b.id)
-                        }.exceptionOrNull()
-                        if (err != null) HearBookLog.error("书架", "删除「${b.name}」失败：$err")
-                        withContext(Dispatchers.Main) {
-                            reloadReads()
-                            toast = if (err == null) "已删除「${b.name}」"
-                            else "删除失败：${err.message ?: err.javaClass.simpleName}"
-                        }
+                onDelete = { b -> deleteBooksNow(listOf(b)) },
+                selectMode = shelfSelectMode,
+                selectedIds = shelfSelected,
+                onToggleSelectMode = {
+                    shelfSelectMode = !shelfSelectMode
+                    if (!shelfSelectMode) shelfSelected.clear()
+                },
+                onLongPressBook = { b ->
+                    shelfSelectMode = true
+                    shelfSelected[b.id] = true
+                },
+                onSelectBook = { b ->
+                    if (shelfSelected[b.id] == true) shelfSelected.remove(b.id)
+                    else shelfSelected[b.id] = true
+                },
+                onSelectAllBooks = { shownList ->
+                    if (shownList.all { shelfSelected[it.id] == true }) {
+                        shownList.forEach { shelfSelected.remove(it.id) }
+                    } else {
+                        shownList.forEach { shelfSelected[it.id] = true }
                     }
                 },
-                onScriptCycle = { b ->
-                    val next = when (b.script) {
-                        ScriptConverter.HANS -> ScriptConverter.HANT
-                        ScriptConverter.HANT -> ScriptConverter.ORIG
-                        else -> ScriptConverter.HANS
-                    }
-                    scope.launch(Dispatchers.IO) {
-                        vm.switchScript(b.id, next)
-                        withContext(Dispatchers.Main) {
-                            toast = "已切换为${ScriptConverter.label(next)}，旧划线位置可能轻微漂移"
-                        }
-                    }
-                },
-                onOpenTab = { b, tab ->
-                    vm.pendingChapterTab = tab
-                    vm.openBook(b.id)
+                onDeleteSelected = {
+                    val ids = shelfSelected.filterValues { it }.keys
+                    val targets = books.filter { it.id in ids }
+                    deleteBooksNow(targets)
                 },
                 onOpenDetail = { b -> detailBookId = b.id },
                 groups = allGroups,
@@ -495,7 +546,7 @@ fun HearBookScreen(
                         scope.launch(Dispatchers.IO) {
                             vm.quiesceAudioTasks()
                             vm.stopAll()
-                            val n = repo.resplitBook(id, defaultTocGroup())
+                            val n = repo.resplitBook(id, TxtParser.defaultTocGroup())
                             vm.clearAudioState()
                             withContext(Dispatchers.Main) {
                                 reloadReads()
@@ -530,22 +581,7 @@ fun HearBookScreen(
                             withContext(Dispatchers.Main) { toast = "已清掉「${b.name}」的音频" }
                         }
                     },
-                    onDelete = { b ->
-                        scope.launch(Dispatchers.IO) {
-                            val err = runCatching {
-                                vm.quiesceAudioTasks()
-                                repo.deleteBook(b.id)
-                                progress.clearBook(b.id)
-                            }.exceptionOrNull()
-                            if (err != null) HearBookLog.error("详情", "删除「${b.name}」失败：$err")
-                            withContext(Dispatchers.Main) {
-                                detailBookId = null
-                                reloadReads()
-                                toast = if (err == null) "已删除「${b.name}」"
-                                else "删除失败：${err.message ?: err.javaClass.simpleName}"
-                            }
-                        }
-                    },
+                    onDelete = { b -> deleteBooksNow(listOf(b)) },
                 )
             }
 
@@ -826,18 +862,6 @@ fun HearBookScreen(
         HearBookImportDialog(
             preview = preview,
             defaultName = importName,
-            groups = tocGroups,
-            onRulesChange = { group ->
-                val tmp = preview.file
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        val again = repo.previewImport(tmp, group = group)
-                        withContext(Dispatchers.Main) { importPreview = again }
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) { toast = "切换规则失败：${e.message}" }
-                    }
-                }
-            },
             onConfirm = { name ->
                 val tmp = preview.file
                 importPreview = null

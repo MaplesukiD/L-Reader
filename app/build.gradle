@@ -56,18 +56,12 @@ android {
         versionCode appVersionCode
         versionName version
 
-        // 只保留 arm64：sherpa-onnx 只提供这一个 ABI，老 32 位设备不装
+        // 仅保留 arm64：sherpa-onnx 只提供这一个 ABI，老 32 位设备不装
         ndk {
             abiFilters 'arm64-v8a'
         }
 
-        ksp {
-            arg("room.schemaLocation", "$projectDir/schemas".toString())
-            arg("room.incremental", "true")
-            arg("room.expandProjection", "true")
-        }
-
-                buildConfigField "long", "BUILD_TIME", buildTime().toString()
+        buildConfigField "long", "BUILD_TIME", buildTime().toString()
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -173,7 +167,6 @@ android {
     }
 
     buildFeatures {
-        viewBinding true
         buildConfig true
         compose true
     }
@@ -191,8 +184,6 @@ dependencies {
 
     // 日志后端：Timber + 环形文件（见 AppLog），替代 logback-android（APK 更小）
     implementation(libs.timber)
-    // slf4j-api 保留：sherpa 等三方库运行时可能直接打 slf4j 日志
-    implementation(libs.slf4j.api)
 
     implementation libs.activityKtx
     implementation libs.bundles.andorid.base
@@ -202,10 +193,6 @@ dependencies {
     implementation libs.kotlinx.serialization.json
 
     implementation(libs.bundles.markwon)
-
-
-    implementation(libs.bundles.room)
-    ksp(libs.roomCompiler)
 
     // 界面/听书设置：DataStore Preferences（老 hearbook_progress SP 自动迁移进来）
     implementation(libs.datastore.preferences)
@@ -238,10 +225,6 @@ implementation(libs.media3.session)
 
 
     implementation(libs.bundles.lifecycle)
-
-    // lib-compose 不再透传：直连使用方自己声明
-    implementation(libs.bundles.compose.floatingx)
-    implementation(libs.localbroadcast)
 
     def composeBom = platform(libs.compose.bom)
 //    def composeBom = platform("dev.chrisbanes.compose:compose-bom:2024.01.00-alpha01")

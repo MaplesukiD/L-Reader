@@ -14,10 +14,15 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.text.SpanStyle
@@ -198,9 +203,14 @@ internal fun HearTopBar(
  * 亮度 null = 跟随系统；方向 0 跟随系统 1 竖屏 2 横屏（见 [AppSettings.orientation]）。
  */
 @Composable
-private fun ReaderWindowEffects(brightness: Float?, orientation: Int, fullscreen: Boolean) {
+private fun ReaderWindowEffects(
+    brightness: Float?,
+    orientation: Int,
+    fullscreen: Boolean,
+    nightMode: Boolean,
+) {
     val view = LocalView.current
-    DisposableEffect(brightness, orientation, fullscreen) {
+    DisposableEffect(brightness, orientation, fullscreen, nightMode) {
         val window = (view.context as? android.app.Activity)?.window ?: return@DisposableEffect onDispose {}
         // 亮度：只改本窗口，退出恢复 -1（跟随系统）
         val attrs = window.attributes
@@ -217,9 +227,13 @@ private fun ReaderWindowEffects(brightness: Float?, orientation: Int, fullscreen
             2 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
-        // 全屏：隐藏状态栏 + 导航栏，下滑手势可临时召回
+        // 全屏与系统栏明暗联动：阅读夜间主题时强制浅色系统栏图标，防止黑字隐身在黑底上
         val controller = WindowCompat.getInsetsController(window, view)
         val oldBehavior = controller.systemBarsBehavior
+        val oldLightStatus = controller.isAppearanceLightStatusBars
+        val oldLightNav = controller.isAppearanceLightNavigationBars
+        controller.isAppearanceLightStatusBars = !nightMode
+        controller.isAppearanceLightNavigationBars = !nightMode
         if (fullscreen) {
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -231,6 +245,8 @@ private fun ReaderWindowEffects(brightness: Float?, orientation: Int, fullscreen
             window.attributes = a
             if (oldOrientation != null) activity?.requestedOrientation = oldOrientation
             controller.systemBarsBehavior = oldBehavior
+            controller.isAppearanceLightStatusBars = oldLightStatus
+            controller.isAppearanceLightNavigationBars = oldLightNav
             if (fullscreen) controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
@@ -262,11 +278,17 @@ internal fun ReaderPane(
     val settingsContext = LocalContext.current
     val settings = remember(settingsContext) { AppSettings.get(settingsContext) }
     val orientation by settings.orientation.collectAsState()
+    val themeIdx by settings.readTheme.collectAsState()
     // 亮度 null = 跟随系统；退出阅读页恢复系统亮度（DisposableEffect 里复位）
     var brightness by rememberSaveable { mutableStateOf<Float?>(null) }
     // 全屏：隐藏状态栏 + 导航栏，退出阅读页恢复
     var fullscreen by rememberSaveable { mutableStateOf(false) }
-    ReaderWindowEffects(brightness = brightness, orientation = orientation, fullscreen = fullscreen)
+    ReaderWindowEffects(
+        brightness = brightness,
+        orientation = orientation,
+        fullscreen = fullscreen,
+        nightMode = themeIdx == 2,
+    )
     // 滚动位置：rememberSaveable 跨旋转保留，listState 用它做初始位置；
     // 流里每章前面多一个标题 item，新流长度 = 段数 + 1，上限按这个钳。
     // 章节切换时 key 变化自动清零（进章定位会再按锚点滚到正确位置）。
@@ -306,7 +328,6 @@ internal fun ReaderPane(
     }
     val lineHeight by settings.lineHeight.collectAsState()
     val paraGap by settings.paraGap.collectAsState()
-    val themeIdx by settings.readTheme.collectAsState()
     val fontIdx by settings.readFont.collectAsState()
     // 倍速从会话读：抽屉里改了这里要跟着变，不再镜像一份
     val speed by vm.speed.collectAsState()
@@ -522,6 +543,7 @@ internal fun ReaderPane(
         bookMeta?.chapters?.map { it.title } ?: emptyList()
     }
     val sleepNow = vm.sleepMinutes.collectAsState()
+    val statusText by vm.status.collectAsState()
     // 组内播放位置：单独一条流，只有抽屉进度滑块订阅，不触发正文重组
 
     val palette = READ_THEMES[themeIdx.coerceIn(0, READ_THEMES.size - 1)]
@@ -608,17 +630,6 @@ internal fun ReaderPane(
     // 用户一手动翻页/滚动就关掉，避免用户往回翻页查看时被朗读进度拽回去
     var followOk by remember { mutableStateOf(false) }
 
-    // 滚动/翻页后，旧段落的布局注册就是脏数据（root 坐标还是滚走前的位置），
-    // 长按命中会按 y 坐标找到已滚走的段落 → 选区/划线整体偏移。
-    // 这里在滚动/翻页时清掉，可见内容会通过 onGloballyPositioned/onTextLayout 重新注册
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .collect { blockLayouts.clear() }
-    }
-    LaunchedEffect(pagerPage.first) {
-        blockLayouts.clear()
-    }
-
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             if (scrolling && !autoScrolling) {
@@ -692,7 +703,9 @@ internal fun ReaderPane(
     val curGroupRange = if (play.chapter == reader.chapter) reader.groups.getOrNull(play.curGroup) else null
 
     // ===== 流式页数：分页测量器 / 视口 / 章页数表 =====
+    // 前台 PagedReader 与后台预分页各用独立 TextMeasurer，避免并发读写内部 LruCache
     val measurer = rememberTextMeasurer()
+    val prefetchMeasurer = rememberTextMeasurer()
     var viewportW by remember { mutableStateOf(0f) }
     var viewportH by remember { mutableStateOf(0f) }
 
@@ -706,6 +719,10 @@ internal fun ReaderPane(
         onDispose { vm.volumeKeysArmed = false }
     }
 
+    // 选区激活时按返回先清选区，不直接退出阅读页
+    androidx.activity.compose.BackHandler(enabled = selectionActive) {
+        clearSelection()
+    }
     // 滚动模式音量键翻页：一次滚一屏（分页模式由 PagedReader 自己消费同一份请求）
     LaunchedEffect(isPaged) {
         if (isPaged) return@LaunchedEffect
@@ -713,7 +730,6 @@ internal fun ReaderPane(
             runCatching { listState.scrollBy(dir * viewportH) }
         }
     }
-    val pageCountTick by vm.pageCountTick.collectAsState()
     // 本章页数入表 + 通知页脚刷新
     val onChapterPageCount: (Int) -> Unit = { count ->
         if (count > 0) {
@@ -731,6 +747,7 @@ internal fun ReaderPane(
         val w = viewportW
         val h = viewportH
         val gapPx = with(densityNow) { paraGap.dp.toPx() }
+        val rules = vm.replaceRules()
         withContext(Dispatchers.Default) {
             val styles = paginateStyles(fontSize, lineHeight, fontFamily)
             // 只预排当前章和下一章：页脚估算已经够用，不必每次重排 4 章
@@ -739,18 +756,21 @@ internal fun ReaderPane(
             for (i in from..to) {
                 if (ChapterPages.has(bookId, i)) continue
                 val ch = vm.readChapterForPrefetch(bookId, i) ?: continue
-                val (sents, paras) = TxtParser.splitByParagraph(ch.content)
-                // 标题也要传：标题占预算，漏传会导致预排页数比实际多。
-                // 标题用 splitChapterTitle 处理过，和正文 PagedReader 传的必须完全一致，
-                // 否则 key 对不上，预排的结果进不了缓存、等于白算。
-                val title = splitChapterTitle(ch.title)
+                // 与 BookOpener/PagedReader 共用同一替换规则解析口径，保证 PagerCache key 一致
+                val parsed = ChapterLoader.parse(
+                    ch.title, ch.content,
+                    b.firstGroupSize.takeIf { it > 0 } ?: 120,
+                    b.groupSize.takeIf { it > 0 } ?: 400,
+                    rules,
+                )
+                val title = splitChapterTitle(parsed.title)
                 val key = PagerCache.key(
-                    i, sents, paras, fontSize, lineHeight, paraGap,
+                    i, parsed.sentences, parsed.paragraphs, fontSize, lineHeight, paraGap,
                     fontFamily, w.toInt(), h.toInt(), title,
                 )
                 val pages = PagerCache.getOrPut(key) {
                     paginate(
-                        sentences = sents, paras = paras, measurer = measurer,
+                        sentences = parsed.sentences, paras = parsed.paragraphs, measurer = prefetchMeasurer,
                         styleHead = styles.head, styleBody = styles.body,
                         widthPx = w, heightPx = h, blockGapPx = gapPx,
                         title = title,
@@ -861,7 +881,7 @@ internal fun ReaderPane(
             if (a.chapter != reader.chapter) return@forEach
             val depth = overlapDepth(a, annotations)
             posRangesInParas(a.start, a.end, paras, reader.sentences).forEach { (pi, r) ->
-                m.getOrPut(pi) { mutableListOf() }.add(Triple(r.first, r.last, depth))
+                m.getOrPut(pi) { mutableListOf() }.add(Triple(r.first, r.exclusiveEnd(), depth))
             }
         }
         m
@@ -906,58 +926,63 @@ internal fun ReaderPane(
         }
     }
 
+    fun addBookmarkAtCurrent() {
+        val bmPlaying = play.chapter == reader.chapter && playingSentence >= 0
+        val bmChapter = if (isPaged || bmPlaying) reader.chapter else streamChapter
+        val bmSents = if (bmChapter == reader.chapter) reader.sentences
+        else streamData?.takeIf { it.chapter == bmChapter }?.sentences ?: reader.sentences
+        val sent = posInChapter.coerceIn(0, (bmSents.size - 1).coerceAtLeast(0))
+        val off = bmSents.take(sent).sumOf { it.length }
+        val snip = bmSents.getOrNull(sent).orEmpty()
+        paneScope.launch {
+            progress.addBookmark(
+                bookId,
+                HearBookmark(bmChapter, off, snip, System.currentTimeMillis()),
+            )
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(context, "已添加书签", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    /** 长按正文：听书模式直跳到该段朗读，阅读模式高亮整句并唤出上下角标 */
+    fun handleLongPress(paraIdx: Int, absChar: Int) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (hearMode) {
+            val targetSent = sentenceIndexAt(paraIdx, absChar, paras, reader.sentences)
+            vm.playFromSentence(targetSent)
+            followOk = true
+            lastCentered = -1
+            android.widget.Toast.makeText(
+                context,
+                "从第 ${paraIdx + 1} 段开始朗读",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            val (lo, hi) = sentenceSelectionAt(paraIdx, absChar, paras, reader.sentences)
+            selStart = lo
+            selEnd = hi
+        }
+    }
+
+    androidx.activity.compose.BackHandler(enabled = sheetOpen) {
+        sheetOpen = false
+    }
+
     Box(Modifier.fillMaxSize().background(palette.bg)) {
         Column(Modifier.fillMaxSize()) {
-            // 顶部工具栏：常驻显示，和正文之间留出间距
-            Row(
-                Modifier
+            // 沉浸式阅读页头：仅静默展示当前章名（无多余固定图标按钮，点中心再唤出操作栏）
+            Text(
+                text = headerTitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.sub.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "返回目录",
-                        tint = palette.sub
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    // 页头只留章节名（编号与名字之间空一格），进度信息看页脚
-                    Text(
-                        headerTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = {
-                    // 在当前位置钉一个书签：读到哪钉到哪，回目录"书签"tab可跳回
-                    // （滚动模式跟可见章走，分页/跟读跟打开章走）
-                    val bmPlaying = play.chapter == reader.chapter && playingSentence >= 0
-                    val bmChapter = if (isPaged || bmPlaying) reader.chapter else streamChapter
-                    val bmSents = if (bmChapter == reader.chapter) reader.sentences
-                    else streamData?.takeIf { it.chapter == bmChapter }?.sentences ?: reader.sentences
-                    val sent = posInChapter.coerceIn(0, (bmSents.size - 1).coerceAtLeast(0))
-                    val off = bmSents.take(sent).sumOf { it.length }
-                    val snip = bmSents.getOrNull(sent).orEmpty()
-                    paneScope.launch {
-                        progress.addBookmark(
-                            bookId,
-                            HearBookmark(bmChapter, off, snip, System.currentTimeMillis()),
-                        )
-                        withContext(Dispatchers.Main) {
-                            android.widget.Toast.makeText(context, "已添加书签", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }) {
-                    Icon(Icons.Rounded.BookmarkBorder, "加书签", tint = palette.sub)
-                }
-                IconButton(onClick = { showSearch = true }) {
-                    Icon(Icons.Rounded.Search, "书内搜索", tint = palette.sub)
-                }
-            }
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 2.dp),
+            )
 
             val showPager = isPaged
             if (showPager) {
@@ -966,7 +991,7 @@ internal fun ReaderPane(
                     // 新章页数更少时就越界 → 空白/半屏无字
                     androidx.compose.runtime.key(reader.chapter, jumpTick) {
                         PagedReader(
-                        chapter = reader.chapter,
+                        chapter = progressChapter,
                         sentences = reader.sentences,
                         paragraphs = reader.paragraphs,
                         fontSize = fontSize,
@@ -985,10 +1010,11 @@ internal fun ReaderPane(
                         startAtEnd = reader.atEnd,
                         onCenterTap = { sheetOpen = true },
                         onLongPress = { paraIdx, absChar ->
-                            // 长按 = 从按下那个字开始选（两端手柄出现，可拖）
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            selStart = TextPos(paraIdx, absChar)
-                            selEnd = TextPos(paraIdx, absChar)
+                            handleLongPress(paraIdx, absChar)
+                        },
+                        onPageLayouts = { layoutsMap ->
+                            blockLayouts.clear()
+                            blockLayouts.putAll(layoutsMap)
                         },
                         // 听书跟读：朗读翻出当前页时自动翻页；用户手动翻页后暂停跟读
                         followPlaying = playingHere && followOk,
@@ -1170,6 +1196,9 @@ internal fun ReaderPane(
                     val playingSentenceState = rememberUpdatedState(curSentence)
                     var rootPos by remember(pi) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
+                    DisposableEffect(pi, reader.chapter) {
+                        onDispose { blockLayouts.remove(pi) }
+                    }
                     Text(
                         text = paraText,
                         modifier = Modifier
@@ -1190,49 +1219,53 @@ internal fun ReaderPane(
                             .pointerInput(range.first, range.last, hearMode, readMode) {
                                 detectTapGestures(
                                     onTap = { pos ->
-                                        // 中间区域单击调抽屉（阅读 / 听书都一样）。
                                         // 有选区时最上层的选区浮层会吞掉点击，到不了这里
                                         val frac =
                                             if (size.width > 0) pos.x / size.width else 0.5f
-                                        // 左 30% / 中 40% / 右 30%，和分页模式保持一致
-                                        if (frac > 0.30f && frac < 0.70f) {
-                                            // 听书时点到正在念的那句 = 从该句重播，不弹抽屉
-                                            val tapped = runCatching {
-                                                val lr = layout ?: return@runCatching -1
-                                                val off = lr.getOffsetForPosition(pos)
-                                                    .coerceIn(0, (lr.layoutInput.text.length - 1).coerceAtLeast(0))
-                                                var acc = 0
-                                                var si = range.first
-                                                for (s in range) {
-                                                    val len = reader.sentences.getOrNull(s)?.length ?: 0
-                                                    if (off < acc + len) {
+                                        when {
+                                            frac < 0.25f -> paneScope.launch {
+                                                val dist = if (viewportH > 0f) viewportH * 0.78f else 600f
+                                                runCatching { listState.animateScrollBy(-dist) }
+                                            }
+                                            frac > 0.75f -> paneScope.launch {
+                                                val dist = if (viewportH > 0f) viewportH * 0.78f else 600f
+                                                runCatching { listState.animateScrollBy(dist) }
+                                            }
+                                            else -> {
+                                                // 听书时点到正在念的那句 = 从该句重播，其余点中间唤出菜单
+                                                val tapped = runCatching {
+                                                    val lr = layout ?: return@runCatching -1
+                                                    val off = lr.getOffsetForPosition(pos)
+                                                        .coerceIn(0, (lr.layoutInput.text.length - 1).coerceAtLeast(0))
+                                                    var acc = 0
+                                                    var si = range.first
+                                                    for (s in range) {
+                                                        val len = reader.sentences.getOrNull(s)?.length ?: 0
+                                                        if (off < acc + len) {
+                                                            si = s
+                                                            break
+                                                        }
+                                                        acc += len
                                                         si = s
-                                                        break
                                                     }
-                                                    acc += len
-                                                    si = s
+                                                    si
+                                                }.getOrDefault(-1)
+                                                if (hearMode && playingHereState.value && tapped >= 0 &&
+                                                    tapped == playingSentenceState.value
+                                                ) {
+                                                    vm.playFromSentence(tapped)
+                                                } else {
+                                                    sheetOpen = true
                                                 }
-                                                si
-                                            }.getOrDefault(-1)
-                                            if (hearMode && playingHereState.value && tapped >= 0 &&
-                                                tapped == playingSentenceState.value
-                                            ) {
-                                                vm.playFromSentence(tapped)
-                                            } else {
-                                                sheetOpen = true
                                             }
                                         }
                                     },
                                     onLongPress = { pos ->
-                                        // 几何计算全部防御：拿不到位置就算了，绝不能崩
                                         runCatching {
                                             val lr = layout ?: return@runCatching
-                                            // 段内字符偏移即选区位置（滚动模式一块就是整段）
                                             val abs = lr.getOffsetForPosition(pos)
                                                 .coerceIn(0, lr.getLineEnd(lr.lineCount - 1))
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            selStart = TextPos(pi, abs)
-                                            selEnd = TextPos(pi, abs)
+                                            handleLongPress(pi, abs)
                                         }
                                     }
                                 )
@@ -1245,7 +1278,7 @@ internal fun ReaderPane(
                         },
                     )
                     } else if (item is StreamItem.Para) {
-                        // 相邻章段落：纯展示，不高亮不选区（点中间可开抽屉）
+                        // 相邻章段落：纯展示，不高亮不选区（点中间可开菜单，点左右平滑翻滚）
                         val sc = stream.firstOrNull { it.chapter == item.chapter }
                         val text = remember(item, sc) {
                             buildString {
@@ -1262,7 +1295,17 @@ internal fun ReaderPane(
                                         onTap = { pos ->
                                             val frac =
                                                 if (size.width > 0) pos.x / size.width else 0.5f
-                                            if (frac > 0.30f && frac < 0.70f) sheetOpen = true
+                                            when {
+                                                frac < 0.25f -> paneScope.launch {
+                                                    val dist = if (viewportH > 0f) viewportH * 0.78f else 600f
+                                                    runCatching { listState.animateScrollBy(-dist) }
+                                                }
+                                                frac > 0.75f -> paneScope.launch {
+                                                    val dist = if (viewportH > 0f) viewportH * 0.78f else 600f
+                                                    runCatching { listState.animateScrollBy(dist) }
+                                                }
+                                                else -> sheetOpen = true
+                                            }
                                         }
                                     )
                                 },
@@ -1292,6 +1335,33 @@ internal fun ReaderPane(
                 pageText = "${footerPages.first}/${footerPages.second}",
                 color = palette.text,
             )
+        }
+
+        // 听书状态提示胶囊：引擎加载中 / 音频生成等待 / 错误时反馈，抽屉关闭后仍可见
+        val isTtsErr = statusText.contains("失败") || statusText.contains("出错") ||
+            statusText.contains("不可用") || statusText.contains("缺失")
+        if (hearMode && !sheetOpen && (play.preparing || isTtsErr)) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (isTtsErr) MaterialTheme.colorScheme.errorContainer
+                else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                tonalElevation = 2.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 34.dp, start = 24.dp, end = 24.dp)
+                    .clickable { sheetOpen = true },
+            ) {
+                Text(
+                    text = statusText.ifEmpty { "正在准备音频…" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isTtsErr) MaterialTheme.colorScheme.onErrorContainer
+                    else MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
         }
 
         // ===== 选区浮层 + 操作条 =====
@@ -1362,7 +1432,7 @@ internal fun ReaderPane(
                 onUnderline = {
                     val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
                     val an = HearAnnotation(
-                        chapter = reader.chapter,
+                        chapter = progressChapter,
                         startParagraph = lo.paragraph, startChar = lo.char,
                         endParagraph = hi.paragraph, endChar = hi.char,
                         text = selText,
@@ -1403,178 +1473,264 @@ internal fun ReaderPane(
                     clearSelection()
                 },
                 onPlayFrom = {
-                    // 从选区起点所在的第一句开始播
-                    val si = paras.getOrNull(s0.paragraph)?.first ?: 0
+                    val lo = if (s0 <= e0) s0 else e0
+                    val si = sentenceIndexAt(lo.paragraph, lo.char, paras, reader.sentences)
+                    if (!hearMode) onHearMode(true)
                     vm.playFromSentence(si)
                     clearSelection()
                 },
                 onCancel = { clearSelection() },
             )
         }
-    }
 
-    // 抽屉进度条：上 = 本章（拖动松手跳句），下 = 全书（拖动松手可跨章跳）。
-    // UI 搬进抽屉，状态与落盘/防抖逻辑留在正文；拖动中只预览位置，松手才真正 seek。
-    val chapterChars = bookMeta?.chapters?.map { it.chars } ?: emptyList()
-    val bookFrac = if (totalChars > 0) readChars.toFloat() / totalChars else 0f
-    val scrubLabel = when {
-        scrubBook != null -> {
-            val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, scrubBook!!)
-            val t = bookMeta?.chapters?.getOrNull(ch)?.title?.take(10).orEmpty()
-            "第${ch + 1}章 $t"
+        // ===== 阅读器沉浸式菜单浮层（顶栏 + 底部面板联动动画，不挤压正文导致重排）=====
+        val chapterChars = bookMeta?.chapters?.map { it.chars } ?: emptyList()
+        val bookFrac = if (totalChars > 0) readChars.toFloat() / totalChars else 0f
+        val scrubLabel = when {
+            scrubBook != null -> {
+                val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, scrubBook!!)
+                val t = bookMeta?.chapters?.getOrNull(ch)?.title?.take(10).orEmpty()
+                "第${ch + 1}章 $t"
+            }
+            scrubChapter != null -> "第${reader.chapter + 1}章 ${(scrubChapter!! * 100).toInt()}%"
+            else -> null
         }
-        scrubChapter != null -> "第${reader.chapter + 1}章 ${(scrubChapter!! * 100).toInt()}%"
-        else -> null
-    }
 
-    if (sheetOpen) {
-        // 播放位置只在抽屉打开时订阅：正文不为 4Hz 位置刷新买单
-        val positionMs by vm.positionMs.collectAsState()
-        val sleepModeVal by vm.sleepMode.collectAsState()
-        // 睡眠档位：分钟 → 本章完 → 本段完 → 关，点一下切一档
-        val lastSentence = (reader.sentences.size - 1).coerceAtLeast(0)
-        fun cycleSleep() {
-            when {
-                sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value == 15 -> vm.setSleepTimer(30)
-                sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value == 30 -> vm.setSleepTimer(60)
-                sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value >= 60 -> vm.sleepAtChapterEnd()
-                sleepModeVal == SleepTimer.SleepMode.CHAPTER_END -> vm.sleepAtGroupEnd(play.curGroup)
-                else -> if (sleepModeVal == SleepTimer.SleepMode.GROUP_END) vm.setSleepTimer(0)
-                else vm.setSleepTimer(15)
+        if (sheetOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { sheetOpen = false }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = sheetOpen,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 4.dp,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { sheetOpen = false; onBack() }) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "返回目录",
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = headerTitle.ifEmpty { bookMeta?.name.orEmpty() },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${if (hearMode) "听书模式" else "阅读模式"} · 第 ${progressChapter + 1}/${totalChapters.coerceAtLeast(1)} 章",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    IconButton(onClick = { addBookmarkAtCurrent() }) {
+                        Icon(Icons.Rounded.BookmarkBorder, contentDescription = "加书签")
+                    }
+                    IconButton(onClick = { sheetOpen = false; showSearch = true }) {
+                        Icon(Icons.Rounded.Search, contentDescription = "书内搜索")
+                    }
+                }
             }
         }
-        val sleepLabel = when (sleepModeVal) {
-            SleepTimer.SleepMode.MINUTES -> if (sleepNow.value > 0) "${sleepNow.value}分" else "睡眠"
-            SleepTimer.SleepMode.CHAPTER_END -> "本章完"
-            SleepTimer.SleepMode.GROUP_END -> "本段完"
-            else -> "睡眠"
-        }
-        ReaderDrawer(
-            hearMode = hearMode,
-            readMode = readMode,
-            nightMode = themeIdx == 2,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            themeIdx = themeIdx,
-            fontIdx = fontIdx,
-            fontPath = fontPath,
-            speed = speed,
-            autoPage = autoPage,
-            autoPageSec = autoPageSec,
-            autoScrollSpeed = autoScrollSpeed,
-            skipBrackets = skipBrackets,
-            chapter = reader.chapter,
-            chapterTitles = chapterTitles,
-            playing = play.playing,
-            sleepLabel = sleepLabel,
-            play = play,
-            positionMs = positionMs,
-            onDismiss = { sheetOpen = false },
-            onFontSize = { v -> settings.setFontSize(v) },
-            onLineHeight = { v -> settings.setLineHeight(v) },
-            paraGap = paraGap,
-            onParaGap = { v -> settings.setParaGap(v) },
-            onTheme = { v -> settings.setReadTheme(v) },
-            onFont = { v -> settings.setReadFont(v) },
-            onFontPath = { p -> settings.setFontPath(p) },
-            onReadMode = { v -> settings.setReadMode(v) },
-            onHearMode = onHearMode,
-            onSpeed = { vm.setSpeed(it) },
-            onAutoPage = { v -> settings.setAutoPage(v) },
-            onAutoPageSec = { v -> settings.setAutoPageSec(v) },
-            onAutoScrollSpeed = { v -> settings.setAutoScrollSpeed(v) },
-            onOpenChapters = {
-                sheetOpen = false
-                vm.closeReader()
-            },
-            onSeekChapter = { ch ->
-                vm.open(
-                    ch,
-                    if (hearMode) HearBookSession.OpenIntent.Listen()
-                    else HearBookSession.OpenIntent.Read(),
-                )
-            },
-            onTogglePlay = { vm.togglePlayPause() },
-            onSleepNext = { cycleSleep() },
-            onSkipBrackets = { v ->
-                settings.setSkipBrackets(v)
-                vm.onAudioOptionChanged()
-            },
-            onPrevChapter = { vm.prevChapter() },
-            onNextChapter = { vm.nextChapter() },
-            onPrevSentence = {
-                if (play.chapter == reader.chapter) {
-                    vm.playFromSentence((playingSentence - 1).coerceIn(0, lastSentence))
+
+        AnimatedVisibility(
+            visible = sheetOpen,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            // 播放位置只在菜单打开时订阅：正文不为 4Hz 位置刷新买单
+            val positionMs by vm.positionMs.collectAsState()
+            val sleepModeVal by vm.sleepMode.collectAsState()
+            val lastSentence = (reader.sentences.size - 1).coerceAtLeast(0)
+            fun cycleSleep() {
+                when {
+                    sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value == 15 -> vm.setSleepTimer(30)
+                    sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value == 30 -> vm.setSleepTimer(60)
+                    sleepModeVal == SleepTimer.SleepMode.MINUTES && sleepNow.value >= 60 -> vm.sleepAtChapterEnd()
+                    sleepModeVal == SleepTimer.SleepMode.CHAPTER_END -> vm.sleepAtGroupEnd(play.curGroup)
+                    else -> if (sleepModeVal == SleepTimer.SleepMode.GROUP_END) vm.setSleepTimer(0)
+                    else vm.setSleepTimer(15)
                 }
-            },
-            onNextSentence = {
-                if (play.chapter == reader.chapter) {
-                    vm.playFromSentence((playingSentence + 1).coerceIn(0, lastSentence))
-                }
-            },
-            onNightToggle = {
-                settings.setReadTheme(if (themeIdx == 2) 0 else 2)
-            },
-            onSeekTo = { group, offset -> vm.seekTo(group, offset) },
-            chapterFraction = scrubChapter ?: withinChapter,
-            bookFraction = scrubBook ?: bookFrac,
-            chapterChars = chapterChars,
-            scrubLabel = scrubLabel,
-            onChapterScrub = { v ->
-                if (scrubChapter == null) holdAnchor = true
-                scrubChapter = v
-            },
-            onChapterScrubEnd = {
-                val frac = scrubChapter
-                scrubChapter = null
-                if (frac != null) {
-                    val sent = (frac * reader.sentences.size).toInt()
-                        .coerceIn(0, maxOf(0, reader.sentences.size - 1))
-                    seekToSentence(sent)
-                }
-            },
-            onBookScrub = { v ->
-                if (scrubBook == null) holdAnchor = true
-                scrubBook = v
-            },
-            onBookScrubEnd = {
-                val frac = scrubBook
-                scrubBook = null
-                if (frac != null && chapterChars.isNotEmpty()) {
-                    val (ch, off) = ReadingProgress.locateBookPosition(chapterChars, frac)
-                    paneScope.launch {
-                        if (ch == reader.chapter) {
-                            seekToSentence(ReadingProgress.sentenceAtOffset(reader.sentences, off))
-                        } else {
-                            vm.jumpToOffset(
-                                ch, off,
-                                if (hearMode) HearBookSession.OpenIntent.Listen()
-                                else HearBookSession.OpenIntent.Read(),
-                            )
+            }
+            val sleepLabel = when (sleepModeVal) {
+                SleepTimer.SleepMode.MINUTES -> if (sleepNow.value > 0) "${sleepNow.value}分" else "睡眠"
+                SleepTimer.SleepMode.CHAPTER_END -> "本章完"
+                SleepTimer.SleepMode.GROUP_END -> "本段完"
+                else -> "睡眠"
+            }
+            Surface(
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 4.dp,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                ReaderDrawerContent(
+                    hearMode = hearMode,
+                    readMode = readMode,
+                    nightMode = themeIdx == 2,
+                    fontSize = fontSize,
+                    lineHeight = lineHeight,
+                    themeIdx = themeIdx,
+                    fontIdx = fontIdx,
+                    fontPath = fontPath,
+                    speed = speed,
+                    autoPage = autoPage,
+                    autoPageSec = autoPageSec,
+                    autoScrollSpeed = autoScrollSpeed,
+                    skipBrackets = skipBrackets,
+                    chapter = progressChapter,
+                    chapterTitles = chapterTitles,
+                    chapterFraction = scrubChapter ?: withinChapter,
+                    bookFraction = scrubBook ?: bookFrac,
+                    chapterChars = chapterChars,
+                    scrubLabel = scrubLabel,
+                    onChapterScrub = { v ->
+                        if (scrubChapter == null) holdAnchor = true
+                        scrubChapter = v
+                    },
+                    onChapterScrubEnd = {
+                        val frac = scrubChapter
+                        scrubChapter = null
+                        if (frac != null) {
+                            val sent = (frac * reader.sentences.size).toInt()
+                                .coerceIn(0, maxOf(0, reader.sentences.size - 1))
+                            seekToSentence(sent)
                         }
-                    }
-                }
-            },
-            brightness = brightness,
-            onBrightness = { brightness = it },
-            orientation = orientation,
-            onOrientation = { v -> settings.setOrientation(v) },
-            fullscreen = fullscreen,
-            onFullscreen = { fullscreen = it },
-            script = bookMeta?.script ?: ScriptConverter.ORIG,
-            onScript = { v ->
-                paneScope.launch {
-                    vm.switchScript(bookId, v)
-                    withContext(Dispatchers.Main) {
-                        android.widget.Toast.makeText(
-                            context,
-                            "已切换为${ScriptConverter.label(v)}，旧划线位置可能轻微漂移",
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                }
-            },
-        )
+                    },
+                    onBookScrub = { v ->
+                        if (scrubBook == null) holdAnchor = true
+                        scrubBook = v
+                    },
+                    onBookScrubEnd = {
+                        val frac = scrubBook
+                        scrubBook = null
+                        if (frac != null && chapterChars.isNotEmpty()) {
+                            val (ch, off) = ReadingProgress.locateBookPosition(chapterChars, frac)
+                            paneScope.launch {
+                                if (ch == reader.chapter) {
+                                    seekToSentence(ReadingProgress.sentenceAtOffset(reader.sentences, off))
+                                } else {
+                                    vm.jumpToOffset(
+                                        ch, off,
+                                        if (hearMode) HearBookSession.OpenIntent.Listen()
+                                        else HearBookSession.OpenIntent.Read(),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    playing = play.playing,
+                    sleepLabel = sleepLabel,
+                    play = play,
+                    positionMs = positionMs,
+                    onFontSize = { v -> settings.setFontSize(v) },
+                    onLineHeight = { v -> settings.setLineHeight(v) },
+                    paraGap = paraGap,
+                    onParaGap = { v -> settings.setParaGap(v) },
+                    onTheme = { v -> settings.setReadTheme(v) },
+                    onFont = { v -> settings.setReadFont(v) },
+                    onFontPath = { p -> settings.setFontPath(p) },
+                    onReadMode = { v -> settings.setReadMode(v) },
+                    onHearMode = onHearMode,
+                    onSpeed = { vm.setSpeed(it) },
+                    onAutoPage = { v -> settings.setAutoPage(v) },
+                    onAutoPageSec = { v -> settings.setAutoPageSec(v) },
+                    onAutoScrollSpeed = { v -> settings.setAutoScrollSpeed(v) },
+                    onOpenChapters = {
+                        sheetOpen = false
+                        vm.closeReader()
+                    },
+                    onSeekChapter = { ch ->
+                        vm.open(
+                            ch,
+                            if (hearMode) HearBookSession.OpenIntent.Listen()
+                            else HearBookSession.OpenIntent.Read(),
+                        )
+                    },
+                    onTogglePlay = { vm.togglePlayPause() },
+                    onSleepNext = { cycleSleep() },
+                    onSkipBrackets = { v ->
+                        settings.setSkipBrackets(v)
+                        vm.onAudioOptionChanged()
+                    },
+                    onPrevChapter = { vm.prevChapter() },
+                    onNextChapter = { vm.nextChapter() },
+                    onPrevSentence = {
+                        if (play.chapter == reader.chapter) {
+                            vm.playFromSentence((playingSentence - 1).coerceIn(0, lastSentence))
+                        }
+                    },
+                    onNextSentence = {
+                        if (play.chapter == reader.chapter) {
+                            vm.playFromSentence((playingSentence + 1).coerceIn(0, lastSentence))
+                        }
+                    },
+                    onNightToggle = {
+                        settings.setReadTheme(if (themeIdx == 2) 0 else 2)
+                    },
+                    onSeekTo = { group, offset -> vm.seekTo(group, offset) },
+                    brightness = brightness,
+                    onBrightness = { brightness = it },
+                    orientation = orientation,
+                    onOrientation = { v -> settings.setOrientation(v) },
+                    fullscreen = fullscreen,
+                    onFullscreen = { fullscreen = it },
+                    script = bookMeta?.script ?: ScriptConverter.ORIG,
+                    statusText = statusText,
+                    onScript = { v ->
+                        paneScope.launch {
+                            vm.switchScript(bookId, v)
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "已切换为${ScriptConverter.label(v)}，旧划线位置可能轻微漂移",
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                    },
+                )
+            }
+        }
     }
 
     if (showSearch) {
@@ -1582,7 +1738,7 @@ internal fun ReaderPane(
         if (bk != null) {
             HearBookSearchDialog(
                 book = bk,
-                chapter = reader.chapter,
+                chapter = progressChapter,
                 chapterSentences = reader.sentences,
                 onDismiss = { showSearch = false },
                 onJump = { ch, sent ->
@@ -1620,7 +1776,7 @@ internal fun ReaderPane(
     }
 }
 
-/** 选区操作条：划线 / 书签 / 复制 / 从此播 / 取消 */
+/** 选区操作条：所有操作平铺可见（不再藏在横向滚动边缘外） */
 @Composable
 internal fun SelectionActionBar(
     charCount: Int,
@@ -1636,46 +1792,67 @@ internal fun SelectionActionBar(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 4.dp,
-        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+        shape = RoundedCornerShape(18.dp),
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(
-                "已选 $charCount 字（拖两端手柄可调整）",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "已选 $charCount 字 · 拖动首尾角标微调",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "取消",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClickLabel = "取消", role = Role.Button, onClick = onCancel)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                SelAction("划线", onUnderline)
-                SelAction("书签", onBookmark)
-                SelAction("复制", onCopy)
-                SelAction("分享", onShare)
-                SelAction("全选", onSelectAll)
-                if (hearMode) SelAction("从此播", onPlayFrom)
-                SelAction("取消", onCancel)
+                SelAction("划线", onUnderline, Modifier.weight(1f))
+                SelAction("复制", onCopy, Modifier.weight(1f))
+                SelAction("书签", onBookmark, Modifier.weight(1f))
+                SelAction("从这听", onPlayFrom, Modifier.weight(1f))
+                SelAction("全选", onSelectAll, Modifier.weight(1f))
+                SelAction("分享", onShare, Modifier.weight(1f))
             }
         }
     }
 }
 
 @Composable
-internal fun SelAction(text: String, onClick: () -> Unit) {
+internal fun SelAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
+        modifier = modifier
+            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClickLabel = text, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = text }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
     ) {
         Text(
             text,

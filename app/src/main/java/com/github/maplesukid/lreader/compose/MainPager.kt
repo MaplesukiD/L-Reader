@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.BottomAppBarScrollBehavior
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
@@ -44,11 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.github.maplesukid.lreader.hearbook.HearBookViewModel
-import com.github.maplesukid.compose.widgets.ControlBottomBarVisibility
-import com.github.maplesukid.compose.widgets.rememberA11TouchEnabled
 import com.github.maplesukid.lreader.compose.settings.OtherSettingsScreen
 import com.github.maplesukid.lreader.hearbook.HearBookAudioScreen
 import com.github.maplesukid.lreader.hearbook.HearBookLogScreen
@@ -89,11 +91,6 @@ fun MainPager() {
     androidx.activity.compose.BackHandler(enabled = subPage != SettingsSubPage.NONE) {
         subPage = SettingsSubPage.NONE
     }
-
-    val a11yTouchEnabled = rememberA11TouchEnabled()
-    // 底栏不再跟随滚动伸缩
-    val scrollBehavior = BottomAppBarDefaults.exitAlwaysScrollBehavior(canScroll = { false })
-    ControlBottomBarVisibility(a11yTouchEnabled, scrollBehavior)
 
     // 页面路由：书架 / 目录 / 加载中 / 正文。底栏显隐只看它
     val route by vm.uiState
@@ -152,29 +149,54 @@ fun MainPager() {
             if (subPage != SettingsSubPage.NONE) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.fillMaxSize()) {
-                        // 返回键占独立一行，不再浮动叠在页面标题上
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = { subPage = SettingsSubPage.NONE }) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "返回",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                        // ReplaceRuleScreen 自带 HearTopBar（含 statusBarsPadding 与返回键），避免双顶栏
+                        if (subPage != SettingsSubPage.RULES) {
+                            val subTitle = when (subPage) {
+                                SettingsSubPage.LOGS -> "运行日志"
+                                SettingsSubPage.QUEUE -> "生成队列"
+                                SettingsSubPage.AUDIO -> "章节音频管理"
+                                SettingsSubPage.APP -> "应用与帮助"
+                                else -> ""
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                tonalElevation = 2.dp,
+                            ) {
+                                Column {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .statusBarsPadding()
+                                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        IconButton(onClick = { subPage = SettingsSubPage.NONE }) {
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "返回设置",
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                        Text(
+                                            text = subTitle,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    )
+                                }
                             }
                         }
-                        Box(Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f).navigationBarsPadding()) {
                             when (subPage) {
                                 SettingsSubPage.LOGS -> HearBookLogScreen()
                                 SettingsSubPage.QUEUE -> HearBookQueueScreen()
                                 SettingsSubPage.AUDIO -> HearBookAudioScreen()
                                 // OtherSettingsScreen 是 ColumnScope 扩展
-                                SettingsSubPage.APP -> Column { OtherSettingsScreen() }
+                                SettingsSubPage.APP -> Column(Modifier.verticalScroll(rememberScrollState())) { OtherSettingsScreen() }
                                 SettingsSubPage.RULES -> ReplaceRuleScreen(onBack = { subPage = SettingsSubPage.NONE })
                             }
                         }

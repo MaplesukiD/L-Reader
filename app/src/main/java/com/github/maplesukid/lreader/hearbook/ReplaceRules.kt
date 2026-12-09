@@ -64,9 +64,17 @@ object ReplaceRules {
         true
     }.getOrDefault(false)
 
+    private val regexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+    private fun compiledRegex(pattern: String): Regex? =
+        regexCache[pattern] ?: runCatching { Regex(pattern) }.getOrNull()?.also {
+            if (regexCache.size > 256) regexCache.clear()
+            regexCache[pattern] = it
+        }
+
     /**
      * 按 sort/id 排序依次执行；关掉的、scope 不对的跳过；
-     * 入库时已校验，万一有漏网的坏正则这里跳过不炸。
+     * 编译与替换均用 runCatching 兜底，防止 replacement 含 `$` 或尾随 `\` 触发崩溃。
      */
     fun apply(text: String, scope: String, rules: List<ReplaceRule>): String {
         if (text.isEmpty() || rules.isEmpty()) return text
@@ -74,8 +82,8 @@ object ReplaceRules {
         for (r in rules.sortedWith(compareBy({ it.sort }, { it.id }))) {
             if (!r.enabled) continue
             if (r.scope != SCOPE_ALL && r.scope != scope) continue
-            val re = runCatching { Regex(r.pattern) }.getOrNull() ?: continue
-            out = re.replace(out, r.replacement)
+            val re = compiledRegex(r.pattern) ?: continue
+            out = runCatching { re.replace(out, r.replacement) }.getOrDefault(out)
         }
         return out
     }

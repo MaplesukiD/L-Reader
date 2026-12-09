@@ -93,31 +93,23 @@ fun HearBookLogScreen() {
     val shown = if (onlyError) lines.filter { isErrorLine(it) } else lines
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        // ---------------- 标题栏 ----------------
+        // ---------------- 状态统计与分享栏 ----------------
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "日志",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    if (loading) "正在读取…"
-                    else "共 ${lines.size} 行 · $errorCount 条错误" +
-                        if (crashText != null) " · 有崩溃记录" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                if (loading) "正在读取…"
+                else "共 ${lines.size} 行 · $errorCount 条错误" +
+                    if (crashText != null) " · 有崩溃记录" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             TextButton(
                 onClick = {
                     val body = "===== 听书日志（最近 ${shown.size} 行）=====\n" +

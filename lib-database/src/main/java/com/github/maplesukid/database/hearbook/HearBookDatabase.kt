@@ -154,7 +154,9 @@ abstract class HearBookDatabase : RoomDatabase() {
                 // 否则打开时直接抛异常（宁可打不开，也不静默删掉书和划线）。
                 // 降级仍允许重建（装回旧版本才会遇到）。
                 .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .fallbackToDestructiveMigrationFrom(1)
                 .fallbackToDestructiveMigrationOnDowngrade()
+                .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .build().also { instance = it }
         }
 

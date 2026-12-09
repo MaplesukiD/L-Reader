@@ -12,9 +12,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -24,12 +26,34 @@ import kotlinx.coroutines.runBlocking
 /** 老 SharedPreferences 文件名：首次读 DataStore 时自动迁入，之后不再读写它 */
 private const val LEGACY_SP = "hearbook_progress"
 
+private val MIGRATED_SETTINGS_KEYS = setOf(
+    "read_font_size",
+    "read_line_height",
+    "para_gap",
+    "read_theme",
+    "read_font",
+    "read_font_path",
+    "read_mode",
+    "read_mode_v3",
+    "auto_page",
+    "auto_page_sec",
+    "auto_scroll_speed",
+    "skip_brackets",
+    "auto_next",
+    "prefetch_ahead",
+    "pool_chapters",
+    "shelf_scroll",
+    "orientation",
+    "toc_group",
+)
+
 private val Context.appSettingsStore by preferencesDataStore(
     name = "app_settings",
     produceMigrations = { ctx ->
         listOf<DataMigration<Preferences>>(
             SharedPreferencesMigration(
-                { ctx.getSharedPreferences(LEGACY_SP, Context.MODE_PRIVATE) },
+                produceSharedPreferences = { ctx.getSharedPreferences(LEGACY_SP, Context.MODE_PRIVATE) },
+                keysToMigrate = MIGRATED_SETTINGS_KEYS,
             ),
         )
     },
@@ -93,7 +117,12 @@ class AppSettings private constructor(context: Context) {
 
     private val appCtx = context.applicationContext
     private val store get() = appCtx.appSettingsStore
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // 单线程写协程：保证快速连续修改设置时按调用顺序落盘，不会后发先至覆盖新值
+    private val ioScope = CoroutineScope(
+        SupervisorJob() + Executors.newSingleThreadExecutor { r ->
+            Thread(r, "app-settings-io").apply { isDaemon = true }
+        }.asCoroutineDispatcher(),
+    )
 
     /**
      * 同步读出迁移后的首份快照：构造期只跑一次（进程单例），之后读写全走内存 Flow。
@@ -154,8 +183,8 @@ class AppSettings private constructor(context: Context) {
     val prefetchAhead = MutableStateFlow(initial[KEY_PREFETCH_AHEAD] ?: 5)
     fun setPrefetchAhead(v: Int) = setInt(KEY_PREFETCH_AHEAD, v.coerceIn(0, 50), prefetchAhead)
 
-    val poolChapters = MutableStateFlow(initial[KEY_POOL_CHAPTERS] ?: 20)
-    fun setPoolChapters(v: Int) = setInt(KEY_POOL_CHAPTERS, v, poolChapters)
+    val poolChapters = MutableStateFlow((initial[KEY_POOL_CHAPTERS] ?: 20).coerceAtLeast(0))
+    fun setPoolChapters(v: Int) = setInt(KEY_POOL_CHAPTERS, v.coerceAtLeast(0), poolChapters)
 
     /** 书架滚动位置 */
     val shelfScroll = MutableStateFlow(initial[KEY_SHELF_SCROLL] ?: 0)
@@ -200,14 +229,19 @@ class AppSettings private constructor(context: Context) {
      */
     private fun loadReadMode(prefs: Preferences): Int {
         if (prefs[KEY_READ_MODE_V3] != true) {
-            val old = prefs[KEY_READ_MODE] ?: 0
-            val migrated = when (old) {
-                1 -> 2
-                2 -> 1
-                3 -> 2
-                4 -> 3
-                else -> old
-            }.coerceIn(0, 3)
+            val raw = prefs[KEY_READ_MODE]
+            val migrated = if (raw == null) {
+                // 新用户默认「覆盖」翻页（1），对齐番茄/起点等主流阅读器
+                1
+            } else {
+                when (raw) {
+                    1 -> 2
+                    2 -> 1
+                    3 -> 2
+                    4 -> 3
+                    else -> raw
+                }.coerceIn(0, 3)
+            }
             ioScope.launch {
                 store.edit {
                     it[KEY_READ_MODE] = migrated
@@ -216,6 +250,6 @@ class AppSettings private constructor(context: Context) {
             }
             return migrated
         }
-        return (prefs[KEY_READ_MODE] ?: 0).coerceIn(0, 3)
+        return (prefs[KEY_READ_MODE] ?: 1).coerceIn(0, 3)
     }
 }

@@ -23,9 +23,10 @@ object AppLog {
     private const val FILE_NAME = "hearbook.log"
     private const val MAX_BYTES = 512 * 1024L
 
-    /** 落盘文件句柄：崩溃时 [recentLines] 直接读它，不用再等 Context */
+    /** 落盘文件句柄与写锁：崩溃时 [recentLines] 与 FileTree.trim() 共用同一把锁 */
     @Volatile
     private var logFile: File? = null
+    private val fileLock = Any()
 
     fun init(context: Context) {
         if (Timber.forest().isNotEmpty()) return
@@ -51,10 +52,12 @@ object AppLog {
     fun recentLines(n: Int): List<String> {
         val f = logFile ?: return emptyList()
         if (n <= 0 || !f.isFile) return emptyList()
-        return runCatching {
-            val lines = f.readLines()
-            if (lines.size <= n) lines else lines.takeLast(n)
-        }.getOrDefault(emptyList())
+        return synchronized(fileLock) {
+            runCatching {
+                val lines = f.readLines()
+                if (lines.size <= n) lines else lines.takeLast(n)
+            }.getOrDefault(emptyList())
+        }
     }
 
     class FileTree(
@@ -90,7 +93,7 @@ object AppLog {
                 }
                 append('\n')
             }
-            synchronized(this) {
+            synchronized(fileLock) {
                 runCatching {
                     file.parentFile?.mkdirs()
                     file.appendText(line)

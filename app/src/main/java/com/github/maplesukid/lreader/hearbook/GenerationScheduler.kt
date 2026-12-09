@@ -4,6 +4,7 @@ import android.os.SystemClock
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -59,7 +60,7 @@ class GenerationScheduler(
      * 首句预览过的组（"bid/ch/group"）：整组完成时要替换预览条目而不是追加。
      * 跑完即删；中途作废的残留无害（播放器按 id 查找，找不到就当普通追加）。
      */
-    private val previewGroups = mutableSetOf<String>()
+    private val previewGroups = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // 任务队列：排队/优先级/取消由 AudioTaskManager 负责
     private val taskQueue = AudioTaskManager(
@@ -147,7 +148,8 @@ class GenerationScheduler(
         if (now - lastPoolAt < 30_000L) return
         lastPoolAt = now
         scope.launch {
-            runCatching { r.enforcePool(bid, chapter, chapter + ahead, maxChapters = maxCh) }
+            val protectCur = deps.curCh.takeIf { it >= 0 } ?: chapter
+            runCatching { r.enforcePool(bid, protectCur, chapter + ahead, maxChapters = maxCh) }
             // 淘汰会删章；同步刷新「已完成」标记，别让界面还显示已生成
             refreshReady()
             playback.retainReady(_ready.value)
@@ -229,10 +231,12 @@ class GenerationScheduler(
         if (group == playback.base + playback.loaded) {
             val key = HearBookPlayer.keyOf(expectBook, ch)
             if (previewGroups.remove("$expectBook/$ch/$group")) {
-                deps.player?.replaceGroupItem(key, group, file, playback.mediaMeta)
-                // 预览文件已无用：删掉，别留在池里占字节（按池字节淘汰会被算进去）
-                runCatching {
-                    File(file.parentFile, "${file.nameWithoutExtension}.preview.wav").delete()
+                deps.player?.replaceGroupItem(key, group, file, playback.mediaMeta, durMs)
+                // 延迟删预览文件，避免 ExoPlayer 正在读 FileDataSource 时被立即删除
+                val pv = File(file.parentFile, "${file.nameWithoutExtension}.preview.wav")
+                scope.launch {
+                    delay(2_000)
+                    runCatching { pv.delete() }
                 }
             } else {
                 deps.player?.appendGenerated(key, group, file, playback.mediaMeta)

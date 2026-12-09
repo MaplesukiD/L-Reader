@@ -57,7 +57,7 @@ fun AppTheme(
 ) {
     // AppConfig 的值变化会直接触发重组，不再每帧回写
     val theme = AppConfig.theme.value
-    val targetTheme = appTheme(themeType = theme)
+    val targetTheme = appTheme(themeType = theme, darkTheme = darkTheme)
 
     MaterialTheme(
         // 不再做 29 个颜色的逐帧动画：切主题瞬时生效，

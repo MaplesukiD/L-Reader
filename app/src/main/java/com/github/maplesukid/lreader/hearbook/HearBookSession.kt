@@ -317,13 +317,11 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         dialogVoice = pr.dialogVoice()
         _voice.value = VoiceState(ttsModel, ttsVoice, dialogVoice)
 
-        // 一次性迁移：老版本默认听书模式开，现在默认纯阅读。
-        // 只在首次启动时强制压一次，之后完全听用户的（手动改过就尊重手动值）
-        if (!pr.defaultsMigrated()) {
-            pr.setHearMode(false)
-            pr.setDefaultsMigrated()
-        }
-        hearOn = pr.hearMode()
+        // 默认阅读模式：每次冷启动先进入阅读模式，听书作为用户主动切换的独立模式
+        pr.setHearMode(false)
+        pr.setDefaultsMigrated()
+        pr.setDefaultsMigratedV2()
+        hearOn = false
         _bgPlay.value = pr.bgPlay()
         _hearMode.value = hearOn
         _speed.value = pr.speed()
@@ -416,6 +414,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         ttsModel = model
         ttsVoice = voice
         dialogVoice = dialog
+        engineReady = false
         _voice.value = VoiceState(model, voice, dialog)
         progress?.setTtsModel(model)
         progress?.setTtsVoice(voice)
@@ -682,8 +681,14 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             _status.value = "纯阅读模式"
         } else {
             val ch = curCh
-            if (ch >= 0 && _reader.value != null) open(ch, OpenIntent.Listen())
-            else _status.value = "听书模式已开"
+            if (ch >= 0 && _reader.value != null) {
+                val sent = reading.anchorFor(bookId, ch) ?: 0
+                val g = if (curRanges.isNotEmpty()) TxtParser.groupIndexOf(curRanges, sent) else 0
+                _status.value = "正在准备听书…"
+                open(ch, OpenIntent.Listen(autoPlayGroup = g))
+            } else {
+                _status.value = "听书模式已开"
+            }
         }
     }
 

@@ -11,6 +11,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,8 +92,8 @@ class SystemTtsEngine(
             return null
         }
 
-        /** 系统 TTS 落盘的 wav 读成单声道 float（-1..1）；采样率以文件头为准 */
-        fun readMonoFloat(file: File): FloatArray? {
+        /** 单次读盘同时提取采样率与单声道 float（-1..1） */
+        fun readWavMonoFloat(file: File): Pair<Int, FloatArray>? {
             if (!file.isFile || file.length() < 44) return null
             return try {
                 val bytes = file.readBytes()
@@ -101,7 +102,7 @@ class SystemTtsEngine(
                 if (o0 + head.dataLen > bytes.size) return null
                 val frames = (head.dataLen / (2 * head.channels)).toInt()
                 if (frames <= 0) return null
-                FloatArray(frames) { f ->
+                val pcm = FloatArray(frames) { f ->
                     var acc = 0
                     for (c in 0 until head.channels) {
                         val o = o0 + (f * head.channels + c) * 2
@@ -111,10 +112,14 @@ class SystemTtsEngine(
                     }
                     (acc.toFloat() / head.channels / 32768f).coerceIn(-1f, 1f)
                 }
+                head.rate to pcm
             } catch (_: Exception) {
                 null
             }
         }
+
+        /** 系统 TTS 落盘的 wav 读成单声道 float（-1..1）；采样率以文件头为准 */
+        fun readMonoFloat(file: File): FloatArray? = readWavMonoFloat(file)?.second
     }
 
     data class SysVoice(
@@ -137,6 +142,12 @@ class SystemTtsEngine(
 
     @Volatile
     private var cachedRate: Int = 0
+
+    @Volatile
+    private var activeCont: CancellableContinuation<Int>? = null
+
+    @Volatile
+    private var probeCont: CancellableContinuation<Boolean>? = null
 
     override val sampleRate: Int get() = cachedRate
 
@@ -179,7 +190,10 @@ class SystemTtsEngine(
                     }
                 }
                 tts = t
-                cont.invokeOnCancellation { runCatching { t?.shutdown() } }
+                cont.invokeOnCancellation {
+                    if (tts === t) tts = null
+                    runCatching { t?.shutdown() }
+                }
             }
         }
         if (!ok) {
@@ -214,6 +228,7 @@ class SystemTtsEngine(
             val mark = "probe-" + System.nanoTime()
             val done = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
                 suspendCancellableCoroutine { cont ->
+                    probeCont = cont
                     t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String) = Unit
                         override fun onDone(utteranceId: String) {
@@ -234,6 +249,7 @@ class SystemTtsEngine(
                     cont.invokeOnCancellation { runCatching { t.stop() } }
                 }
             } ?: false
+            probeCont = null
             if (done) updateRateFrom(probe)
         } finally {
             runCatching { probe.delete() }
@@ -260,10 +276,7 @@ class SystemTtsEngine(
         onPcm: (FloatArray) -> Unit,
     ): Result<Unit, TtsError> {
         val t = tts ?: return Err(TtsError.NotReady)
-        if (cancelled) {
-            cancelled = false
-            return Err(TtsError.Cancelled)
-        }
+        cancelled = false
         // 语音按下标选：超出范围就用系统默认音色，别炸
         runCatching {
             val list = t.voices.orEmpty()
@@ -276,6 +289,7 @@ class SystemTtsEngine(
             val utterId = "u${System.nanoTime()}"
             val code: Int = withTimeoutOrNull(SYNTH_TIMEOUT_MS) {
                 suspendCancellableCoroutine { cont ->
+                    activeCont = cont
                     t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String) = Unit
                         override fun onDone(utteranceId: String) {
@@ -296,6 +310,7 @@ class SystemTtsEngine(
                     cont.invokeOnCancellation { runCatching { t.stop() } }
                 }
             } ?: TextToSpeech.ERROR
+            activeCont = null
             if (cancelled) {
                 cancelled = false
                 return Err(TtsError.Cancelled)
@@ -303,8 +318,9 @@ class SystemTtsEngine(
             if (code != TextToSpeech.SUCCESS || !out.isFile || out.length() <= 44) {
                 return Err(TtsError.Generate(IllegalStateException("system tts failed: $code")))
             }
-            updateRateFrom(out)
-            val pcm = readMonoFloat(out) ?: return Err(TtsError.Generate(IllegalStateException("bad wav")))
+            val (rate, pcm) = readWavMonoFloat(out)
+                ?: return Err(TtsError.Generate(IllegalStateException("bad wav")))
+            cachedRate = rate
             if (pcm.isEmpty()) return Err(TtsError.Generate(IllegalStateException("empty audio")))
             onPcm(pcm)
             return Ok(Unit)
@@ -319,6 +335,8 @@ class SystemTtsEngine(
 
     override fun cancel() {
         cancelled = true
+        activeCont?.let { if (it.isActive) it.resume(TextToSpeech.ERROR) }
+        probeCont?.let { if (it.isActive) it.resume(false) }
         runCatching { tts?.stop() }
     }
 

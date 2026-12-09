@@ -20,8 +20,11 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -91,7 +94,7 @@ fun ReplaceRuleScreen(onBack: () -> Unit) {
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             Text(
-                "导入/正文/朗读/搜索统一走这里：显示用「全部+显示」，索引与搜索用「全部+索引」。",
+                "导入、阅读与听书均按顺序应用启用中的规则。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -283,13 +286,14 @@ private fun RuleRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Switch(checked = rule.enabled, onCheckedChange = { onToggle() })
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f).clickable(onClick = onEdit)) {
             Text(
                 rule.name.ifEmpty { "(未命名)" },
                 style = MaterialTheme.typography.bodyLarge,
@@ -305,9 +309,19 @@ private fun RuleRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onUp) { Icon(Icons.Rounded.ArrowUpward, contentDescription = "上移") }
-        IconButton(onClick = onDown) { Icon(Icons.Rounded.ArrowDownward, contentDescription = "下移") }
-        IconButton(onClick = onEdit) { Icon(Icons.Rounded.Edit, contentDescription = "编辑") }
-        IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, contentDescription = "删除", tint = MaterialTheme.colorScheme.error) }
+        androidx.compose.foundation.layout.Box {
+            IconButton(onClick = { menuOpen = true }) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("上移") }, onClick = { menuOpen = false; onUp() })
+                DropdownMenuItem(text = { Text("下移") }, onClick = { menuOpen = false; onDown() })
+                DropdownMenuItem(text = { Text("编辑") }, onClick = { menuOpen = false; onEdit() })
+                DropdownMenuItem(
+                    text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                    onClick = { menuOpen = false; onDelete() },
+                )
+            }
+        }
     }
 }

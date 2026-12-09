@@ -1,8 +1,6 @@
 package com.github.maplesukid.lreader.hearbook
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,15 +8,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -33,22 +34,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * 导入预览：第一遍只读了标题，还没写库。
- *
- * 在这里可以：改书名、换分章规则重跑，给章节改名/拆分/删除。
- * 确认后才真正写库。规则一切换就重跑第一遍，之前的改名等编辑会丢掉
- * （标题列表本身都变了，旧编辑对不上新行）——这是故意的，不做跨规则的编辑映射。
+ * 导入预览：自动分章，只允许改书名、给章节改名或排除，确认后才真正写库。
  */
 @Composable
 internal fun HearBookImportDialog(
     preview: ImportPreview,
     defaultName: String,
-    groups: List<TxtParser.TocRuleGroup>,
-    onRulesChange: (TxtParser.TocRuleGroup) -> Unit,
     onConfirm: (name: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -62,12 +58,10 @@ internal fun HearBookImportDialog(
                 preview = preview,
                 name = name,
                 onNameChange = { name = it },
-                groups = groups,
-                onRulesChange = onRulesChange,
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(name.ifBlank { defaultName }) }) { Text("导入") }
+            Button(onClick = { onConfirm(name.ifBlank { defaultName }) }) { Text("导入") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
@@ -78,7 +72,7 @@ internal fun HearBookImportDialog(
 /** 对话框标题：线上和截图共用同一份（见 BatchImportTitle 的注释）。 */
 @Composable
 internal fun ImportPreviewTitle() {
-    Text("导入预览", fontWeight = FontWeight.SemiBold)
+    Text("导入书籍", fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
@@ -86,19 +80,18 @@ internal fun ImportPreviewBody(
     preview: ImportPreview,
     name: String,
     onNameChange: (String) -> Unit,
-    groups: List<TxtParser.TocRuleGroup>,
-    onRulesChange: (TxtParser.TocRuleGroup) -> Unit,
 ) {
     // 改任意字段后 +1，强制用最新计划重组（计划对象是可变的）
     var revision by remember(preview) { mutableStateOf(0) }
     var renaming by remember(preview) { mutableStateOf<Int?>(null) }
-    var splitting by remember(preview) { mutableStateOf<Int?>(null) }
     @Suppress("UNUSED_EXPRESSION")
     revision
 
     fun touch() {
         revision++
     }
+
+    val keptCount = preview.chapters.count { !it.drop }
 
     Column(Modifier.fillMaxWidth()) {
         OutlinedTextField(
@@ -108,102 +101,40 @@ internal fun ImportPreviewBody(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "编码：${preview.encodingLabel}（自动识别）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "分章规则",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(4.dp))
-                RulesRow(
-                    groups = if (groups.isEmpty()) listOf(preview.ruleSet) else groups,
-                    current = preview.ruleSet,
-                    onPick = onRulesChange,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "共 ${preview.chapters.count { !it.drop }} 章" +
-                        "（点标题改名；拆分=关键词所在行另起一章）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(4.dp))
-                LazyColumn(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 300.dp)
-                ) {
-                    itemsIndexed(
-                        preview.chapters,
-                        key = { index, _ -> index }
-                    ) { index, plan ->
-                        ImportChapterRow(
-                            index = index,
-                            plan = plan,
-                            renaming = renaming == index,
-                            splitting = splitting == index,
-                            onRename = { renaming = index },
-                            onRenameDone = { renaming = null; touch() },
-                            onToggleDrop = {
-                                plan.drop = !plan.drop
-                                touch()
-                            },
-                            onSplit = { splitting = if (splitting == index) null else index },
-                            onSplitDone = { splitting = null; touch() },
-                        )
-                    }
-                }
-            }
-}
-
-@Composable
-private fun RulesRow(
-    groups: List<TxtParser.TocRuleGroup>,
-    current: TxtParser.TocRuleGroup,
-    onPick: (TxtParser.TocRuleGroup) -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        for (g in groups) {
-            ChoiceChip(g.name, g.id == current.id) { onPick(g) }
-        }
-    }
-}
-
-@Composable
-private fun ChoiceChip(text: String, on: Boolean, onClick: () -> Unit) {
-    androidx.compose.foundation.layout.Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                if (on) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceContainerHighest,
-            )
-            .clickable(onClickLabel = text, role = Role.Button, onClick = onClick)
-            .semantics {
-                contentDescription = text
-                stateDescription = if (on) "已选中" else "未选中"
-            }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
+        Spacer(Modifier.height(10.dp))
         Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (on) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            buildString {
+                append("自动识别 $keptCount/${preview.chapters.size} 章（点标题可改名）")
+                if (!preview.encodingConfident) append(" · 编码 ${preview.encodingLabel}")
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(Modifier.height(6.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        LazyColumn(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+        ) {
+            itemsIndexed(
+                preview.chapters,
+                key = { index, _ -> index }
+            ) { index, plan ->
+                ImportChapterRow(
+                    index = index,
+                    plan = plan,
+                    renaming = renaming == index,
+                    onRename = { renaming = if (renaming == index) null else index },
+                    onRenameDone = { renaming = null; touch() },
+                    onToggleDrop = {
+                        plan.drop = !plan.drop
+                        touch()
+                    },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            }
+        }
     }
 }
 
@@ -212,18 +143,15 @@ private fun ImportChapterRow(
     index: Int,
     plan: ImportPlanChapter,
     renaming: Boolean,
-    splitting: Boolean,
     onRename: () -> Unit,
     onRenameDone: () -> Unit,
     onToggleDrop: () -> Unit,
-    onSplit: () -> Unit,
-    onSplitDone: () -> Unit,
 ) {
     Column(
         Modifier
             .fillMaxWidth()
             .alpha(if (plan.drop) 0.45f else 1f)
-            .padding(vertical = 6.dp)
+            .padding(vertical = 2.dp)
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -232,12 +160,27 @@ private fun ImportChapterRow(
             Text(
                 "${index + 1}. ${plan.title}",
                 style = MaterialTheme.typography.bodySmall,
+                textDecoration = if (plan.drop) TextDecoration.LineThrough else TextDecoration.None,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable(onClick = onRename)
+                    .padding(vertical = 8.dp, horizontal = 2.dp)
             )
+            IconButton(
+                onClick = onToggleDrop,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = if (plan.drop) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (plan.drop) "恢复章节" else "排除章节",
+                    tint = if (plan.drop) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
         if (renaming) {
             var draft by remember(plan) { mutableStateOf(plan.title) }
@@ -247,7 +190,7 @@ private fun ImportChapterRow(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .padding(bottom = 6.dp),
                 trailingIcon = {
                     TextButton(onClick = {
                         if (draft.isNotBlank()) plan.title = draft.trim()
@@ -256,26 +199,5 @@ private fun ImportChapterRow(
                 }
             )
         }
-    }
-}
-
-@Composable
-private fun MiniAction(text: String, onClick: () -> Unit) {
-    androidx.compose.foundation.layout.Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClickLabel = text, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = text }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

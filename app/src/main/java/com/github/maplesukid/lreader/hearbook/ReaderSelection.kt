@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -57,13 +59,62 @@ internal fun paragraphLength(paragraph: IntRange, sentences: List<String>): Int 
 
 
 /**
- * 起点到终点所覆盖的（段落下标, 段内字符区间）列表。
+ * 根据段内（paraIdx, absChar）定位其所属句子并生成默认选区 `[lo, hi)`。
+ * 长按直接选中整句（首尾相异），避免起止角标叠在一起且选区为 0 字。
+ */
+internal fun sentenceSelectionAt(
+    paraIdx: Int,
+    absChar: Int,
+    paras: List<IntRange>,
+    sentences: List<String>,
+): Pair<TextPos, TextPos> {
+    val range = paras.getOrNull(paraIdx) ?: return TextPos(paraIdx, absChar) to TextPos(paraIdx, absChar + 1)
+    var acc = 0
+    var sFrom = 0
+    var sTo = 0
+    for (si in range) {
+        val len = sentences.getOrNull(si)?.length ?: 0
+        val end = acc + len
+        if (absChar < end || si == range.last) {
+            sFrom = acc
+            sTo = end
+            break
+        }
+        acc = end
+    }
+    if (sTo <= sFrom) {
+        val paraLen = acc
+        val from = absChar.coerceIn(0, (paraLen - 1).coerceAtLeast(0))
+        val to = (from + 1).coerceAtMost(paraLen)
+        return TextPos(paraIdx, from) to TextPos(paraIdx, to)
+    }
+    return TextPos(paraIdx, sFrom) to TextPos(paraIdx, sTo)
+}
+
+/**
+ * 根据段内（paraIdx, absChar）换算对应的全局句子索引（听书模式长按直跳朗读用）。
+ */
+internal fun sentenceIndexAt(
+    paraIdx: Int,
+    absChar: Int,
+    paras: List<IntRange>,
+    sentences: List<String>,
+): Int {
+    val range = paras.getOrNull(paraIdx) ?: return 0
+    var acc = 0
+    for (si in range) {
+        val len = sentences.getOrNull(si)?.length ?: 0
+        if (absChar < acc + len) return si
+        acc += len
+    }
+    return range.first
+}
+
+/**
+ * 起点到终点 `[start, end)` 所覆盖的（段落下标, 段内字符闭区间）列表。
  *
- * **选区高亮和划线渲染都用这一个函数**——成熟阅读器里这两者必须是同一份数据，
- * 分两条路径算就必然漂移（之前就是这么出的 bug）。
- *
- * 注意：区间右端必须是段内真实长度，不能用 Int.MAX_VALUE 占位——
- * 下游要算排他右端，Int.MAX_VALUE 会溢出成负数，把整段都吞掉。
+ * **选区高亮和划线渲染都用这一个函数**（使用 `from until to` 即闭区间 `[from, to - 1]`，
+ * 与 [exclusiveEnd] 配对后精确等于半开区间 `[from, to)`，与截取字符串 `substring(from, to)` 完全对齐）。
  */
 internal fun posRangesInParas(
     start: TextPos,
@@ -77,13 +128,20 @@ internal fun posRangesInParas(
     if (ps !in paras.indices || pe !in paras.indices) return emptyList()
     val out = mutableListOf<Pair<Int, IntRange>>()
     if (ps == pe) {
-        out.add(ps to (minOf(lo.char, hi.char)..maxOf(lo.char, hi.char)))
+        val from = minOf(lo.char, hi.char).coerceAtLeast(0)
+        val to = maxOf(lo.char, hi.char).coerceAtMost(paragraphLength(paras[ps], sentences))
+        if (to > from) out.add(ps to (from until to))
     } else {
-        out.add(ps to (lo.char..paragraphLength(paras[ps], sentences)))
+        val lenStart = paragraphLength(paras[ps], sentences)
+        val startFrom = lo.char.coerceIn(0, lenStart)
+        if (lenStart > startFrom) out.add(ps to (startFrom until lenStart))
         for (pi in (ps + 1) until pe) {
-            out.add(pi to (0..paragraphLength(paras[pi], sentences)))
+            val lenMid = paragraphLength(paras[pi], sentences)
+            if (lenMid > 0) out.add(pi to (0 until lenMid))
         }
-        out.add(pe to (0..hi.char))
+        val lenEnd = paragraphLength(paras[pe], sentences)
+        val endTo = hi.char.coerceIn(0, lenEnd)
+        if (endTo > 0) out.add(pe to (0 until endTo))
     }
     return out
 }
@@ -166,11 +224,28 @@ internal fun hitTestText(
     paras: List<IntRange>,
     sentences: List<String>,
 ): TextPos? = runCatching {
-    val entry = layouts.entries.firstOrNull { (pi, v) ->
-        pi in paras.indices &&
-                point.y >= v.root.y && point.y <= v.root.y + v.layout.size.height
-    } ?: return null
-    val (pi, v) = entry
+    // 优先精确命中 y 范围，落在段间距空白时吸附到垂直距离最近的段落（拖动不卡死）
+    var bestPi = -1
+    var bestBlock: BlockLayout? = null
+    var bestDist = Float.MAX_VALUE
+    for ((pi, v) in layouts) {
+        if (pi !in paras.indices) continue
+        val top = v.root.y
+        val bottom = v.root.y + v.layout.size.height
+        val dist = when {
+            point.y < top -> top - point.y
+            point.y > bottom -> point.y - bottom
+            else -> 0f
+        }
+        if (dist < bestDist) {
+            bestDist = dist
+            bestPi = pi
+            bestBlock = v
+            if (dist == 0f) break
+        }
+    }
+    val v = bestBlock ?: return null
+    val pi = bestPi
     val local = Offset(point.x - v.root.x, point.y - v.root.y)
     val absInBlock = v.layout.getOffsetForPosition(local).coerceIn(0, v.length)
     TextPos(pi, v.startAbs + absInBlock)
@@ -182,28 +257,83 @@ internal fun hitTestText(
  * 全部几何计算都做了 clamp + try/catch：宁可画不到手柄，也绝不让阅读页崩
  * （之前用 getBoundingBox，offset 落在文本流末尾时越界 → 长按闪退）。
  */
+/** 手柄竖线与文字行在 SelectionLayer 本地坐标中的定位点 */
+internal data class HandleAnchor(
+    val x: Float,
+    val top: Float,
+    val bottom: Float,
+)
+
+private fun findBlockLayout(
+    pos: TextPos,
+    layouts: Map<Int, BlockLayout>,
+    paras: List<IntRange>,
+): BlockLayout? {
+    val pi = pos.paragraph
+    if (pi !in paras.indices) return null
+    val abs = pos.char
+    return layouts.entries.firstOrNull { (p, b) ->
+        p == pi && abs >= b.startAbs && abs <= b.startAbs + b.length
+    }?.value ?: layouts[pi]
+}
+
 /**
- * 选区端点 → root 坐标（该段当前不可见则返回 null，不画手柄）。
- *
- * 全部几何计算包在一层 runCatching 里：宁可画不到手柄，也绝不让阅读页崩
- * （之前用 getBoundingBox，offset 落在文本流末尾时越界 → 长按闪退）。
+ * 选区上端（起点）角标定位：贴合首个选中字左侧边界，水滴球朝上在行顶上方。
  */
+internal fun startAnchorOf(
+    pos: TextPos,
+    layouts: Map<Int, BlockLayout>,
+    paras: List<IntRange>,
+    layerRoot: Offset = Offset.Zero,
+): HandleAnchor? = runCatching {
+    val v = findBlockLayout(pos, layouts, paras) ?: return@runCatching null
+    val off = (pos.char - v.startAbs).coerceIn(0, v.length)
+    val rect = v.layout.getCursorRect(off)
+    val origin = v.root - layerRoot
+    HandleAnchor(
+        x = origin.x + rect.left,
+        top = origin.y + rect.top,
+        bottom = origin.y + rect.bottom,
+    )
+}.getOrNull()
+
+/**
+ * 选区下端（终点）角标定位：用前一个已选字的实际包围盒右边界，
+ * 避免选区恰好停在自动换行尾时被 getCursorRect 错画到下一行行首。
+ */
+internal fun endAnchorOf(
+    pos: TextPos,
+    layouts: Map<Int, BlockLayout>,
+    paras: List<IntRange>,
+    layerRoot: Offset = Offset.Zero,
+): HandleAnchor? = runCatching {
+    val v = findBlockLayout(pos, layouts, paras) ?: return@runCatching null
+    val off = (pos.char - v.startAbs).coerceIn(0, v.length)
+    val origin = v.root - layerRoot
+    if (off > 0) {
+        val box = runCatching { v.layout.getBoundingBox(off - 1) }.getOrNull()
+        if (box != null && box.width > 0.5f) {
+            return@runCatching HandleAnchor(
+                x = origin.x + box.right,
+                top = origin.y + box.top,
+                bottom = origin.y + box.bottom,
+            )
+        }
+    }
+    val rect = v.layout.getCursorRect(off)
+    HandleAnchor(
+        x = origin.x + rect.left,
+        top = origin.y + rect.top,
+        bottom = origin.y + rect.bottom,
+    )
+}.getOrNull()
+
 internal fun anchorOf(
     pos: TextPos,
     layouts: Map<Int, BlockLayout>,
     paras: List<IntRange>,
     sentences: List<String>,
-): Offset? = runCatching {
-    val pi = pos.paragraph
-    if (pi !in paras.indices) return@runCatching null
-    val abs = pos.char
-    // 同段可能被切到两页（两个块），取真正包含这个偏移的那个
-    val v = layouts.entries.firstOrNull { (p, b) ->
-        p == pi && abs >= b.startAbs && abs <= b.startAbs + b.length
-    }?.value ?: layouts[pi] ?: return@runCatching null
-    val local = v.layout.getCursorRect((abs - v.startAbs).coerceIn(0, v.length))
-    v.root + Offset(local.left, local.top)
-}.getOrNull()
+): Offset? = startAnchorOf(pos, layouts, paras)?.let { Offset(it.x, it.top) }
 
 /**
  * 画波浪线（划线）。[segments] 每项是（起, 止, 重叠层数）：
@@ -287,11 +417,25 @@ internal fun SelectionLayer(
     val density = LocalDensity.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val touchRadius = with(density) { 30.dp.toPx() }
-    val startAnchor = anchorOf(selStart, layouts, paras, sentences)
-    val endAnchor = anchorOf(selEnd, layouts, paras, sentences)
+    val knobR = with(density) { 7.5.dp.toPx() }
+    val knobGap = with(density) { 2.dp.toPx() }
+    var layerRoot by remember { mutableStateOf(Offset.Zero) }
+    val layerRootNow = androidx.compose.runtime.rememberUpdatedState(layerRoot)
+
+    val startAnchor = startAnchorOf(selStart, layouts, paras, layerRoot)
+    val endAnchor = endAnchorOf(selEnd, layouts, paras, layerRoot)
+    val startKnob = startAnchor?.let { Offset(it.x - knobR * 0.35f, it.top - knobGap - knobR) }
+    val endKnob = endAnchor?.let { Offset(it.x + knobR * 0.35f, it.bottom + knobGap + knobR) }
     // 手势协程 key 是 Unit，必须通过 updatedState 读最新手柄位置，否则拖一次后命中判定失效
     val startAnchorNow = androidx.compose.runtime.rememberUpdatedState(startAnchor)
     val endAnchorNow = androidx.compose.runtime.rememberUpdatedState(endAnchor)
+    val startKnobNow = androidx.compose.runtime.rememberUpdatedState(startKnob)
+    val endKnobNow = androidx.compose.runtime.rememberUpdatedState(endKnob)
+    val layoutsNow = androidx.compose.runtime.rememberUpdatedState(layouts)
+    val parasNow = androidx.compose.runtime.rememberUpdatedState(paras)
+    val sentencesNow = androidx.compose.runtime.rememberUpdatedState(sentences)
+    val onDragHandleNow = androidx.compose.runtime.rememberUpdatedState(onDragHandle)
+    val onDismissNow = androidx.compose.runtime.rememberUpdatedState(onDismiss)
     // 放大镜跟随手指：只在拖手柄时出现，API 28 以下直接不挂（minSdk 26）
     val spyglass = remember { mutableStateOf<Offset?>(null) }
     val spyglassModifier =
@@ -305,23 +449,23 @@ internal fun SelectionLayer(
     Canvas(
         modifier
             .fillMaxSize()
-            .then(spyglassModifier)
-            // key 固定为 Unit：拖动过程中选区一直在变，
-            // 若把 selStart/selEnd 放进 key，手势会被反复取消重启
+            .onGloballyPositioned { coords -> layerRoot = coords.positionInRoot() }
+            // key 固定为 Unit 且必须在 spyglassModifier 之前：
+            // 否则按下瞬间动态拼接 Modifier.magnifier 会重建 pointerInput 节点导致拖拽中断
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
-                    // 按下时判断抓的是哪个手柄（用按下那一刻的选区）
+                    // 按下时判断抓的是哪个手柄（用球心位置命中，手感最跟手）
                     var which = -1
-                    val sAnchor = startAnchorNow.value
-                    val eAnchor = endAnchorNow.value
-                    if (sAnchor != null &&
-                        (down.position - sAnchor).getDistance() < touchRadius
-                    ) which = 0
-                    else if (eAnchor != null &&
-                        (down.position - eAnchor).getDistance() < touchRadius
-                    ) which = 1
+                    val sKnob = startKnobNow.value
+                    val eKnob = endKnobNow.value
+                    val dStart = sKnob?.let { (down.position - it).getDistance() } ?: Float.MAX_VALUE
+                    val dEnd = eKnob?.let { (down.position - it).getDistance() } ?: Float.MAX_VALUE
+                    if (dStart < touchRadius && dStart <= dEnd) which = 0
+                    else if (dEnd < touchRadius) which = 1
+                    val startLineHalfH = startAnchorNow.value?.let { (it.bottom - it.top) * 0.5f } ?: 0f
+                    val endLineHalfH = endAnchorNow.value?.let { (it.bottom - it.top) * 0.5f } ?: 0f
                     if (which >= 0) {
                         haptic.performHapticFeedback(
                             androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
@@ -335,31 +479,50 @@ internal fun SelectionLayer(
                         ch.consume()
                         if (!ch.pressed) break
                         if (which >= 0) {
-                            spyglass.value = ch.position
-                            hitTestText(ch.position, layouts, paras, sentences)?.let {
-                                onDragHandle(which == 0, it)
+                            // 将手指从角标圆球中心补偿回对应正文行中心，避免拖动时误选中上一行/下一行
+                            val textLocal = if (which == 0) {
+                                ch.position + Offset(knobR * 0.35f, knobGap + knobR + startLineHalfH)
+                            } else {
+                                ch.position - Offset(knobR * 0.35f, knobGap + knobR + endLineHalfH)
+                            }
+                            spyglass.value = textLocal
+                            val textRoot = textLocal + layerRootNow.value
+                            hitTestText(textRoot, layoutsNow.value, parasNow.value, sentencesNow.value)?.let {
+                                onDragHandleNow.value(which == 0, it)
                             }
                         }
                     }
                     spyglass.value = null
                     // 没抓手柄 = 取消选区。调整范围只能拖手柄，点击不移动手柄
-                    if (which < 0) onDismiss()
+                    if (which < 0) onDismissNow.value()
                 }
             }
+            .then(spyglassModifier)
     ) {
-        // 手柄：一个圆 + 一根往下的小竖线（主流阅读器的水滴形）
-        fun handle(at: Offset) {
-            val r = 9.dp.toPx()
-            drawCircle(color = handleColor, radius = r, center = at)
+        val barStroke = 2.dp.toPx()
+        // 上端角标（选区起点）：竖线贴字行左沿，水滴球朝上在行顶上方
+        startAnchor?.let { a ->
+            val knobCenter = Offset(a.x - knobR * 0.35f, a.top - knobGap - knobR)
             drawLine(
                 color = handleColor,
-                start = at,
-                end = Offset(at.x, at.y + 26.dp.toPx()),
-                strokeWidth = 2.dp.toPx(),
+                start = Offset(a.x, a.top - knobGap),
+                end = Offset(a.x, a.bottom),
+                strokeWidth = barStroke,
                 cap = StrokeCap.Round,
             )
+            drawCircle(color = handleColor, radius = knobR, center = knobCenter)
         }
-        startAnchor?.let { handle(it) }
-        endAnchor?.let { handle(it) }
+        // 下端角标（选区终点）：竖线贴末字右沿，水滴球朝下在行底下方
+        endAnchor?.let { a ->
+            val knobCenter = Offset(a.x + knobR * 0.35f, a.bottom + knobGap + knobR)
+            drawLine(
+                color = handleColor,
+                start = Offset(a.x, a.top),
+                end = Offset(a.x, a.bottom + knobGap),
+                strokeWidth = barStroke,
+                cap = StrokeCap.Round,
+            )
+            drawCircle(color = handleColor, radius = knobR, center = knobCenter)
+        }
     }
 }

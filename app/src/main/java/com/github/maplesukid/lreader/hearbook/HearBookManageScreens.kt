@@ -51,7 +51,6 @@ fun HearBookQueueScreen() {
     val tasks by vm.tasks.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
-        PageTitle("生成队列")
         if (tasks.isEmpty()) {
             EmptyLine("当前没有生成任务")
         } else {
@@ -179,8 +178,6 @@ fun HearBookAudioScreen() {
     }
 
     Column(Modifier.fillMaxSize()) {
-        PageTitle("章节音频")
-
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically

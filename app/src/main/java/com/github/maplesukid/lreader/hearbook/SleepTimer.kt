@@ -109,11 +109,22 @@ class SleepTimer(
         deps.reportStatus("睡眠定时：$minutes 分钟后暂停")
         val myFade = ++fadeGuard
         sleepJob = scope.launch {
+            var remainingMin = minutes
             val totalMs = minutes * 60_000L
             // 最后 30 秒逐渐把音量降下来，不要突然掐断
             val fadeMs = 30_000L
             if (totalMs > fadeMs) {
-                delay(totalMs - fadeMs)
+                var waitMs = totalMs - fadeMs
+                while (waitMs > 0L) {
+                    val step = minOf(60_000L, waitMs)
+                    delay(step)
+                    waitMs -= step
+                    if (fadeGuard != myFade) return@launch
+                    if (step >= 60_000L && remainingMin > 1) {
+                        remainingMin--
+                        _sleepMinutes.value = remainingMin
+                    }
+                }
                 val steps = 30
                 for (i in 1..steps) {
                     // 用户中途恢复播放/重设定时：淡出作废，别再往下压音量
@@ -129,6 +140,7 @@ class SleepTimer(
                 deps.pausePlayback()
                 deps.setPlayerVolume(1f)
                 _sleepMinutes.value = 0
+                _mode.value = SleepMode.OFF
                 deps.reportStatus("睡眠定时结束，已暂停")
             }
         }

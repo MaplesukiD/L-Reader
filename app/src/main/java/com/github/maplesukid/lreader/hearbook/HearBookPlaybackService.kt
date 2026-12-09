@@ -33,10 +33,13 @@ class HearBookPlaybackService : MediaSessionService() {
         private const val ACTION_NEXT_CHAPTER = "hearbook.cmd.NEXT_CHAPTER"
 
         fun start(context: Context) {
-            // 用 startService 而不是 startForegroundService：
-            // MediaSessionService 会在真正开始播放时自己进前台
-            runCatching {
-                context.startService(Intent(context, HearBookPlaybackService::class.java))
+            val intent = Intent(context, HearBookPlaybackService::class.java)
+            try {
+                context.startService(intent)
+            } catch (_: IllegalStateException) {
+                // 后台连播或锁屏切章时 startService 会受 Android 8+ 后台限制，降级为前台服务启动
+                runCatching { androidx.core.content.ContextCompat.startForegroundService(context, intent) }
+            } catch (_: Throwable) {
             }
         }
 
@@ -66,6 +69,9 @@ class HearBookPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!HearBookSession.isInited) {
+            HearBookSession.init(applicationContext)
+        }
         val exo = HearBookSession.exoPlayerForService()
         if (exo == null) {
             // 播放器还没建好：先退出，等下次 ensureService() 再拉起来

@@ -155,6 +155,18 @@ abstract class HearBookDao {
     @Query("SELECT * FROM daily_stats WHERE date >= :from AND date <= :to ORDER BY date")
     abstract suspend fun dailyStatsRange(from: String, to: String): List<DailyStatsEntity>
 
+    @Query("SELECT COALESCE(SUM(readSeconds), 0) FROM daily_stats WHERE bookId = :bookId")
+    abstract suspend fun totalReadSecondsOfBook(bookId: String): Int
+
+    @Query("SELECT COALESCE(SUM(listenSeconds), 0) FROM daily_stats WHERE bookId = :bookId")
+    abstract suspend fun totalListenSecondsOfBook(bookId: String): Int
+
+    @Query("SELECT date FROM daily_stats WHERE bookId = :bookId AND readSeconds > 0 ORDER BY date DESC")
+    abstract suspend fun readDatesDescending(bookId: String): List<String>
+
+    @Query("DELETE FROM daily_stats WHERE bookId = :bookId")
+    abstract suspend fun deleteDailyStatsOfBook(bookId: String)
+
     // ---------------- replace_rule ----------------
 
     @Query("SELECT * FROM replace_rule ORDER BY sort, id")
@@ -251,8 +263,13 @@ abstract class HearBookDao {
         deleteAnnotationsOfBook(bookId)
         deleteBookmarksOfBook(bookId)
         deleteChapterReadsOfBook(bookId)
+        deleteDailyStatsOfBook(bookId)
         deleteProgress(bookId)
-        deleteFtsOfBook(bookId)
+        // FTS4 虚表偶发损坏不应回滚整本书的物理删除
+        try {
+            deleteFtsOfBook(bookId)
+        } catch (_: Exception) {
+        }
         deleteChapters(bookId)
         deleteBookRow(bookId)
     }
@@ -291,13 +308,13 @@ abstract class HearBookDao {
 
     // ---------------- 导入半成品清理 ----------------
 
-    @Query("SELECT id FROM book WHERE chapterCount = 0")
-    abstract suspend fun incompleteBookIds(): List<String>
+    @Query("SELECT id FROM book WHERE chapterCount = 0 AND importedAt < :cutoffMs")
+    abstract suspend fun incompleteBookIds(cutoffMs: Long = Long.MAX_VALUE): List<String>
 
-    /** 进程被杀时可能留下 chapterCount == 0 的半成品书，启动时清掉 */
+    /** 进程被杀时可能留下 chapterCount == 0 的半成品书，启动时清掉（避开正在进行的导入） */
     @Transaction
-    open suspend fun cleanupIncompleteImports() {
-        for (id in incompleteBookIds()) deleteBookCascade(id)
+    open suspend fun cleanupIncompleteImports(cutoffMs: Long = System.currentTimeMillis() - 60_000L) {
+        for (id in incompleteBookIds(cutoffMs)) deleteBookCascade(id)
     }
 
     @Query("DELETE FROM chapter WHERE bookId = :bookId")

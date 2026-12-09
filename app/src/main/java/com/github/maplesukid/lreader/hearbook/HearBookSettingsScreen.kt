@@ -3,7 +3,8 @@ package com.github.maplesukid.lreader.hearbook
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,12 +20,30 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Downloading
+import androidx.compose.material.icons.rounded.FindReplace
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import android.net.Uri
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
@@ -81,8 +103,13 @@ fun HearBookSettingsPane(
     val repo = remember { HearBookRepository(context) }
     val scope = rememberCoroutineScope()
 
-    var hearExpanded by remember { mutableStateOf(false) }
+    var hearAdvancedExpanded by remember { mutableStateOf(false) }
     var themeDialog by remember { mutableStateOf(false) }
+    var showFonts by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
+    var showEngine by remember { mutableStateOf(false) }
+    var showGenerateAll by remember { mutableStateOf(false) }
+    var confirmClearCache by remember { mutableStateOf(false) }
     var audioBytes by remember { mutableStateOf(0L) }
     var tip by remember { mutableStateOf("") }
 
@@ -106,8 +133,6 @@ fun HearBookSettingsPane(
     val prefetch by settings.prefetchAhead.collectAsState()
     val pool by settings.poolChapters.collectAsState()
 
-    // 主题名/语言名都涉及文件读取，不能放在 remember 的初始值里（会阻塞首帧），
-    // 由 LaunchedEffect 异步取。语言入口已删除（未做 i18n）。
     var themeName by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         themeName = runCatching { getAppTheme().name }.getOrDefault("")
@@ -121,220 +146,196 @@ fun HearBookSettingsPane(
             .padding(bottom = 32.dp)
     ) {
         Text(
-            "我的",
+            "设置",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp)
         )
 
-        // ================= 阅读（展开区，默认收起）=================
-        SectionRow(
-            title = "阅读",
-            expanded = hearExpanded,
-            onClick = { hearExpanded = !hearExpanded },
-        )
-        AnimatedVisibility(visible = hearExpanded) {
-            Column {
-                SettingsSwitch(
-                    title = "后台播放",
-                    subtitle = "通知栏控制 + 锁屏继续播放",
-                    checked = bgPlay,
-                    onChange = onBgPlay,
-                )
-                SettingsSwitch(
-                    title = "自动连播下一章",
-                    subtitle = "本章播完自动接下一章",
-                    checked = autoNext,
-                    onChange = { settings.setAutoNext(it) },
-                )
-                SettingsChoice(
-                    title = "默认倍速",
-                    options = DEFAULT_SPEEDS.map { speedLabel(it) },
-                    selected = DEFAULT_SPEEDS.indexOfFirst { it == speed },
-                    onSelect = { i ->
-                        val v = DEFAULT_SPEEDS[i]
-                        vm.setSpeed(v)
-                    },
-                )
-                SettingsChoice(
-                    title = "预取章节数",
-                    subtitle = "当前章往后自动补几章音频",
-                    options = PREFETCH_OPTIONS.map { "$it 章" },
-                    selected = PREFETCH_OPTIONS.indexOfFirst { it == prefetch },
-                    onSelect = { i -> settings.setPrefetchAhead(PREFETCH_OPTIONS[i]) },
-                )
-                SettingsChoice(
-                    title = "音频池上限",
-                    subtitle = "超过后按最久没听的章节淘汰",
-                    options = POOL_OPTIONS.map { if (it == 0) "不限" else "$it 章" },
-                    selected = POOL_OPTIONS.indexOfFirst { it == pool },
-                    onSelect = { i -> settings.setPoolChapters(POOL_OPTIONS[i]) },
-                )
-                var showEngine by remember { mutableStateOf(false) }
-                val engineLabel = vm.voice.collectAsState().value.label.substringBefore(" ·")
-                NavRow("朗读引擎", "$engineLabel（点我切换，模型缺失时用系统语音）", chevron = true) {
-                    showEngine = true
-                }
-                if (showEngine) {
-                    EnginePickDialog(
-                        current = vm.voiceState().first,
-                        onPick = { id ->
-                            scope.launch {
-                                val firstVoice = if (id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
-                                else com.github.maplesukid.tts.local.TtsModels.byId(id).voices.firstOrNull()?.id ?: 0
-                                vm.setVoice(id, firstVoice, -1)
-                                showEngine = false
-                            }
-                        },
-                        onDismiss = { showEngine = false },
+        // ================= 一级分组：阅读偏好（默认模式） =================
+        SettingsSectionHeader("阅读偏好")
+        SettingsGroupCard {
+            NavRow(
+                title = "阅读统计",
+                subtitle = "今日阅读、近 7 天与连续天数",
+                icon = Icons.Rounded.QueryStats,
+                chevron = false,
+            ) { showStats = true }
+            GroupDivider()
+            NavRow(
+                title = "导入字体",
+                subtitle = "支持 ttf / otf / ttc 正文字体",
+                icon = Icons.Rounded.TextFields,
+                chevron = false,
+            ) { showFonts = true }
+            GroupDivider()
+            NavRow(
+                title = "替换规则",
+                subtitle = "广告与乱码净化（正文/朗读同步生效）",
+                icon = Icons.Rounded.FindReplace,
+                chevron = true,
+            ) { onOpenSub(SettingsSubPage.RULES) }
+        }
+
+        // ================= 一级分组：听书与音频 =================
+        SettingsSectionHeader("听书与音频")
+        SettingsGroupCard {
+            val engineLabel = vm.voice.collectAsState().value.label.substringBefore(" ·")
+            NavRow(
+                title = "朗读引擎与音色",
+                subtitle = "当前：$engineLabel（模型缺失时回退系统语音）",
+                icon = Icons.Rounded.RecordVoiceOver,
+                chevron = false,
+            ) { showEngine = true }
+            GroupDivider()
+            SettingsSwitch(
+                title = "后台播放",
+                subtitle = "通知栏控制与锁屏继续朗读",
+                icon = Icons.Rounded.NotificationsActive,
+                checked = bgPlay,
+                onChange = onBgPlay,
+            )
+            GroupDivider()
+            SettingsSwitch(
+                title = "自动连播下一章",
+                subtitle = "本章播完自动续播下一章",
+                icon = Icons.Rounded.SkipNext,
+                checked = autoNext,
+                onChange = { settings.setAutoNext(it) },
+            )
+            GroupDivider()
+            SectionRow(
+                title = "高级合成参数",
+                subtitle = "默认倍速 ${speedLabel(speed)} · 提前缓存 $prefetch 章",
+                icon = Icons.Rounded.Tune,
+                expanded = hearAdvancedExpanded,
+                onClick = { hearAdvancedExpanded = !hearAdvancedExpanded },
+            )
+            AnimatedVisibility(visible = hearAdvancedExpanded) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f))
+                        .padding(vertical = 4.dp)
+                ) {
+                    SettingsChoice(
+                        title = "默认倍速",
+                        options = DEFAULT_SPEEDS.map { speedLabel(it) },
+                        selected = DEFAULT_SPEEDS.indexOfFirst { it == speed },
+                        onSelect = { i -> vm.setSpeed(DEFAULT_SPEEDS[i]) },
                     )
-                }
-                var showFonts by remember { mutableStateOf(false) }
-                NavRow("导入字体", "ttf/otf，随书一起用") { showFonts = true }
-                if (showFonts) {
-                    FontImportDialog(onDismiss = { showFonts = false })
-                }
-                Spacer(Modifier.height(8.dp))
-
-                // 阅读统计放进「阅读」展开区里，不再和平级菜单混在一起
-                var showStats by remember { mutableStateOf(false) }
-                NavRow("阅读统计", "今日看了多久、听了多久", chevron = false) { showStats = true }
-                if (showStats) {
-                    // daily_stats 走 Room（suspend），先在协程里读好再渲染，组合期不查库
-                    var dayRead by remember { mutableStateOf(0) }
-                    var dayListen by remember { mutableStateOf(0) }
-                    var weekRead by remember { mutableStateOf(0) }
-                    var weekListen by remember { mutableStateOf(0) }
-                    var bookRead by remember { mutableStateOf(0) }
-                    var bookListen by remember { mutableStateOf(0) }
-                    var bookWeekRead by remember { mutableStateOf(0) }
-                    var bookWeekListen by remember { mutableStateOf(0) }
-                    var bookStreak by remember { mutableStateOf(0) }
-                    val statBook = vm.book.collectAsState().value
-                    LaunchedEffect(Unit, statBook?.id) {
-                        dayRead = progress.readSeconds(0)
-                        dayListen = progress.listenSeconds(0)
-                        weekRead = progress.weekReadSeconds()
-                        weekListen = progress.weekListenSeconds()
-                        statBook?.let { b ->
-                            bookRead = progress.totalReadSeconds(b.id)
-                            bookListen = progress.totalListenSeconds(b.id)
-                            bookWeekRead = progress.weekReadSeconds(b.id)
-                            bookWeekListen = progress.weekListenSeconds(b.id)
-                            bookStreak = progress.readStreakDays(b.id)
-                        }
-                    }
-                    fun fmtMin(sec: Int): String =
-                        if (sec < 60) "${sec} 秒" else "${sec / 60} 分钟"
-                    AlertDialog(
-                        onDismissRequest = { showStats = false },
-                        title = { Text("阅读统计") },
-                        text = {
-                            Column {
-                                Text("今天", style = MaterialTheme.typography.labelMedium)
-                                Text("阅读 ${fmtMin(dayRead)} · 收听 ${fmtMin(dayListen)}")
-                                Spacer(Modifier.height(10.dp))
-                                Text("最近 7 天", style = MaterialTheme.typography.labelMedium)
-                                Text("阅读 ${fmtMin(weekRead)} · 收听 ${fmtMin(weekListen)}")
-                                statBook?.let { b ->
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        "本书《${b.name.take(12)}》",
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                    Text("累计阅读 ${fmtMin(bookRead)} · 累计收听 ${fmtMin(bookListen)}")
-                                    Text("近 7 天阅读 ${fmtMin(bookWeekRead)} · 收听 ${fmtMin(bookWeekListen)}")
-                                    Text("连续阅读 $bookStreak 天")
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { showStats = false }) { Text("关闭") }
-                        }
+                    SettingsChoice(
+                        title = "提前缓存章数",
+                        subtitle = "当前章往后自动准备几章音频",
+                        options = PREFETCH_OPTIONS.map { "$it 章" },
+                        selected = PREFETCH_OPTIONS.indexOfFirst { it == prefetch },
+                        onSelect = { i -> settings.setPrefetchAhead(PREFETCH_OPTIONS[i]) },
+                    )
+                    SettingsChoice(
+                        title = "离线音频缓存上限",
+                        subtitle = "超过后按最久没听的章节自动清理",
+                        options = POOL_OPTIONS.map { if (it == 0) "不限" else "$it 章" },
+                        selected = POOL_OPTIONS.indexOfFirst { it == pool },
+                        onSelect = { i -> settings.setPoolChapters(POOL_OPTIONS[i]) },
                     )
                 }
             }
         }
 
-        // ================= 有二级页面（带 ›）=================
-        NavRow("章节音频", "占用、删除、导出分享") { onOpenSub(SettingsSubPage.AUDIO) }
-        NavRow("生成队列", "排队中 / 生成中的章节") { onOpenSub(SettingsSubPage.QUEUE) }
-        var showGenerateAll by remember { mutableStateOf(false) }
-        NavRow("整本生成", "退出 App 也继续，后台逐章合成") { showGenerateAll = true }
-        if (showGenerateAll) {
-            GenerateAllDialog(onDismiss = { showGenerateAll = false })
-        }
-        NavRow("替换规则", "广告/乱码清理，正文·朗读·搜索同源") { onOpenSub(SettingsSubPage.RULES) }
-        var showTocGroups by remember { mutableStateOf(false) }
-        val tocGroups = remember(repo) { repo.tocGroups() }
-        val curTocId by settings.tocGroup.collectAsState()
-        val curTocName = tocGroups.firstOrNull { it.id == curTocId }?.name ?: "网络小说"
-        NavRow("默认分章规则", "$curTocName（导入预览里还能临时换）") { showTocGroups = true }
-        if (showTocGroups) {
-            AlertDialog(
-                onDismissRequest = { showTocGroups = false },
-                title = { Text("默认分章规则") },
-                text = {
-                    Column {
-                        tocGroups.forEach { g ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { settings.setTocGroup(g.id); showTocGroups = false }
-                                    .padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(
-                                    selected = g.id == curTocId,
-                                    onClick = { settings.setTocGroup(g.id); showTocGroups = false },
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(g.name, style = MaterialTheme.typography.bodyLarge)
-                            }
-                        }
-                    }
-                },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = { showTocGroups = false }) { Text("取消") }
-                },
-            )
-        }
-        NavRow("日志", "合成、引擎、播放的错误") { onOpenSub(SettingsSubPage.LOGS) }
-        NavRow("应用设置", "关于、帮助") { onOpenSub(SettingsSubPage.APP) }
-        NavRow("电池优化白名单", "后台听书保活") { context.requestBatteryWhitelist() }
-        NavRow("主题", themeName) { themeDialog = true }
-
-        // ================= 无二级页面（纯操作，放最底）=================
-        var confirmClearCache by remember { mutableStateOf(false) }
-        NavRow(
-            "清理缓存",
-            if (audioBytes > 0) "音频缓存 ${fmtBytes(audioBytes)}"
-            else "暂无音频缓存",
-            chevron = false
-        ) {
-            if (audioBytes > 0) confirmClearCache = true else tip = "没有缓存需要清理"
-        }
-        if (confirmClearCache) {
-            HearConfirmDialog(
-                title = "清空音频缓存？",
-                message = "将删除全部已生成音频（${fmtBytes(audioBytes)}）。书、目录、阅读进度都会保留，下次听会重新生成。",
-                confirmText = "清空",
-                onConfirm = {
-                    confirmClearCache = false
-                    scope.launch {
-                        vm.quiesceAudioTasks()
-                        withContext(Dispatchers.IO) { repo.clearAllAudio() }
-                        vm.clearAudioState()
-                        refreshSize()
-                        tip = "已清空缓存"
-                    }
-                },
-                onDismiss = { confirmClearCache = false }
-            )
+        // ================= 二级页面入口：音频资源与队列 =================
+        SettingsSectionHeader("音频与任务管理")
+        SettingsGroupCard {
+            NavRow(
+                title = "章节音频管理",
+                subtitle = if (audioBytes > 0) "已缓存 ${fmtBytes(audioBytes)} · 清理或分享" else "占用查看、删除与导出分享",
+                icon = Icons.Rounded.AudioFile,
+                chevron = true,
+            ) { onOpenSub(SettingsSubPage.AUDIO) }
+            GroupDivider()
+            NavRow(
+                title = "生成队列",
+                subtitle = "查看排队中 / 生成中的章节任务",
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                chevron = true,
+            ) { onOpenSub(SettingsSubPage.QUEUE) }
+            GroupDivider()
+            NavRow(
+                title = "整本后台生成",
+                subtitle = "退出应用也继续，后台逐章合成",
+                icon = Icons.Rounded.Downloading,
+                chevron = false,
+            ) { showGenerateAll = true }
         }
 
-        NavRow("版本", "L-Reader v${BuildConfig.VERSION_NAME}", chevron = false) {}
+        // ================= 外观与存储 =================
+        SettingsSectionHeader("外观与存储")
+        SettingsGroupCard {
+            NavRow(
+                title = "界面主题",
+                subtitle = themeName.ifEmpty { "默认" },
+                icon = Icons.Rounded.Palette,
+                chevron = false,
+            ) { themeDialog = true }
+            GroupDivider()
+            NavRow(
+                title = "电池优化白名单",
+                subtitle = "防止后台听书被系统休眠杀掉",
+                icon = Icons.Rounded.BatteryChargingFull,
+                chevron = false,
+            ) { context.requestBatteryWhitelist() }
+            GroupDivider()
+            NavRow(
+                title = "清理音频缓存",
+                subtitle = if (audioBytes > 0) "当前占用 ${fmtBytes(audioBytes)}（保留书架与进度）" else "暂无音频缓存",
+                icon = Icons.Rounded.DeleteSweep,
+                chevron = false,
+            ) {
+                if (audioBytes > 0) confirmClearCache = true else tip = "没有缓存需要清理"
+            }
+        }
+
+        // ================= 诊断与关于 =================
+        SettingsSectionHeader("诊断与关于")
+        SettingsGroupCard {
+            NavRow(
+                title = "运行日志",
+                subtitle = "合成、引擎与播放错误追踪",
+                icon = Icons.Rounded.BugReport,
+                chevron = true,
+            ) { onOpenSub(SettingsSubPage.LOGS) }
+            GroupDivider()
+            NavRow(
+                title = "应用设置与帮助",
+                subtitle = "关于信息与使用文档",
+                icon = Icons.Rounded.Info,
+                chevron = true,
+            ) { onOpenSub(SettingsSubPage.APP) }
+            GroupDivider()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.MenuBook,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    "版本",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "L-Reader v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
 
         if (tip.isNotEmpty()) {
             Text(
@@ -346,6 +347,97 @@ fun HearBookSettingsPane(
         }
     }
 
+    if (showFonts) {
+        FontImportDialog(onDismiss = { showFonts = false })
+    }
+    if (showStats) {
+        var dayRead by remember { mutableStateOf(0) }
+        var dayListen by remember { mutableStateOf(0) }
+        var weekRead by remember { mutableStateOf(0) }
+        var weekListen by remember { mutableStateOf(0) }
+        var bookRead by remember { mutableStateOf(0) }
+        var bookListen by remember { mutableStateOf(0) }
+        var bookWeekRead by remember { mutableStateOf(0) }
+        var bookWeekListen by remember { mutableStateOf(0) }
+        var bookStreak by remember { mutableStateOf(0) }
+        val statBook = vm.book.collectAsState().value
+        LaunchedEffect(Unit, statBook?.id) {
+            dayRead = progress.readSeconds(0)
+            dayListen = progress.listenSeconds(0)
+            weekRead = progress.weekReadSeconds()
+            weekListen = progress.weekListenSeconds()
+            statBook?.let { b ->
+                bookRead = progress.totalReadSeconds(b.id)
+                bookListen = progress.totalListenSeconds(b.id)
+                bookWeekRead = progress.weekReadSeconds(b.id)
+                bookWeekListen = progress.weekListenSeconds(b.id)
+                bookStreak = progress.readStreakDays(b.id)
+            }
+        }
+        fun fmtMin(sec: Int): String =
+            if (sec < 60) "${sec} 秒" else "${sec / 60} 分钟"
+        AlertDialog(
+            onDismissRequest = { showStats = false },
+            title = { Text("阅读统计") },
+            text = {
+                Column {
+                    Text("今天", style = MaterialTheme.typography.labelMedium)
+                    Text("阅读 ${fmtMin(dayRead)} · 收听 ${fmtMin(dayListen)}")
+                    Spacer(Modifier.height(10.dp))
+                    Text("最近 7 天", style = MaterialTheme.typography.labelMedium)
+                    Text("阅读 ${fmtMin(weekRead)} · 收听 ${fmtMin(weekListen)}")
+                    statBook?.let { b ->
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "本书《${b.name.take(12)}》",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Text("累计阅读 ${fmtMin(bookRead)} · 累计收听 ${fmtMin(bookListen)}")
+                        Text("近 7 天阅读 ${fmtMin(bookWeekRead)} · 收听 ${fmtMin(bookWeekListen)}")
+                        Text("连续阅读 $bookStreak 天")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStats = false }) { Text("关闭") }
+            }
+        )
+    }
+    if (showEngine) {
+        EnginePickDialog(
+            current = vm.voiceState().first,
+            onPick = { id ->
+                scope.launch {
+                    val firstVoice = if (id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
+                    else com.github.maplesukid.tts.local.TtsModels.byId(id).voices.firstOrNull()?.id ?: 0
+                    vm.setVoice(id, firstVoice, -1)
+                    showEngine = false
+                }
+            },
+            onDismiss = { showEngine = false },
+        )
+    }
+    if (showGenerateAll) {
+        GenerateAllDialog(onDismiss = { showGenerateAll = false })
+    }
+    if (confirmClearCache) {
+        HearConfirmDialog(
+            title = "清空音频缓存？",
+            message = "将删除全部已生成音频（${fmtBytes(audioBytes)}）。书、目录、阅读进度都会保留，下次听会重新生成。",
+            confirmText = "清空",
+            onConfirm = {
+                confirmClearCache = false
+                scope.launch {
+                    vm.quiesceAudioTasks()
+                    withContext(Dispatchers.IO) { repo.clearAllAudio() }
+                    vm.clearAudioState()
+                    refreshSize()
+                    tip = "已清空缓存"
+                }
+            },
+            onDismiss = { confirmClearCache = false }
+        )
+    }
     if (themeDialog) {
         ThemeSelectionDialog(
             onDismissRequest = { themeDialog = false },
@@ -362,35 +454,84 @@ private fun fmtBytes(b: Long): String =
     if (b <= 0) "0 MB" else String.format(java.util.Locale.ROOT, "%.1f MB", b / 1024f / 1024f)
 
 // =====================================================================
-// 小部件
+// 分层设置部件（一级分组卡片 vs 二级页面入口）
 // =====================================================================
 
 @Composable
-private fun SectionRow(title: String, expanded: Boolean, onClick: () -> Unit) {
-    Column {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
+private fun SettingsSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+private fun SettingsGroupCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(16.dp)),
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
+private fun GroupDivider() {
+    HorizontalDivider(
+        Modifier.padding(start = 50.dp, end = 16.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+    )
+}
+
+@Composable
+private fun SectionRow(
+    title: String,
+    subtitle: String = "",
+    icon: ImageVector? = null,
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
             Icon(
-                if (expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                icon,
                 null,
                 Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.width(14.dp))
         }
-        HorizontalDivider(
-            Modifier.padding(horizontal = 20.dp),
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Icon(
+            if (expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            null,
+            Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -401,14 +542,24 @@ private fun SettingsSwitch(
     subtitle: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
+    icon: ImageVector? = null,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .clickable { onChange(!checked) }
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                null,
+                Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(14.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle.isNotEmpty()) {
@@ -433,8 +584,8 @@ private fun SettingsChoice(
     onSelect: (Int) -> Unit,
     subtitle: String = "",
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         if (subtitle.isNotEmpty()) {
             Spacer(Modifier.height(2.dp))
             Text(
@@ -444,22 +595,15 @@ private fun SettingsChoice(
             )
         }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             options.forEachIndexed { i, label ->
-                val on = i == selected
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (on) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .background(
-                            if (on) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .clickable { onSelect(i) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                FilterChip(
+                    selected = i == selected,
+                    onClick = { onSelect(i) },
+                    label = { Text(label) },
                 )
             }
         }
@@ -470,7 +614,8 @@ private fun SettingsChoice(
 private fun NavRow(
     title: String,
     subtitle: String,
-    /** 有二级页面的才显示右侧箭头，纯操作项（清缓存/版本号）不显示 */
+    icon: ImageVector? = null,
+    /** 有二级页面的才显示右侧箭头，纯弹窗/操作项不显示 */
     chevron: Boolean = true,
     onClick: () -> Unit,
 ) {
@@ -478,9 +623,18 @@ private fun NavRow(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                null,
+                Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(14.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle.isNotEmpty()) {
@@ -493,12 +647,21 @@ private fun NavRow(
             }
         }
         if (chevron) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                null,
-                Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Box(
+                Modifier
+                    .padding(start = 8.dp)
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

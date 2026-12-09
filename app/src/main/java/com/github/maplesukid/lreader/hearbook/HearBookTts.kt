@@ -145,7 +145,7 @@ class HearBookTts(context: Context) {
             return 250
         }
         // 写盘时才定采样率：系统引擎首条在这里已经学到真实值，不再用 16k 常量
-        val rate = sampleRate
+        val rate = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
         WavUtils.writeWav(outFile, pcm16(chunks, samples), rate)
         return (samples * 1000L / rate.toLong()).toInt()
     }

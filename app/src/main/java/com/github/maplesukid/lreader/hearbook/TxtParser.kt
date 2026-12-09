@@ -238,7 +238,7 @@ object TxtParser {
      * 实际效果和"包含该子串"基本一致。
      */
     fun buildFtsQuery(raw: String): String? {
-        val spaced = spaceForFts(raw.take(40)).replace(Regex("[\"*():^]"), "")
+        val spaced = spaceForFts(raw.take(40)).replace(Regex("[\"*():^+\\-/\\[\\]{}\\\\]"), "")
         val tokens = spaced.split(' ').filter { it.isNotBlank() }
             .filterNot { it.equals("and", ignoreCase = true) }
             .filterNot { it.equals("or", ignoreCase = true) }

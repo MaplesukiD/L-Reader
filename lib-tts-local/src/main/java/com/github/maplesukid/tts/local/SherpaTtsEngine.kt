@@ -71,8 +71,10 @@ class SherpaTtsEngine(
 
         _state.value = EngineState.Loading
         return try {
-            releaseLoaded()
-            tts = withContext(dispatcher) { createEngine(modelId) }
+            withContext(dispatcher) {
+                releaseLoaded()
+                createEngine(modelId)
+            }.also { tts = it }
             loadedModel = modelId
             lastError = null
             _state.value = EngineState.Ready
@@ -94,24 +96,36 @@ class SherpaTtsEngine(
         if (text.isBlank()) return Ok(Unit)
         if (!prepare(voice.modelId)) return Err(TtsError.Load(lastError))
 
-        cancelled = false
         return mutex.withLock {
+            cancelled = false
             val engine = tts ?: return@withLock Err(TtsError.Load(lastError))
             try {
+                val callback = PcmCallback(onPcm) { cancelled }
                 withContext(dispatcher) {
-                    engine.generateWithCallback(text, voice.voiceId, 1.0f) { samples ->
-                        if (cancelled) {
-                            0
-                        } else {
-                            onPcm(samples)
-                            1
-                        }
-                    }
+                    engine.generateWithCallback(text, voice.voiceId, 1.0f, callback)
                 }
                 scheduleIdleRelease()
                 if (cancelled) Err(TtsError.Cancelled) else Ok(Unit)
             } catch (e: Throwable) {
                 Err(TtsError.Generate(e))
+            }
+        }
+    }
+
+    /**
+     * 显式具名回调类：避免 Kotlin 2.1 invokedynamic Lambda 缺少 invoke([F)Ljava/lang/Integer;
+     * 导致 libsherpa-onnx-jni.so GetMethodID 失败触发 SIGABRT，并防止 R8 内联/合并匿名类。
+     */
+    private class PcmCallback(
+        private val onPcm: (FloatArray) -> Unit,
+        private val isCancelled: () -> Boolean,
+    ) : Function1<FloatArray, Int> {
+        override fun invoke(samples: FloatArray): Int {
+            return if (isCancelled()) {
+                0
+            } else {
+                onPcm(samples)
+                1
             }
         }
     }
@@ -123,8 +137,10 @@ class SherpaTtsEngine(
     override suspend fun release() {
         idleJob?.cancel()
         idleJob = null
-        // 等正在跑的 generate 结束再释放 native，避免 use-after-free
-        mutex.withLock { releaseLoaded() }
+        // 等正在跑的 generate 结束再在单线程上释放 native，避免 use-after-free 与跨线程析构
+        mutex.withLock {
+            withContext(dispatcher) { releaseLoaded() }
+        }
         _state.value = EngineState.Idle
     }
 
@@ -147,7 +163,6 @@ class SherpaTtsEngine(
                     model = "$dir/model.int8.onnx",
                     voices = "$dir/voices.bin",
                     tokens = "$dir/tokens.txt",
-                    dataDir = "$dir/espeak-ng-data",
                     lexicon = "$dir/lexicon-us-en.txt,$dir/lexicon-zh.txt",
                 ),
                 numThreads = threads,
@@ -160,7 +175,6 @@ class SherpaTtsEngine(
                     model = "$dir/model.int8.onnx",
                     lexicon = "$dir/lexicon.txt",
                     tokens = "$dir/tokens.txt",
-                    dictDir = "$dir/dict",
                 ),
                 numThreads = threads,
                 debug = false,

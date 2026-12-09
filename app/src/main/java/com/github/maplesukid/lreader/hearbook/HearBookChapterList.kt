@@ -25,12 +25,17 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -114,7 +119,7 @@ private fun VolumeHeader(volume: String, count: Int, collapsed: Boolean, onToggl
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChapterPane(
     book: BookMeta,
@@ -177,51 +182,99 @@ internal fun ChapterPane(
             subtitle = "共 ${book.chapters.size} 章",
             onBack = onBack,
             actions = {
+                if (hearMode) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.padding(end = 4.dp),
+                    ) {
+                        Row(
+                            Modifier
+                                .clickable(onClick = onEngineClick)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Headphones, null,
+                                Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                engineLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         )
 
-        // 目录 / 划线 切换
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PaneTab("目录", tab == 0) { tab = 0 }
-            PaneTab("标注 ${annotations.size}", tab == 1) { tab = 1 }
-            PaneTab("书签 ${bookmarks.size}", tab == 2) { tab = 2 }
-            Spacer(Modifier.weight(1f))
+        // 目录 / 标注 / 书签 全宽分页签，不再和音色/继续提示挤在一行
+        val tabTitles = listOf(
+            "目录",
+            if (annotations.isNotEmpty()) "标注 ${annotations.size}" else "标注",
+            if (bookmarks.isNotEmpty()) "书签 ${bookmarks.size}" else "书签",
+        )
+        PrimaryTabRow(selectedTabIndex = tab) {
+            tabTitles.forEachIndexed { idx, label ->
+                Tab(
+                    selected = tab == idx,
+                    onClick = { tab = idx },
+                    text = {
+                        Text(
+                            label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                )
+            }
+        }
+
+        if (tab == 0 && textProgress != null && !selectMode) {
+            val chIdx = textProgress.first
+            val chTitle = book.chapters.getOrNull(chIdx)?.title.orEmpty()
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
                 Row(
-                    Modifier.clickable(onClick = onEngineClick).padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onContinue(chIdx) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        Icons.Rounded.Headphones, null,
-                        Modifier.size(15.dp),
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        Icons.Rounded.PlayArrow,
+                        null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        engineLabel,
+                        if (chTitle.isNotBlank()) "继续阅读 · $chTitle"
+                        else "继续阅读 · 第 ${chIdx + 1} 章",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-            }
-            Spacer(Modifier.weight(1f))
-            if (textProgress != null) {
-                Text(
-                    "上次读到第 ${textProgress.first + 1} 章",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onContinue(textProgress.first) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                )
             }
         }
 
@@ -503,14 +556,18 @@ internal fun ChapterPane(
             }
         }
 
+        val hasBottomBar = tab == 0 && (hearMode || selectMode)
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(if (hasBottomBar) Modifier else Modifier.navigationBarsPadding()),
             state = chapterListState,
             contentPadding = PaddingValues(bottom = 12.dp)
         ) {
-            for ((i, r) in rows.withIndex()) {
+            for (r in rows) {
                 when (r) {
-                    is DirRow.Header -> stickyHeader(key = "vol-$i-${r.volume}") {
+                    is DirRow.Header -> stickyHeader(key = "vol-${r.volume}") {
                         VolumeHeader(
                             volume = r.volume,
                             count = r.count,
@@ -593,35 +650,6 @@ internal fun ChapterPane(
         footer()
         }
     }
-
-/** 目录/划线 顶部小切换按钮 */@Composable
-internal fun PaneTab(text: String, active: Boolean, onClick: () -> Unit) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(
-                if (active) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceContainerHighest
-            )
-            .clickable(onClickLabel = text, role = Role.Tab, onClick = onClick)
-            .semantics {
-                contentDescription = text
-                stateDescription = if (active) "已选中" else "未选中"
-            }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (active) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

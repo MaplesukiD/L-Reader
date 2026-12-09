@@ -9,10 +9,6 @@
 # 判断SVG库是否存在 (io.noties.markwon.image.svg.SvgSupport)
 -keepnames class com.caverock.androidsvg.SVG
 
-
-# OKIO
--keep class okio.* { *; }
-
 # 保持 ViewBinding 实现类中的所有名称以 “inflate” 开头的方法不被混淆
 -keepclassmembers class * implements androidx.viewbinding.ViewBinding {
     public static ** inflate(...);
@@ -79,3 +75,9 @@
 # ---- sherpa-onnx（二期本地 TTS）----
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -keepclassmembers class com.k2fsa.sherpa.onnx.** { *; }
+-keep class com.github.maplesukid.tts.local.SherpaTtsEngine$PcmCallback {
+    java.lang.Integer invoke(float[]);
+}
+-keepclassmembers class com.github.maplesukid.tts.local.** {
+    java.lang.Integer invoke(float[]);
+}

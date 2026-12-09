@@ -3,6 +3,7 @@ package com.github.maplesukid.lreader.hearbook
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,13 +58,15 @@ class AudioTaskManager(
 
     /** 让所有在途任务作废：切书、停止、清缓存、改朗读选项时调用 */
     fun invalidate() {
-        synchronized(lock) {
+        val oldJob = synchronized(lock) {
             generation += 1
             pending.clear()
             runningPrio = null
+            val j = workerJob
+            workerJob = null
+            j
         }
-        workerJob?.cancel()
-        workerJob = null
+        oldJob?.cancel()
         // 打断正在跑的 native 合成，别等它把这一组念完
         cancelNative()
     }
@@ -139,11 +142,12 @@ class AudioTaskManager(
     }
 
     private suspend fun workerLoop() {
+        val myJob = currentCoroutineContext()[Job]
         while (true) {
             val next = synchronized(lock) {
                 val n = pickNext()
                 if (n == null) {
-                    workerJob = null
+                    if (workerJob === myJob) workerJob = null
                     null
                 } else n
             } ?: return
@@ -151,7 +155,9 @@ class AudioTaskManager(
                 // 单飞：旧 worker 卡在 native 合成时，新 worker 必须等它退出
                 runMutex.withLock { onRun(next.first, next.second) }
             } catch (e: CancellationException) {
-                synchronized(lock) { workerJob = null }
+                synchronized(lock) {
+                    if (workerJob === myJob) workerJob = null
+                }
                 throw e
             } catch (_: Exception) {
                 // 单章失败不影响后面的任务

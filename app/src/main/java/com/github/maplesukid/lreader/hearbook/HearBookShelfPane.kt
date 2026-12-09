@@ -1,5 +1,3 @@
-@file:OptIn(kotlinx.coroutines.FlowPreview::class)
-
 package com.github.maplesukid.lreader.hearbook
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -7,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,34 +21,44 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.foundation.border
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +104,6 @@ internal fun ReadingEmptyHint() {
 internal fun ShelfPane(
     books: List<BookMeta>,
     hint: String,
-    voiceLabel: String,
     /** 导入中：(已导入章数, 总章数)；null = 没在导入 */
     importing: Pair<Int, Int>? = null,
     onCancelImport: () -> Unit = {},
@@ -106,63 +112,118 @@ internal fun ShelfPane(
     coverPathOf: (String) -> String? = { null },
     onOpen: (BookMeta) -> Unit,
     onContinue: (BookMeta) -> Unit,
+    onOpenCatalog: (BookMeta) -> Unit = onOpen,
     onPickCover: (BookMeta) -> Unit,
     onImport: () -> Unit,
     onImportBatch: () -> Unit = {},
-    onSettings: () -> Unit,
     onRename: (BookMeta) -> Unit,
     onClearAudio: (BookMeta) -> Unit,
     onDelete: (BookMeta) -> Unit,
-    onScriptCycle: (BookMeta) -> Unit,
-    onOpenTab: (BookMeta, Int) -> Unit,
     onOpenDetail: (BookMeta) -> Unit = {},
     groups: List<String> = emptyList(),
     selectedGroup: String = "",
     onSelectGroup: (String) -> Unit = {},
     onSetGroup: (BookMeta, String) -> Unit = { _, _ -> },
+    selectMode: Boolean = false,
+    selectedIds: Map<String, Boolean> = emptyMap(),
+    onToggleSelectMode: () -> Unit = {},
+    onLongPressBook: (BookMeta) -> Unit = {},
+    onSelectBook: (BookMeta) -> Unit = {},
+    onSelectAllBooks: (List<BookMeta>) -> Unit = {},
+    onDeleteSelected: () -> Unit = {},
 ) {
+    val shown = remember(books, selectedGroup) {
+        if (selectedGroup.isEmpty()) books
+        else books.filter { it.group == selectedGroup }
+    }
+    val selectedCount = shown.count { selectedIds[it.id] == true }
+    var showAddMenu by remember { mutableStateOf(false) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
+
     Column(Modifier.fillMaxSize()) {
-        HearTopBar(
-            title = "书架",
-            subtitle = if (books.isEmpty()) "还没有书" else "共 ${books.size} 本",
-            actions = {
-                Text(
-                    "批量",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onImportBatch)
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                )
-                IconButton(onClick = onImport) {
-                    Icon(Icons.Rounded.Add, contentDescription = "导入txt")
+        if (selectMode) {
+            HearTopBar(
+                title = "已选 $selectedCount 本",
+                onBack = onToggleSelectMode,
+                actions = {
+                    TextButton(onClick = { onSelectAllBooks(shown) }) {
+                        Text(if (selectedCount == shown.size && shown.isNotEmpty()) "取消全选" else "全选")
+                    }
+                    TextButton(
+                        enabled = selectedCount > 0,
+                        onClick = { confirmBatchDelete = true },
+                    ) {
+                        Text(
+                            "删除",
+                            color = if (selectedCount > 0) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        )
+                    }
                 }
-            }
-        )
+            )
+        } else {
+            HearTopBar(
+                title = "书架",
+                subtitle = if (books.isEmpty()) "还没有书" else "共 ${books.size} 本",
+                actions = {
+                    Box {
+                        IconButton(onClick = { showAddMenu = true }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "添加书籍")
+                        }
+                        DropdownMenu(
+                            expanded = showAddMenu,
+                            onDismissRequest = { showAddMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("导入 TXT 书籍") },
+                                leadingIcon = { Icon(Icons.Rounded.Add, null) },
+                                onClick = { showAddMenu = false; onImport() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("批量导入多个 TXT") },
+                                leadingIcon = { Icon(Icons.Rounded.Folder, null) },
+                                onClick = { showAddMenu = false; onImportBatch() },
+                            )
+                            if (books.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("多选管理") },
+                                    leadingIcon = { Icon(Icons.Rounded.CheckBox, null) },
+                                    onClick = { showAddMenu = false; onToggleSelectMode() },
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+        }
 
         val imp = importing
         if (imp != null) {
-            // 导入进度 + 取消：大书导入要好几秒，不能干等也没法中断
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             ) {
-                Text(
-                    "正在导入 ${imp.first}/${imp.second} 章…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "取消",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onCancelImport() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "正在导入 ${imp.first}/${imp.second} 章…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onCancelImport() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
         } else if (hint.isNotEmpty()) {
             Text(
@@ -173,33 +234,38 @@ internal fun ShelfPane(
             )
         }
 
-        // 分组过滤：有分组的书才显示 chip 栏；"全部"永远在首位
+        // 分组过滤：有分组的书才显示 chip 栏
         if (groups.isNotEmpty()) {
             Row(
                 Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PaneTab("全部", selectedGroup.isEmpty()) { onSelectGroup("") }
+                FilterChip(
+                    selected = selectedGroup.isEmpty(),
+                    onClick = { onSelectGroup("") },
+                    label = { Text("全部") },
+                )
                 for (g in groups) {
-                    PaneTab(g, selectedGroup == g) {
-                        onSelectGroup(if (selectedGroup == g) "" else g)
-                    }
+                    FilterChip(
+                        selected = selectedGroup == g,
+                        onClick = { onSelectGroup(if (selectedGroup == g) "" else g) },
+                        label = { Text(g) },
+                    )
                 }
             }
         }
 
         if (books.isEmpty()) {
             EmptyHint(
-                icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(56.dp)) },
+                icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(52.dp)) },
                 title = "书架是空的",
-                subtitle = "点右上角 + 导入一个 txt，自动分章",
+                subtitle = "点右上角 + 导入 TXT 书籍",
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         } else {
-            // 书架滚动位置：下次回来接着上次的位置，走 AppSettings 单一入口
             val shelfContext = LocalContext.current
             val shelfSettings = remember(shelfContext) { AppSettings.get(shelfContext) }
             val savedShelfScroll by shelfSettings.shelfScroll.collectAsState()
@@ -212,46 +278,57 @@ internal fun ShelfPane(
                     .debounce(500)
                     .collect { idx -> shelfSettings.setShelfScroll(idx) }
             }
-            // 分组过滤在本层做：调用方只管传全量 books + 当前选中组
-            val shown = remember(books, selectedGroup) {
-                if (selectedGroup.isEmpty()) books
-                else books.filter { it.group == selectedGroup }
-            }
             if (shown.isEmpty()) {
                 EmptyHint(
-                    icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(56.dp)) },
+                    icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(52.dp)) },
                     title = "这个分组是空的",
-                    subtitle = "长按书卡可设置分组",
+                    subtitle = "切换「全部」或从其他分组移入",
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
             } else {
-            LazyColumn(
-                state = shelfState,
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                itemsIndexed(shown, key = { _, b -> b.id }) { _, b ->
-                    BookCard(
-                        book = b,
-                        voiceLabel = voiceLabel,
-                        lastRead = lastReadOf(b.id),
-                        coverPath = coverPathOf(b.id),
-                        groups = groups,
-                        onOpen = { onOpen(b) },
-                        onContinue = { onContinue(b) },
-                        onPickCover = { onPickCover(b) },
-                        onRename = { onRename(b) },
-                        onClearAudio = { onClearAudio(b) },
-                        onDelete = { onDelete(b) },
-                        onScriptCycle = { onScriptCycle(b) },
-                        onOpenTab = { tab -> onOpenTab(b, tab) },
-                        onOpenDetail = { onOpenDetail(b) },
-                        onSetGroup = { g -> onSetGroup(b, g) },
-                    )
+                LazyColumn(
+                    state = shelfState,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(shown, key = { _, b -> b.id }) { _, b ->
+                        BookCard(
+                            book = b,
+                            lastRead = lastReadOf(b.id),
+                            coverPath = coverPathOf(b.id),
+                            groups = groups,
+                            selectMode = selectMode,
+                            selected = selectedIds[b.id] == true,
+                            onOpen = { if (selectMode) onSelectBook(b) else onOpen(b) },
+                            onLongClick = {
+                                if (!selectMode) onLongPressBook(b) else onSelectBook(b)
+                            },
+                            onContinue = { onContinue(b) },
+                            onOpenCatalog = { onOpenCatalog(b) },
+                            onPickCover = { onPickCover(b) },
+                            onRename = { onRename(b) },
+                            onClearAudio = { onClearAudio(b) },
+                            onDelete = { onDelete(b) },
+                            onOpenDetail = { onOpenDetail(b) },
+                            onSetGroup = { g -> onSetGroup(b, g) },
+                        )
+                    }
                 }
             }
-            }
+        }
+
+        if (confirmBatchDelete) {
+            HearConfirmDialog(
+                title = "删除选中的 $selectedCount 本书？",
+                message = "书籍正文、全部生成音频与阅读进度都会被删除，不可恢复。",
+                confirmText = "删除",
+                onConfirm = {
+                    confirmBatchDelete = false
+                    onDeleteSelected()
+                },
+                onDismiss = { confirmBatchDelete = false },
+            )
         }
 
         footer()
@@ -262,7 +339,6 @@ internal fun ShelfPane(
 @Composable
 internal fun BookCard(
     book: BookMeta,
-    voiceLabel: String,
     lastRead: Pair<Int, Int>?,
     coverPath: String?,
     onOpen: () -> Unit,
@@ -271,38 +347,68 @@ internal fun BookCard(
     onPickCover: () -> Unit,
     onClearAudio: () -> Unit,
     onDelete: () -> Unit,
-    onScriptCycle: () -> Unit,
-    onOpenTab: (Int) -> Unit,
+    onOpenCatalog: () -> Unit = onOpen,
     groups: List<String> = emptyList(),
+    selectMode: Boolean = false,
+    selected: Boolean = false,
+    onLongClick: () -> Unit = {},
     onOpenDetail: () -> Unit = {},
     onSetGroup: (String) -> Unit = {},
 ) {
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(book.id) { mutableStateOf(false) }
     // 0 = 无，1 = 清空音频，2 = 删除书
-    var confirmAction by remember { mutableStateOf(0) }
+    var confirmAction by remember(book.id) { mutableStateOf(0) }
     var showGroupDialog by remember(book.id) { mutableStateOf(false) }
     val color = coverColor(book.name)
 
     Card(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.surfaceContainerLow
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            Modifier.fillMaxWidth()
-                .combinedClickable(onClick = onOpen, onLongClick = { showGroupDialog = true })
-                .padding(14.dp),
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onOpen, onLongClick = onLongClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selectMode) {
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHighest
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) {
+                        Icon(
+                            Icons.Rounded.Check, null,
+                            Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+            }
+
             Box(
                 Modifier
-                    .size(width = 54.dp, height = 74.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .size(width = 52.dp, height = 72.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        RoundedCornerShape(8.dp),
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                // 底：首字占位（没封面/加载失败时露出来）
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -312,11 +418,10 @@ internal fun BookCard(
                     Text(
                         book.name.take(1),
                         color = Color.White,
-                        fontSize = 26.sp,
+                        fontSize = 24.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
-                // 封面：Coil 负责内存/磁盘两级缓存 + 后台解码，不再手写 LruCache
                 if (coverPath != null) {
                     coil3.compose.AsyncImage(
                         model = coverPath,
@@ -336,77 +441,78 @@ internal fun BookCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(4.dp))
+                val totalCh = book.chapterCount.coerceAtLeast(1)
+                val pct = if (lastRead != null) (((lastRead.first + 1) * 100f) / totalCh).toInt().coerceIn(1, 100) else 0
+                val progressText = if (lastRead != null) {
+                    "已读 $pct% · 第 ${lastRead.first + 1}/${book.chapterCount} 章"
+                } else {
+                    "共 ${book.chapterCount} 章 · 未开始"
+                }
                 Text(
-                    "${book.chapterCount} 章 · 朗读音色 $voiceLabel",
+                    if (book.group.isNotEmpty()) "$progressText · ${book.group}" else progressText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-            if (lastRead != null) {
-                // 直接跳回上次阅读位置
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Text(
-                        "继续\n第${lastRead.first + 1}章",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                if (lastRead != null) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { (lastRead.first + 1).toFloat() / totalCh },
                         modifier = Modifier
-                            .clickable { onContinue() }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .fillMaxWidth(0.7f)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp)),
                     )
                 }
-                Spacer(Modifier.width(4.dp))
             }
-            Box {
-                IconButton(onClick = { menu = true }) {
-                    Icon(
-                        Icons.Rounded.MoreVert, contentDescription = "更多",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("书籍详情") },
-                        onClick = { menu = false; onOpenDetail() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (book.group.isEmpty()) "设置分组" else "分组：${book.group}") },
-                        onClick = { menu = false; showGroupDialog = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("标注") },
-                        onClick = { menu = false; onOpenTab(1) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("书签") },
-                        onClick = { menu = false; onOpenTab(2) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("改名") },
-                        leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                        onClick = { menu = false; onRename() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("设置封面") },
-                        onClick = { menu = false; onPickCover() }
-                    )
-                    // 点一次换下一个：原文 → 简体 → 繁体 → 原文
-                    DropdownMenuItem(
-                        text = { Text("简繁：${ScriptConverter.label(book.script)}") },
-                        onClick = { menu = false; onScriptCycle() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("清空音频") },
-                        leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
-                        onClick = { menu = false; confirmAction = 1 }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("删除") },
-                        leadingIcon = { Icon(Icons.Rounded.Delete, null) },
-                        onClick = { menu = false; confirmAction = 2 }
-                    )
+            if (!selectMode) {
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(
+                            Icons.Rounded.MoreVert, contentDescription = "更多操作",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("查看目录") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.List, null) },
+                            onClick = { menu = false; onOpenCatalog() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("书籍详情") },
+                            leadingIcon = { Icon(Icons.Rounded.Info, null) },
+                            onClick = { menu = false; onOpenDetail() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (book.group.isEmpty()) "设置分组" else "分组：${book.group}") },
+                            leadingIcon = { Icon(Icons.Rounded.Folder, null) },
+                            onClick = { menu = false; showGroupDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("改名") },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                            onClick = { menu = false; onRename() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("更换封面") },
+                            leadingIcon = { Icon(Icons.Rounded.Image, null) },
+                            onClick = { menu = false; onPickCover() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("清空音频") },
+                            leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
+                            onClick = { menu = false; confirmAction = 1 }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除书籍", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error)
+                            },
+                            onClick = { menu = false; confirmAction = 2 }
+                        )
+                    }
                 }
             }
         }
@@ -480,19 +586,10 @@ private fun GroupSetDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         for (g in groups) {
-                            Text(
-                                g,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (g == draft) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .background(
-                                        if (g == draft) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                    .clickable { draft = g }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            FilterChip(
+                                selected = g == draft,
+                                onClick = { draft = g },
+                                label = { Text(g) },
                             )
                         }
                     }
@@ -544,7 +641,7 @@ internal fun BatchImportBody(queue: BatchQueue) {
                 val statusText = when (item.status) {
                     BatchQueue.Status.IDLE -> "等待中"
                     BatchQueue.Status.GENERATING ->
-                        if (item.total > 0) "生成中 ${item.done}/${item.total} 章" else "生成中…"
+                        if (item.total > 0) "导入中 ${item.done}/${item.total} 章" else "准备中…"
                     BatchQueue.Status.DONE -> "完成（${item.chapters} 章）"
                     BatchQueue.Status.FAILED -> "失败：${item.error ?: "未知错误"}"
                     BatchQueue.Status.SKIPPED -> "已跳过"

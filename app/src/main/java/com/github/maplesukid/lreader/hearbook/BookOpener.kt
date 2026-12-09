@@ -213,7 +213,12 @@ class BookOpener(
         }
     }
 
-    fun openChapter(chapter: Int, autoPlayGroup: Int? = null, autoPlayOffsetMs: Int = 0) {
+    fun openChapter(
+        chapter: Int,
+        autoPlayGroup: Int? = null,
+        autoPlayOffsetMs: Int = 0,
+        navigateToReader: Boolean = true,
+    ) {
         val r = deps.repo ?: return
         val b = reading.book.value ?: return
         if (chapter < 0 || chapter >= b.chapters.size) return
@@ -242,11 +247,11 @@ class BookOpener(
         scope.launch {
             var opened = false
             try {
-                opened = openChapterInternal(r, b, bid, chapter, openGen)
+                opened = openChapterInternal(r, b, bid, chapter, openGen, navigateToReader)
             } finally {
                 // 失败兜底：读章失败/过期都不能卡在"正在打开"和 Preparing
                 if (!opened && reading.bookId == bid && reading.isCurrentOpen(openGen)) {
-                    reading.setRoute(ReadingSession.ReaderRoute.Catalog(bid))
+                    if (navigateToReader) reading.setRoute(ReadingSession.ReaderRoute.Catalog(bid))
                     playback.update {
                         if (it.chapter == chapter && it.phase == HearBookSession.PlaybackPhase.Preparing)
                             it.copy(phase = HearBookSession.PlaybackPhase.Paused)
@@ -268,6 +273,7 @@ class BookOpener(
         bid: String,
         chapter: Int,
         openGen: Int,
+        navigateToReader: Boolean = true,
     ): Boolean {
             val ch = r.readChapter(bid, chapter) ?: return false
             if (reading.bookId != bid || !reading.isCurrentOpen(openGen)) return false
@@ -323,8 +329,10 @@ class BookOpener(
                 deps.progress?.savedOffset(bid, chapter) ?: 0,
             )
             reading.setAnchor(bid, chapter, saved)
-            reading.reader.value = HearBookSession.ReaderState(chapter, ch.title, sents, ranges, paras)
-            reading.setRoute(ReadingSession.ReaderRoute.Reading(bid, chapter))
+            if (navigateToReader) {
+                reading.reader.value = HearBookSession.ReaderState(chapter, ch.title, sents, ranges, paras)
+                reading.setRoute(ReadingSession.ReaderRoute.Reading(bid, chapter))
+            }
             playback.update { it.copy(
                 chapter = chapter,
                 totalGroups = ranges.size,
@@ -349,7 +357,7 @@ class BookOpener(
                 } else {
                     merged.prefix.getOrElse(playback.base.coerceIn(merged.prefix.indices)) { 0 }.toLong()
                 }
-                deps.player?.openChapterMerged(key, merged.file, playback.mediaMeta, merged.prefix, startMs)
+                deps.player?.openChapterMerged(key, merged.file, playback.mediaMeta, merged.prefix, startMs, playback.base)
                 if (want != null) {
                     deps.player?.play()
                     deps.ensureService()
@@ -595,8 +603,9 @@ class BookOpener(
             deps.reportStatus("全书播完了")
             return
         }
+        val inReader = reading.route.value is ReadingSession.ReaderRoute.Reading
         deps.reportStatus("自动播放第 ${next + 1} 章")
-        openChapter(next, 0)
+        openChapter(next, 0, navigateToReader = inReader)
         deps.ensureService()
     }
 
