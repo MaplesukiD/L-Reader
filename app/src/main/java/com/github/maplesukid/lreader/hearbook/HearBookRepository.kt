@@ -141,6 +141,7 @@ class HearBookRepository(
             get() = audioGenerationCounter.get()
 
         fun bumpAudioGeneration() {
+            audioBytesCacheGen = -1
             audioGenerationCounter.incrementAndGet()
         }
 
@@ -172,7 +173,7 @@ class HearBookRepository(
          * 避免换音色后串音。
          */
         fun signature(
-            modelId: String = TtsModels.MELO,
+            modelId: String = TtsModels.SYSTEM,
             voiceId: Int = 0,
             dialogVoiceId: Int = -1,
             modelVersion: String = TtsModels.byId(modelId).version,
@@ -257,15 +258,22 @@ class HearBookRepository(
         File(audioDir(bookId, chapter), bucket)
 
     /**
-     * 组音频文件布局：一章一个目录 `a{chapter}/`，桶内组号即文件名 `{group}.wav`。
-     * 播放列表的条目 id 与之对应："B{bookId}C{chapter}G{group}"
-     * （见 [HearBookPlayer.mediaIdFor]），同一章共享前缀，可按章查找/删除。
-     * 签名变化（换音色/改分组）时换桶重下，旧桶保留可回退，见 [beginChapterAudio]。
+     * 组音频文件布局：优先 `.m4a`（AAC 压缩，约原 WAV 的 1/10 体积）。
      */
     fun groupFile(bookId: String, chapter: Int, group: Int, bucket: String): File =
-        File(bucketDir(bookId, chapter, bucket), "$group.wav")
+        File(bucketDir(bookId, chapter, bucket), "$group.m4a")
 
-    /** 该章各桶里真实存在的组 wav（递归，不含已废弃的桶外散文件，不含整章合并文件） */
+    /** 兼容读取：若磁盘已有新 `.m4a` 则优先用之，否则回退读取历史 `.wav` */
+    fun resolvedGroupFile(bookId: String, chapter: Int, group: Int, bucket: String): File {
+        val dir = bucketDir(bookId, chapter, bucket)
+        val m4a = File(dir, "$group.m4a")
+        if (m4a.isFile) return m4a
+        val wav = File(dir, "$group.wav")
+        if (wav.isFile) return wav
+        return m4a
+    }
+
+    /** 该章各桶里真实存在的组音频文件（含 `.m4a` 与历史 `.wav`，不含整章合并文件） */
     fun bucketAudioFiles(bookId: String, chapter: Int): List<File> {
         val root = audioDir(bookId, chapter)
         if (!root.isDirectory) return emptyList()
@@ -273,7 +281,10 @@ class HearBookRepository(
         root.listFiles()?.forEach { bucket ->
             if (!bucket.isDirectory || !bucket.name.startsWith("Mp")) return@forEach
             bucket.listFiles()?.forEach { f ->
-                if (f.isFile && f.extension == "wav" && f.nameWithoutExtension.toIntOrNull() != null) out.add(f)
+                val ext = f.extension.lowercase()
+                if (f.isFile && (ext == "m4a" || ext == "wav") && f.nameWithoutExtension.toIntOrNull() != null) {
+                    out.add(f)
+                }
             }
         }
         return out.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }
@@ -302,36 +313,17 @@ class HearBookRepository(
      * 不能留一个"库里没登记"的孤儿被播放器捡到。
      * @return 合并后时长 ms，失败返回 0
      */
+    /**
+     * 不再额外在磁盘保存整章合并双份文件（避免空间翻倍与合并过期导致 FILE_NOT_FOUND）；
+     * ExoPlayer 原生支持组文件无缝连续播放。保留方法签名以兼容调用点。
+     */
     suspend fun tryMergeChapter(
         bookId: String,
         chapter: Int,
         bucket: String,
         groupCount: Int,
         sig: String,
-    ): Int = withContext(Dispatchers.IO) {
-        if (groupCount <= 0) return@withContext 0
-        mergeLocks.getOrPut("$bookId/$chapter/$bucket") { Mutex() }.withLock {
-            val out = mergedChapterFile(bookId, chapter, bucket)
-            // 锁内二次检查：等锁这会儿别人已经拼好了，直接用
-            val existingMs = WavUtils.durationMsOf(out)
-            if (out.isFile && existingMs > 0) return@withContext existingMs
-            val files = (0 until groupCount).map { groupFile(bookId, chapter, it, bucket) }
-            if (files.any { !WavUtils.isWavReadable(it) }) return@withContext 0
-            val ms = WavUtils.concatWavs(files, out)
-            if (ms <= 0) {
-                runCatching { out.delete() }
-                return@withContext 0
-            }
-            if (!isChapterReady(bookId, chapter, sig)) {
-                // 合并这会儿功夫章被作废了（清缓存/签名变了）：孤儿不能留
-                runCatching { out.delete() }
-                return@withContext 0
-            }
-            bumpAudioGeneration()
-            HearBookLog.info("音频", "第 ${chapter + 1} 章已合并为单个文件（${ms / 1000} 秒）")
-            ms
-        }
-    }
+    ): Int = 0
 
     /** 该章最近用过的桶（按目录修改时间）；导出/管理页用它定位"当前"音色 */
     fun newestBucket(bookId: String, chapter: Int): String? {
@@ -385,9 +377,9 @@ class HearBookRepository(
         return v
     }
 
-    /** 清掉所有书的所有音频（不动书和阅读进度） */
+    /** 清掉所有书的所有音频（先取消后台任务再删盘，最后再更新版本号避免缓存残留） */
     suspend fun clearAllAudio() {
-        bumpAudioGeneration()
+        runCatching { GenerateAllWorker.cancelAll(ctx) }
         dao.deleteAllAudioProgress()
         for (b in dao.books().first()) clearAudioRows(b.id)
         for (book in root().listFiles().orEmpty()) {
@@ -395,6 +387,7 @@ class HearBookRepository(
                 if (d.name.startsWith("a")) deleteTree(d)
             }
         }
+        bumpAudioGeneration()
     }
 
     // ---------------- 书 ----------------
@@ -502,7 +495,7 @@ class HearBookRepository(
         src: File,
         name: String,
         groupSize: Int,
-        firstGroupSize: Int = 120,
+        firstGroupSize: Int = 80,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
         val preview = previewImport(src)
@@ -560,7 +553,7 @@ class HearBookRepository(
         preview: ImportPreview,
         name: String,
         groupSize: Int,
-        firstGroupSize: Int = 120,
+        firstGroupSize: Int = 80,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
         val charset = preview.encoding
@@ -1124,7 +1117,7 @@ class HearBookRepository(
             rows += AudioGroupEntity(
                 bookId = bookId, idx = chapter, g = g.g, s0 = g.s0, s1 = g.s1,
                 chars = g.chars, durMs = g.durMs,
-                bytes = groupFile(bookId, chapter, g.g, bucket).length(),
+                bytes = resolvedGroupFile(bookId, chapter, g.g, bucket).length(),
             )
         }
         dao.upsertAudioGroups(rows)
@@ -1148,7 +1141,10 @@ class HearBookRepository(
         // 别桶的文件不管（别的音色/引擎的，混进来会串音）。
         val existing = bucketDir(bookId, chapter, bucketFor(sig)).listFiles()
             ?.asSequence()
-            ?.filter { it.isFile && it.extension == "wav" }
+            ?.filter {
+                val ext = it.extension.lowercase()
+                it.isFile && (ext == "m4a" || ext == "wav")
+            }
             ?.mapNotNull { it.nameWithoutExtension.toIntOrNull() }
             ?.toHashSet()
             ?: HashSet()
@@ -1227,19 +1223,20 @@ class HearBookRepository(
     }
 
     suspend fun clearChapterAudio(bookId: String, chapter: Int) {
-        bumpAudioGeneration()
         resetChapterAudioRows(bookId, chapter)
         dao.deleteAudioProgressOfChapter(bookId, chapter)
         deleteTree(audioDir(bookId, chapter))
+        bumpAudioGeneration()
     }
 
     suspend fun clearAudio(bookId: String) {
-        bumpAudioGeneration()
+        runCatching { GenerateAllWorker.cancel(ctx, bookId) }
         clearAudioRows(bookId)
         dao.deleteAudioProgressOfBook(bookId)
         for (f in bookDir(bookId).listFiles().orEmpty()) {
             if (f.name.startsWith("a")) deleteTree(f)
         }
+        bumpAudioGeneration()
     }
 }
 

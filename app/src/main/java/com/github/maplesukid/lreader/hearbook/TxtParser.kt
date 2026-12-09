@@ -313,6 +313,76 @@ object TxtParser {
     /** 按引号边界切出来的 [旁白/对白] 片段：合成时各用各的音色 */
     data class RoleSeg(val text: String, val dialog: Boolean)
 
+    /** 多角色声线角色类型（支持旁白、男角色、女角色及交替区分） */
+    enum class SpeakerRole { NARRATOR, MALE_A, MALE_B, FEMALE_A, FEMALE_B, DIALOG }
+
+    data class SmartRoleSeg(val text: String, val role: SpeakerRole)
+
+    private val maleCues = listOf(
+        "他", "少年", "男子", "男人", "青年", "大汉", "汉子", "大哥", "兄弟",
+        "师兄", "师弟", "老者", "老人", "老头", "老爷", "少爷", "公子", "先生",
+        "父亲", "爸爸", "爷爷", "伯父", "叔叔", "皇上", "王爷", "道长", "和尚",
+        "队长", "老板", "男",
+    )
+
+    private val femaleCues = listOf(
+        "她", "少女", "女子", "女人", "姑娘", "小姐", "丫头", "妹子", "姐姐",
+        "妹妹", "师姐", "师妹", "母亲", "妈妈", "奶奶", "阿姨", "夫人", "公主",
+        "皇后", "仙子", "丫鬟", "闺蜜", "女",
+    )
+
+    /**
+     * 基于上下文人称/称谓与对话轮换的多角色识别切分：
+     * - 引号外固定为 [SpeakerRole.NARRATOR]
+     * - 引号内查看前后各 24 字上下文线索识别男/女说话人，并在连续同性不同人对话时自动轮换 A/B 声线。
+     */
+    fun splitSmartRoleSegments(text: String): List<SmartRoleSeg> {
+        val raw = splitRoleSegments(text)
+        if (raw.isEmpty()) return emptyList()
+        val out = ArrayList<SmartRoleSeg>(raw.size)
+        var maleToggle = false
+        var femaleToggle = false
+        var lastGender = 0 // 0 未知，1 男，-1 女
+        for (idx in raw.indices) {
+            val seg = raw[idx]
+            if (!seg.dialog) {
+                out.add(SmartRoleSeg(seg.text, SpeakerRole.NARRATOR))
+                continue
+            }
+            val prevNarr = raw.getOrNull(idx - 1)?.takeIf { !it.dialog }?.text?.takeLast(24).orEmpty()
+            val nextNarr = raw.getOrNull(idx + 1)?.takeIf { !it.dialog }?.text?.take(24).orEmpty()
+            // 前句紧邻对白的称呼优先级更高，其次看后句动作提示
+            val clueWindow = prevNarr.takeLast(14) + " " + nextNarr.take(14)
+            var mScore = 0
+            var fScore = 0
+            for (c in maleCues) if (clueWindow.contains(c)) mScore++
+            for (c in femaleCues) if (clueWindow.contains(c)) fScore++
+            val gender = when {
+                mScore > fScore -> 1
+                fScore > mScore -> -1
+                lastGender != 0 -> -lastGender // 两人连续接话通常互为对谈，交替切换
+                else -> 0
+            }
+            val role = when (gender) {
+                1 -> {
+                    val r = if (!maleToggle) SpeakerRole.MALE_A else SpeakerRole.MALE_B
+                    if (lastGender == 1) maleToggle = !maleToggle
+                    lastGender = 1
+                    r
+                }
+                -1 -> {
+                    val r = if (!femaleToggle) SpeakerRole.FEMALE_A else SpeakerRole.FEMALE_B
+                    if (lastGender == -1) femaleToggle = !femaleToggle
+                    lastGender = -1
+                    r
+                }
+                else -> SpeakerRole.DIALOG
+            }
+            out.add(SmartRoleSeg(seg.text, role))
+        }
+        return out
+    }
+
     /**
      * 按引号把一段文本切成旁白/对白交替的片段。
      * - 开引号（“「‘）之后到闭引号（”」’）之前是是 dialog=true 的片段；

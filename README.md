@@ -4,8 +4,7 @@
 
 导入 TXT → 自动分章 → 直接读，或者让它念给你听。
 
-> **首次构建前**先跑 `powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1`：
-> AAR 与两个语音模型共约 300MB，不入库；缺它们能编译，但听书会提示模型加载失败。
+> **首次构建前**先跑 `powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1` 拉取 sherpa 引擎 AAR（~50MB，不入库）。
 
 ---
 
@@ -101,19 +100,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1
 | 资源 | 位置 | 大小 |
 |---|---|---|
 | sherpa-onnx Android AAR | `lib-tts-local/libs/sherpa-onnx.aar` | ~50MB |
-| MeloTTS zh_en int8 | `app/src/main/assets/tts/melo/` | ~71MB |
-| Kokoro multi-lang v1.0 int8 | `app/src/main/assets/tts/kokoro/` | ~181MB |
 
-手动下载：
+AAR 下载：<https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar>
 
-- AAR：<https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar>
-- Melo：<https://huggingface.co/csukuangfj/vits-melo-tts-zh_en> 下的
-  `model.int8.onnx`、`lexicon.txt`、`tokens.txt`、`date.fst`、`number.fst`、
-  `phone.fst`、`new_heteronym.fst`、`dict/`
-  （不要 `model.onnx`，fp32 版 170MB，手机用不上）
-- Kokoro：<https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2>
+语音模型不进包，应用内按需下载到私有存储：
 
-缺这些资源不影响编译，但听书会提示「模型加载失败」。带齐两个模型的 APK 约 250MB。
+| 语音包 | 大小 |
+|---|---|
+| 女青全文 · 标贝纯中文 | ~126MB |
+| 男青全文 · 纯中文男声 | ~118MB |
+| 多角色自动配音 | ~180MB |
 
 ---
 

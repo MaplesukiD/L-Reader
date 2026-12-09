@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.github.maplesukid.tts.local.SystemTtsEngine
+import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
 
 /**
@@ -313,6 +314,17 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         player = p
         progress = pr
         ttsModel = pr.ttsModel()
+        if (!pr.defaultsMigratedV3()) {
+            if (ttsModel != TtsModels.SYSTEM && !TtsModelStorage.isModelReady(app, ttsModel)) {
+                ttsModel = TtsModels.SYSTEM
+                pr.setTtsModel(TtsModels.SYSTEM)
+                pr.setTtsVoice(0)
+                pr.setDialogVoice(-1)
+            }
+            pr.setDefaultsMigratedV3()
+        } else if (ttsModel != TtsModels.SYSTEM && !TtsModelStorage.isModelReady(app, ttsModel)) {
+            ttsModel = TtsModels.SYSTEM
+        }
         ttsVoice = pr.ttsVoice()
         dialogVoice = pr.dialogVoice()
         _voice.value = VoiceState(ttsModel, ttsVoice, dialogVoice)
@@ -368,7 +380,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         set(value) { opener.engineReady = value }
 
     /** 当前朗读音色 */
-    @Volatile private var ttsModel: String = TtsModels.MELO
+    @Volatile private var ttsModel: String = TtsModels.SYSTEM
     @Volatile private var ttsVoice: Int = 0
     @Volatile private var dialogVoice: Int = -1
 
@@ -378,7 +390,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             get() = "${TtsModels.byId(modelId).name} · ${TtsModels.voiceName(modelId, voiceId)}"
     }
 
-    private val _voice = MutableStateFlow(VoiceState(TtsModels.MELO, 0, -1))
+    private val _voice = MutableStateFlow(VoiceState(TtsModels.SYSTEM, 0, -1))
     val voice: StateFlow<VoiceState> = _voice
 
     override val voiceLabel: String

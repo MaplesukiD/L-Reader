@@ -321,7 +321,7 @@ class BookOpener(
             playback.ready = playback.base + n
             val bucket = HearBookRepository.bucketFor(sig)
             val chapterFiles = (0 until n).map { i ->
-                (playback.base + i) to r.groupFile(reading.bookId, chapter, playback.base + i, bucket)
+                (playback.base + i) to r.resolvedGroupFile(reading.bookId, chapter, playback.base + i, bucket)
             }
 
             val saved = ChapterLoader.sentenceIndexAt(
@@ -345,25 +345,7 @@ class BookOpener(
             // 然后定位过去。pendingSeek 的目标还没生成就不清，等 onGroupReady 到了再跳。
             val want = playback.pendingSeek
             val key = HearBookPlayer.keyOf(bid, chapter)
-            val merged = useMergedChapter(bid, chapter, bucket, ranges.size, info)
-            if (merged != null) {
-                // 整章合并：单条目播整章，通知栏/锁屏进度条 natural 就是章粒度，可拖。
-                // 起点按同一前缀和换算：pendingSeek 落目标组内，平时落 playBase 组起点。
-                // （合并有效的充要条件就是全部组都在，want 目标一定在范围内）
-                val startMs = if (want != null) {
-                    playback.pendingSeek = null
-                    val g = want.first.coerceIn(merged.prefix.indices)
-                    (merged.prefix[g] + want.second).toLong()
-                } else {
-                    merged.prefix.getOrElse(playback.base.coerceIn(merged.prefix.indices)) { 0 }.toLong()
-                }
-                deps.player?.openChapterMerged(key, merged.file, playback.mediaMeta, merged.prefix, startMs, playback.base)
-                if (want != null) {
-                    deps.player?.play()
-                    deps.ensureService()
-                    playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
-                }
-            } else if (want != null) {
+            if (want != null) {
                 val idx = want.first - playback.base
                 if (idx in 0 until playback.loaded) {
                     playback.pendingSeek = null
@@ -391,7 +373,7 @@ class BookOpener(
                     return@launch
                 }
                 val map = SentenceStartsCache.computeForChapter(
-                    { g -> r.groupFile(bid, chapter, g, bucket).takeIf { it.isFile } },
+                    { g -> r.resolvedGroupFile(bid, chapter, g, bucket).takeIf { it.isFile } },
                     ranges,
                 )
                 if (reading.bookId == bid && reading.isCurrentOpen(openGen) && sig == cacheKey) {

@@ -91,10 +91,10 @@ class ReadingSession {
     val curSentenceStarts: IntArray get() = _content.value?.sentenceStarts ?: IntArray(0)
 
     @Volatile
-    var groupSize: Int = 400
+    var groupSize: Int = 140
 
     @Volatile
-    var firstGroupSize: Int = 120
+    var firstGroupSize: Int = 80
 
     /** 只读打开一章：解析分句/分组，不碰播放器 */
     suspend fun openChapterForReading(

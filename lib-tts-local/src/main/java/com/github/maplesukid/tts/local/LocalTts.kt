@@ -31,6 +31,10 @@ data class TtsModelInfo(
     /** 进缓存签名：换模型版本后旧音频自动作废 */
     val version: String,
     val voices: List<TtsVoice>,
+    /** 估算占用大小（MB，0 = 系统内置免下载） */
+    val sizeMb: Int = 0,
+    /** 一句话说明（设置与下载管理展示用） */
+    val summary: String = "",
 )
 
 data class VoiceRef(

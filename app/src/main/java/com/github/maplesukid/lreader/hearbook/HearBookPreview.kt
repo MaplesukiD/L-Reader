@@ -72,9 +72,9 @@ private fun HearReaderPreview() {
             ) {
                 Slider(value = 3f, onValueChange = {}, valueRange = 0f..5f, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {}) { Text("上一句") }
+                    OutlinedButton(onClick = {}) { Text("上一章") }
                     Button(onClick = {}) { Text("暂停") }
-                    OutlinedButton(onClick = {}) { Text("下一句") }
+                    OutlinedButton(onClick = {}) { Text("下一章") }
                     OutlinedButton(onClick = {}) { Text("停止") }
                     Text("4 / 6", style = MaterialTheme.typography.bodySmall)
                 }

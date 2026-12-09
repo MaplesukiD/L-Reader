@@ -1,14 +1,16 @@
 package com.github.maplesukid.tts.local
 
-import android.content.res.AssetManager
+import android.content.Context
 import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsMatchaModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -21,24 +23,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * sherpa-onnx 本地合成引擎，支持 Melo(VITS) 与 Kokoro 两种模型。
+ * sherpa-onnx 本地合成引擎（方案 A：优先从应用私有下载目录加载模型，支持 VITS / Matcha / Kokoro）。
  *
- * - 模型都在 assets：`tts/<modelId>/...`，AssetManager 直读，不复制到 filesDir
- * - 同一时间只驻留一个模型，切换时先释放旧的（Kokoro 常驻约 300MB，不并存）
+ * - 同一时间只驻留一个模型，切换时先释放旧的
  * - 所有 native 调用串行在单线程上，sherpa 不是线程安全的
  * - 空闲 5 分钟自动释放
  */
 class SherpaTtsEngine(
-    private val assets: AssetManager,
+    private val context: Context,
 ) : LocalTts {
 
     companion object {
         private const val IDLE_RELEASE_MS = 5 * 60 * 1000L
     }
 
+    private val appContext = context.applicationContext
     private val _state = MutableStateFlow(EngineState.Idle)
     override val state: StateFlow<EngineState> = _state.asStateFlow()
 
@@ -61,24 +64,26 @@ class SherpaTtsEngine(
 
     private var idleJob: Job? = null
 
-    /** sherpa 运行期暴露的真实采样率；Melo 与 Kokoro 并不都是 24k */
     override val sampleRate: Int
         get() = tts?.sampleRate() ?: 0
 
     override suspend fun prepare(modelId: String): Boolean = mutex.withLock {
+        val norm = TtsModels.normalizeId(modelId)
         idleJob?.cancel()
-        if (tts != null && loadedModel == modelId) return true
+        if (tts != null && loadedModel == norm) return true
 
         _state.value = EngineState.Loading
         return try {
             withContext(dispatcher) {
                 releaseLoaded()
-                createEngine(modelId)
+                createEngine(norm)
             }.also { tts = it }
-            loadedModel = modelId
+            loadedModel = norm
             lastError = null
             _state.value = EngineState.Ready
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             lastError = e
             tts = null
@@ -94,7 +99,8 @@ class SherpaTtsEngine(
         onPcm: (FloatArray) -> Unit,
     ): Result<Unit, TtsError> {
         if (text.isBlank()) return Ok(Unit)
-        if (!prepare(voice.modelId)) return Err(TtsError.Load(lastError))
+        val norm = TtsModels.normalizeId(voice.modelId)
+        if (!prepare(norm)) return Err(TtsError.Load(lastError))
 
         return mutex.withLock {
             cancelled = false
@@ -106,8 +112,11 @@ class SherpaTtsEngine(
                 }
                 scheduleIdleRelease()
                 if (cancelled) Err(TtsError.Cancelled) else Ok(Unit)
+            } catch (e: CancellationException) {
+                // 正常切章/停止触发的协程取消，直接传播让上层走取消分支，不误报成合成错误
+                throw e
             } catch (e: Throwable) {
-                Err(TtsError.Generate(e))
+                if (cancelled) Err(TtsError.Cancelled) else Err(TtsError.Generate(e))
             }
         }
     }
@@ -137,7 +146,6 @@ class SherpaTtsEngine(
     override suspend fun release() {
         idleJob?.cancel()
         idleJob = null
-        // 等正在跑的 generate 结束再在单线程上释放 native，避免 use-after-free 与跨线程析构
         mutex.withLock {
             withContext(dispatcher) { releaseLoaded() }
         }
@@ -153,44 +161,77 @@ class SherpaTtsEngine(
         runCatching { old?.release() }
     }
 
+    private fun existingFsts(dir: File, vararg names: String): String =
+        names.mapNotNull { n -> File(dir, n).takeIf { it.isFile }?.absolutePath }
+            .joinToString(",")
+
     private fun createEngine(modelId: String): OfflineTts {
+        val dir = TtsModelStorage.modelDir(appContext, modelId)
+        require(TtsModelStorage.isModelReady(appContext, modelId)) {
+            "离线语音包「${TtsModels.byId(modelId).name}」尚未下载完成"
+        }
         val threads = minOf(4, Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
-        val dir = "tts/$modelId"
 
-        val model = when (modelId) {
-            TtsModels.KOKORO -> OfflineTtsModelConfig(
-                kokoro = OfflineTtsKokoroModelConfig(
-                    model = "$dir/model.int8.onnx",
-                    voices = "$dir/voices.bin",
-                    tokens = "$dir/tokens.txt",
-                    lexicon = "$dir/lexicon-us-en.txt,$dir/lexicon-zh.txt",
-                ),
-                numThreads = threads,
-                debug = false,
-                provider = "cpu",
-            )
+        val modelConfig: OfflineTtsModelConfig
+        val ruleFsts: String
 
-            else -> OfflineTtsModelConfig(
-                vits = OfflineTtsVitsModelConfig(
-                    model = "$dir/model.int8.onnx",
-                    lexicon = "$dir/lexicon.txt",
-                    tokens = "$dir/tokens.txt",
-                ),
-                numThreads = threads,
-                debug = false,
-                provider = "cpu",
-            )
+        when (modelId) {
+            TtsModels.FEMALE_YOUNG -> {
+                modelConfig = OfflineTtsModelConfig(
+                    matcha = OfflineTtsMatchaModelConfig(
+                        acousticModel = File(dir, "model-steps-3.onnx").absolutePath,
+                        vocoder = File(dir, "vocos-22khz-univ.onnx").absolutePath,
+                        lexicon = File(dir, "lexicon.txt").absolutePath,
+                        tokens = File(dir, "tokens.txt").absolutePath,
+                    ),
+                    numThreads = threads,
+                    debug = false,
+                    provider = "cpu",
+                )
+                ruleFsts = existingFsts(dir, "date.fst", "number.fst", "phone.fst")
+            }
+
+            TtsModels.MULTI_ROLE -> {
+                val espeakDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }?.absolutePath ?: ""
+                val lexicons = listOf("lexicon-us-en.txt", "lexicon-zh.txt")
+                    .mapNotNull { File(dir, it).takeIf { f -> f.isFile }?.absolutePath }
+                    .joinToString(",")
+                modelConfig = OfflineTtsModelConfig(
+                    kokoro = OfflineTtsKokoroModelConfig(
+                        model = File(dir, "model.int8.onnx").absolutePath,
+                        voices = File(dir, "voices.bin").absolutePath,
+                        tokens = File(dir, "tokens.txt").absolutePath,
+                        dataDir = espeakDir,
+                        lexicon = lexicons,
+                        lang = "zh",
+                    ),
+                    numThreads = threads,
+                    debug = false,
+                    provider = "cpu",
+                )
+                ruleFsts = existingFsts(dir, "date-zh.fst", "number-zh.fst", "phone-zh.fst")
+            }
+
+            else -> {
+                modelConfig = OfflineTtsModelConfig(
+                    vits = OfflineTtsVitsModelConfig(
+                        model = File(dir, "vits-zh-hf-fanchen-wnj.onnx").absolutePath,
+                        lexicon = File(dir, "lexicon.txt").absolutePath,
+                        tokens = File(dir, "tokens.txt").absolutePath,
+                    ),
+                    numThreads = threads,
+                    debug = false,
+                    provider = "cpu",
+                )
+                ruleFsts = existingFsts(dir, "date.fst", "number.fst", "phone.fst", "new_heteronym.fst")
+            }
         }
 
-        val ruleFsts = when (modelId) {
-            TtsModels.KOKORO -> "$dir/date-zh.fst,$dir/number-zh.fst"
-            else -> "$dir/date.fst,$dir/number.fst"
-        }
-
+        // assetManager = null → sherpa-onnx 走 newFromFile 从应用私有目录绝对路径直读
         return OfflineTts(
-            assets,
-            OfflineTtsConfig(
-                model = model,
+            assetManager = null,
+            config = OfflineTtsConfig(
+                model = modelConfig,
                 ruleFsts = ruleFsts,
                 maxNumSentences = 1,
             ),

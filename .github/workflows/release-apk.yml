@@ -42,47 +42,23 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: 缓存 TTS 资源
+      - name: 缓存 sherpa AAR
         uses: actions/cache@v4
         with:
-          path: |
-            lib-tts-local/libs/sherpa-onnx.aar
-            app/src/main/assets/tts
-          key: tts-assets-sherpa203-melo-kokoro-v1
+          path: lib-tts-local/libs/sherpa-onnx.aar
+          key: tts-sherpa203-aar-v1
 
-      - name: 拉取本地 TTS 资源（不入库，CI 现拉）
+      # 语音模型不再内置进包：应用内按需从镜像下载到私有存储（TtsModelStorage），
+      # 这里只拉引擎 AAR（含 so），包体 ~60MB。
+      - name: 拉取 sherpa AAR（不入库，CI 现拉）
         run: |
           set -e
-          mkdir -p lib-tts-local/libs app/src/main/assets/tts
+          mkdir -p lib-tts-local/libs
           if [ ! -f lib-tts-local/libs/sherpa-onnx.aar ]; then
             curl -fL --retry 3 --retry-delay 2 -o lib-tts-local/libs/sherpa-onnx.aar \
               https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
           fi
-          if [ ! -f app/src/main/assets/tts/melo/model.int8.onnx ]; then
-            python3 - <<'PY'
-          import json, os, urllib.request
-          repo = "csukuangfj/vits-melo-tts-zh_en"
-          dest = "app/src/main/assets/tts/melo"
-          url = "https://huggingface.co/api/models/%s/tree/main?recursive=true" % repo
-          with urllib.request.urlopen(url, timeout=60) as resp:
-              tree = json.load(resp)
-          skip = {".gitattributes", "README.md", "LICENSE", "model.onnx"}
-          for f in tree:
-              if f.get("type") != "file" or f.get("size", 0) <= 0 or f["path"] in skip:
-                  continue
-              out = os.path.join(dest, f["path"])
-              os.makedirs(os.path.dirname(out), exist_ok=True)
-              urllib.request.urlretrieve("https://huggingface.co/%s/resolve/main/%s" % (repo, f["path"]), out)
-          PY
-          fi
-          if [ ! -f app/src/main/assets/tts/kokoro/model.int8.onnx ]; then
-            curl -fL --retry 3 --retry-delay 2 -o /tmp/kokoro.tar.bz2 \
-              https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2
-            mkdir -p /tmp/kokoro && tar -xjf /tmp/kokoro.tar.bz2 -C /tmp/kokoro
-            mkdir -p app/src/main/assets/tts/kokoro
-            cp -r /tmp/kokoro/kokoro-int8-multi-lang-v1_0/. app/src/main/assets/tts/kokoro/
-          fi
-          du -sh lib-tts-local/libs/sherpa-onnx.aar app/src/main/assets/tts/melo app/src/main/assets/tts/kokoro
+          du -sh lib-tts-local/libs/sherpa-onnx.aar
 
       # 版本号由 tag 决定（build.gradle 读 GITHUB_REF_NAME），这里只打印确认
       - name: 版本号（自动取自 tag）

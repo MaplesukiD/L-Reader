@@ -64,6 +64,10 @@ class GenerateAllWorker(
             WorkManager.getInstance(context).cancelUniqueWork(workName(bookId))
         }
 
+        fun cancelAll(context: Context) {
+            WorkManager.getInstance(context).cancelAllWorkByTag("generate-all")
+        }
+
         /** 下一批要生成的章：跳过已就绪和正热的（调用方保证顺序） */
         fun nextChaptersToGenerate(
             total: Int,

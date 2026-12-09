@@ -56,6 +56,7 @@ import com.github.maplesukid.lreader.hearbook.HearBookAudioScreen
 import com.github.maplesukid.lreader.hearbook.HearBookLogScreen
 import com.github.maplesukid.lreader.hearbook.HearBookQueueScreen
 import com.github.maplesukid.lreader.hearbook.HearBookScreen
+import com.github.maplesukid.lreader.hearbook.HearBookVoicePacksScreen
 import com.github.maplesukid.lreader.hearbook.ReplaceRuleScreen
 import com.github.maplesukid.lreader.conf.AppConfig
 import kotlinx.coroutines.launch
@@ -156,6 +157,7 @@ fun MainPager() {
                                 SettingsSubPage.QUEUE -> "生成队列"
                                 SettingsSubPage.AUDIO -> "章节音频管理"
                                 SettingsSubPage.APP -> "应用与帮助"
+                                SettingsSubPage.VOICES -> "离线语音包管理"
                                 else -> ""
                             }
                             Surface(
@@ -195,6 +197,7 @@ fun MainPager() {
                                 SettingsSubPage.LOGS -> HearBookLogScreen()
                                 SettingsSubPage.QUEUE -> HearBookQueueScreen()
                                 SettingsSubPage.AUDIO -> HearBookAudioScreen()
+                                SettingsSubPage.VOICES -> HearBookVoicePacksScreen()
                                 // OtherSettingsScreen 是 ColumnScope 扩展
                                 SettingsSubPage.APP -> Column(Modifier.verticalScroll(rememberScrollState())) { OtherSettingsScreen() }
                                 SettingsSubPage.RULES -> ReplaceRuleScreen(onBack = { subPage = SettingsSubPage.NONE })

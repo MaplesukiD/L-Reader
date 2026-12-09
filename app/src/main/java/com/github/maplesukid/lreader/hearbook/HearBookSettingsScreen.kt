@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.Info
@@ -51,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,13 +113,21 @@ fun HearBookSettingsPane(
     var showGenerateAll by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
     var audioBytes by remember { mutableStateOf(0L) }
+    var modelBytes by remember { mutableStateOf(0L) }
     var tip by remember { mutableStateOf("") }
+    val modelGen by TtsModelStorage.generation.collectAsState()
 
     fun refreshSize() {
-        scope.launch { audioBytes = withContext(Dispatchers.IO) { repo.totalAudioBytesCached() } }
+        scope.launch {
+            val (a, m) = withContext(Dispatchers.IO) {
+                repo.totalAudioBytesCached() to TtsModelStorage.totalModelsBytes(context)
+            }
+            audioBytes = a
+            modelBytes = m
+        }
     }
 
-    LaunchedEffect(Unit) { refreshSize() }
+    LaunchedEffect(Unit, modelGen) { refreshSize() }
 
     // 操作提示 4 秒后自动消失，不长期挂在页面底部
     LaunchedEffect(tip) {
@@ -182,11 +192,18 @@ fun HearBookSettingsPane(
         SettingsGroupCard {
             val engineLabel = vm.voice.collectAsState().value.label.substringBefore(" ·")
             NavRow(
-                title = "朗读引擎与音色",
-                subtitle = "当前：$engineLabel（模型缺失时回退系统语音）",
+                title = "当前朗读语音",
+                subtitle = "$engineLabel（点击切换已就绪语音）",
                 icon = Icons.Rounded.RecordVoiceOver,
                 chevron = false,
             ) { showEngine = true }
+            GroupDivider()
+            NavRow(
+                title = "离线语音包下载管理",
+                subtitle = if (modelBytes > 0) "已占用 ${fmtBytes(modelBytes)} · 女青/男青/多角色自选下载" else "从国内镜像按需下载女青 / 男青 / 多角色模型",
+                icon = Icons.Rounded.Download,
+                chevron = true,
+            ) { onOpenSub(SettingsSubPage.VOICES) }
             GroupDivider()
             SettingsSwitch(
                 title = "后台播放",
@@ -284,13 +301,18 @@ fun HearBookSettingsPane(
                 chevron = false,
             ) { context.requestBatteryWhitelist() }
             GroupDivider()
+            val totalCacheBytes = audioBytes + modelBytes
             NavRow(
-                title = "清理音频缓存",
-                subtitle = if (audioBytes > 0) "当前占用 ${fmtBytes(audioBytes)}（保留书架与进度）" else "暂无音频缓存",
+                title = "清理缓存",
+                subtitle = if (totalCacheBytes > 0) {
+                    "音频缓存 ${fmtBytes(audioBytes)} · 语音包 ${fmtBytes(modelBytes)}"
+                } else {
+                    "暂无音频或语音包缓存"
+                },
                 icon = Icons.Rounded.DeleteSweep,
                 chevron = false,
             ) {
-                if (audioBytes > 0) confirmClearCache = true else tip = "没有缓存需要清理"
+                if (totalCacheBytes > 0) confirmClearCache = true else tip = "没有缓存需要清理"
             }
         }
 
@@ -414,6 +436,10 @@ fun HearBookSettingsPane(
                     showEngine = false
                 }
             },
+            onManagePacks = {
+                showEngine = false
+                onOpenSub(SettingsSubPage.VOICES)
+            },
             onDismiss = { showEngine = false },
         )
     }
@@ -421,21 +447,72 @@ fun HearBookSettingsPane(
         GenerateAllDialog(onDismiss = { showGenerateAll = false })
     }
     if (confirmClearCache) {
-        HearConfirmDialog(
-            title = "清空音频缓存？",
-            message = "将删除全部已生成音频（${fmtBytes(audioBytes)}）。书、目录、阅读进度都会保留，下次听会重新生成。",
-            confirmText = "清空",
-            onConfirm = {
-                confirmClearCache = false
-                scope.launch {
-                    vm.quiesceAudioTasks()
-                    withContext(Dispatchers.IO) { repo.clearAllAudio() }
-                    vm.clearAudioState()
-                    refreshSize()
-                    tip = "已清空缓存"
+        AlertDialog(
+            onDismissRequest = { confirmClearCache = false },
+            title = { Text("确认清理软件缓存？") },
+            text = {
+                Column {
+                    Text(
+                        "下载的离线语音包与生成的章节音频均保存在本软件私有缓存目录中（不写入外部物理文件夹）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text("• 章节音频缓存：${fmtBytes(audioBytes)}")
+                    Text("• 已下载语音包：${fmtBytes(modelBytes)}")
+                    if (modelBytes > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "注意：若一并清理语音包，之后使用需要重新从镜像下载。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             },
-            onDismiss = { confirmClearCache = false }
+            confirmButton = {
+                if (modelBytes > 0) {
+                    TextButton(
+                        onClick = {
+                            confirmClearCache = false
+                            scope.launch {
+                                vm.quiesceAudioTasks()
+                                withContext(Dispatchers.IO) {
+                                    repo.clearAllAudio()
+                                    TtsModelStorage.deleteAllModels(context)
+                                }
+                                vm.setVoice(TtsModels.SYSTEM, 0, -1)
+                                vm.clearAudioState()
+                                refreshSize()
+                                tip = "已清理音频与语音包，当前切回系统语音"
+                            }
+                        }
+                    ) {
+                        Text("全部清理(含语音包)", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { confirmClearCache = false }) { Text("取消") }
+                    if (audioBytes > 0) {
+                        TextButton(
+                            onClick = {
+                                confirmClearCache = false
+                                scope.launch {
+                                    vm.quiesceAudioTasks()
+                                    withContext(Dispatchers.IO) { repo.clearAllAudio() }
+                                    vm.clearAudioState()
+                                    refreshSize()
+                                    tip = "已清空章节音频（保留语音包）"
+                                }
+                            }
+                        ) {
+                            Text("仅清音频")
+                        }
+                    }
+                }
+            },
         )
     }
     if (themeDialog) {
@@ -666,53 +743,56 @@ private fun NavRow(
     }
 }
 
-/** 朗读引擎选择：Melo/Kokoro/系统语音；模型文件缺失时提示用系统引擎 */
+/** 朗读语音选择：展示系统兜底 / 女青全文 / 男青全文 / 多角色自动配音，未下载项可直跳去下载 */
 @Composable
 private fun EnginePickDialog(
     current: String,
     onPick: (String) -> Unit,
+    onManagePacks: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ctx = LocalContext.current
+    val curNorm = TtsModels.normalizeId(current)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("朗读引擎") },
+        title = { Text("选择朗读语音") },
         text = {
             Column {
                 TtsModels.all.forEach { m ->
-                    val on = m.id == current
+                    val on = m.id == curNorm
+                    val ready = m.id == TtsModels.SYSTEM || TtsModelStorage.isModelReady(ctx, m.id)
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { onPick(m.id) }
+                            .clickable {
+                                if (ready) onPick(m.id) else onManagePacks()
+                            }
                             .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(selected = on, onClick = { onPick(m.id) })
+                        RadioButton(
+                            selected = on,
+                            enabled = ready,
+                            onClick = { if (ready) onPick(m.id) else onManagePacks() },
+                        )
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(m.name, style = MaterialTheme.typography.bodyLarge)
-                            val desc = when (m.id) {
-                                TtsModels.SYSTEM -> "不占体积不断网，用设备自带语音"
-                                TtsModels.KOKORO -> "8 个中文音色，多角色朗读"
-                                else -> "单音色，体积小、加载快"
-                            }
+                            val desc = if (ready) m.summary else "未下载（约 ${m.sizeMb} MB）· 点我去语音包下载"
                             Text(
                                 desc,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (ready) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.primary,
                             )
                         }
                     }
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "模型文件缺失（首次没拉全资源）时，先用系统引擎顶上。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            TextButton(onClick = onManagePacks) { Text("管理语音包") }
+        },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         },

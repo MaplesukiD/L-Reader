@@ -346,24 +346,26 @@ fun PagedReader(
                     // 统一手势入口（不在子 Text 挂 detectTapGestures，避免吞掉 UP 导致点击翻页失效）：
                     // 1) 双指捏合调字号；
                     // 2) 长按超过阈值 → 用当前页 blockLayouts 精确命中（段, 字）；
-                    // 3) 短点击左 32% / 中 36% / 右 32% → 上一页 / 唤出菜单 / 下一页；
+                    // 3) 短点击左 26% / 中 48% / 右 26% → 上一页 / 唤出菜单 / 下一页；
                     // 4) 无动画模式水平滑 / 覆盖平移在首末页越界滑 → 瞬切或切章。
                     .pointerInput(pageMode, pages) {
                         val longPressMs = viewConfiguration.longPressTimeoutMillis
                         val slop = viewConfiguration.touchSlop
+                        val tapSlop = slop * 1.8f
                         awaitEachGesture {
                             if (pagesNow.value.isEmpty()) return@awaitEachGesture
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var pinchDist = 0f
                             var zooming = false
-                            var moved = false
+                            var holdMoved = false
+                            var tapMoved = false
                             var longPressed = false
                             var totalDragX = 0f
                             var lastEventMs = down.uptimeMillis
                             while (true) {
                                 val elapsed = (lastEventMs - down.uptimeMillis).coerceAtLeast(0L)
                                 val remainingMs = (longPressMs - elapsed).coerceAtLeast(1L)
-                                val ev = if (!moved && !zooming && !longPressed) {
+                                val ev = if (!holdMoved && !zooming && !longPressed) {
                                     withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
                                 } else {
                                     awaitPointerEvent()
@@ -400,13 +402,13 @@ fun PagedReader(
                                 val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                 lastEventMs = ch.uptimeMillis
                                 if (!ch.pressed) {
-                                    if (!zooming && !moved && !longPressed &&
+                                    if (!zooming && !tapMoved && !longPressed &&
                                         lastEventMs - down.uptimeMillis < longPressMs
                                     ) {
                                         val frac = if (screenPx > 0f) down.position.x / screenPx else 0.5f
                                         when {
-                                            frac < 0.32f -> goPage.value(-1)
-                                            frac > 0.68f -> goPage.value(1)
+                                            frac < 0.26f -> goPage.value(-1)
+                                            frac > 0.74f -> goPage.value(1)
                                             else -> onCenterTap()
                                         }
                                     } else if (pageMode == 3 && !zooming && !longPressed &&
@@ -431,14 +433,16 @@ fun PagedReader(
                                 }
                                 val delta = ch.position - down.position
                                 totalDragX = delta.x
-                                if (delta.getDistance() > slop) {
-                                    moved = true
+                                val dist = delta.getDistance()
+                                if (dist > slop) {
+                                    holdMoved = true
                                     if (pageMode == 3 && !zooming && !longPressed &&
                                         kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
                                     ) {
                                         ch.consume()
                                     }
                                 }
+                                if (dist > tapSlop) tapMoved = true
                             }
                             if (zooming) onFontZoomEnd()
                         }

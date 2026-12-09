@@ -705,11 +705,12 @@ fun HearBookScreen(
     // ---------------- 设置面板 ----------------
 
 
-    // ---------------- 朗读音色（Melo / Kokoro / 系统语音，多角色）----------------
+    // ---------------- 朗读音色（本地兜底 / 女青 / 男青 / 多角色）----------------
     if (showEnginePicker) {
         var vs by remember { mutableStateOf(vm.voiceState()) }
         val curModel = com.github.maplesukid.tts.local.TtsModels.byId(vs.first)
         val isSystem = curModel.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM
+        val isMultiRole = curModel.id == com.github.maplesukid.tts.local.TtsModels.MULTI_ROLE
         // 系统语音列表跟设备走：打开弹窗时拉一次
         var sysVoices by remember(curModel.id) {
             mutableStateOf(emptyList<com.github.maplesukid.tts.local.SystemTtsEngine.SysVoice>())
@@ -736,8 +737,11 @@ fun HearBookScreen(
                     ) {
                         com.github.maplesukid.tts.local.TtsModels.all.forEach { m ->
                             val on = m.id == curModel.id
+                            val ready = m.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM ||
+                                com.github.maplesukid.tts.local.TtsModelStorage.isModelReady(context, m.id)
+                            val label = if (ready) m.name.substringBefore(" ·") else "${m.name.substringBefore(" ·")}（未下）"
                             Text(
-                                m.name,
+                                label,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (on) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -748,10 +752,15 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        val firstVoice = if (m.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
-                                        else m.voices.firstOrNull()?.id ?: 0
-                                        vm.setVoice(m.id, firstVoice, -1)
-                                        vs = vm.voiceState()
+                                        if (!ready) {
+                                            showEnginePicker = false
+                                            onOpenSub(com.github.maplesukid.lreader.compose.SettingsSubPage.VOICES)
+                                        } else {
+                                            val firstVoice = if (m.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
+                                            else m.voices.firstOrNull()?.id ?: 0
+                                            vm.setVoice(m.id, firstVoice, -1)
+                                            vs = vm.voiceState()
+                                        }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
@@ -796,55 +805,55 @@ fun HearBookScreen(
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Text("多角色朗读（引号里的对白换声音）", style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val off = vs.third < 0
-                        Text(
-                            "关闭",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (off) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .background(
-                                    if (off) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .clickable {
-                                    vm.setVoice(vs.first, vs.second, -1)
-                                    vs = vm.voiceState()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                        voiceOptions.forEach { (vid, vname) ->
-                            val on = vid == vs.third
+                    if (isMultiRole) {
+                        Text("多角色对白声线", style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val auto = vs.third < 0
                             Text(
-                                vname,
+                                "智能自动（识别男女声）",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (on) MaterialTheme.colorScheme.onPrimary
+                                color = if (auto) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .background(
-                                        if (on) MaterialTheme.colorScheme.primary
+                                        if (auto) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.surfaceContainerHighest,
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        vm.setVoice(vs.first, vs.second, vid)
+                                        vm.setVoice(vs.first, vs.second, -1)
                                         vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
+                            voiceOptions.forEach { (vid, vname) ->
+                                val on = vid == vs.third
+                                Text(
+                                    vname,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (on) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .background(
+                                            if (on) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable {
+                                            vm.setVoice(vs.first, vs.second, vid)
+                                            vs = vm.voiceState()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
                         }
-                    }
-                    if (voiceOptions.size <= 1 && !isSystem) {
-                        Spacer(Modifier.height(8.dp))
+                    } else {
                         Text(
-                            "Melo 只有一个音色，多角色需要切到 Kokoro。",
+                            "当前模式为全文单音色朗读；如需对话多角色自动换声线，请切换到「多角色 · 智能识别」语音包。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -219,14 +219,21 @@ class HearBookProgress(context: Context) {
         sp.edit().putBoolean("defaults_migrated_v2", true).apply()
     }
 
+    /** v3 迁移：方案 A 下若旧设置选了未下载的内置模型，安全回退到系统语音兜底 */
+    fun defaultsMigratedV3(): Boolean = sp.getBoolean("defaults_migrated_v3", false)
+
+    fun setDefaultsMigratedV3() {
+        sp.edit().putBoolean("defaults_migrated_v3", true).apply()
+    }
+
     fun speed(): Float = sp.getFloat("speed", 1f)
 
     fun setSpeed(v: Float) {
         sp.edit().putFloat("speed", v).apply()
     }
 
-    /** 一组多少字（首组之外），默认 400：本地引擎固定开销贵，组大一点调用次数少几倍 */
-    fun groupSize(): Int = sp.getInt("group_size", 400)
+    /** 一组多少字（首组之外），参考番茄/起点语义短组默认 140 字（首组 80 字，无需预览补丁且起播快） */
+    fun groupSize(): Int = sp.getInt("group_size", 140)
 
     /**
      * 界面设置的只读取口（供 HearBookSession 内部判断用）。
@@ -251,10 +258,11 @@ class HearBookProgress(context: Context) {
 
     // ---------------- 朗读音色 ----------------
 
-    fun ttsModel(): String = sp.getString("tts_model", TtsModels.MELO) ?: TtsModels.MELO
+    fun ttsModel(): String =
+        TtsModels.normalizeId(sp.getString("tts_model", TtsModels.SYSTEM) ?: TtsModels.SYSTEM)
 
     fun setTtsModel(v: String) {
-        sp.edit().putString("tts_model", v).apply()
+        sp.edit().putString("tts_model", TtsModels.normalizeId(v)).apply()
     }
 
     fun ttsVoice(): Int = sp.getInt("tts_voice", 0)

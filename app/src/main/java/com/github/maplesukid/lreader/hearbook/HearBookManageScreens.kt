@@ -400,10 +400,8 @@ private fun dataChunk(b: ByteArray): Pair<Int, Int>? {
 }
 
 /**
- * 把一章的所有 wav 拼成一个 wav，写在 App 内的临时目录，导出后立即可以分享。
+ * 把一章的所有分段音频拼成整章音频（`.m4a` 或历史 `.wav`），写在 App 内的临时目录，导出后立即可以分享。
  * 不写公共目录：卸载 App 不留垃圾，也不会被系统媒体库收录。
- *
- * 为什么不是 mp3：Android 上没有保证存在的 mp3 编码器（MediaCodec 一般只有 AAC）。
  */
 fun exportChapterAudio(
     ctx: Context,
@@ -414,21 +412,41 @@ fun exportChapterAudio(
 ): ExportedAudio? = runCatching {
     // 只导出最近用过的桶（当前音色/引擎）：多桶混拼是不同声音的乱烩
     val bucket = repo.newestBucket(bookId, chapter) ?: return null
-    // 整章合并文件不参拼：它本身就是各组的拼接物，拼进去会放两遍
-    val files = repo.bucketDir(bookId, chapter, bucket).listFiles()
-        ?.filter { it.isFile && it.extension == "wav" && it.length() > 44 && it.nameWithoutExtension.toIntOrNull() != null }
-        ?.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }
-    if (files.isNullOrEmpty()) return null
-
-    val firstBytes = files.first().readBytes()
-    val firstChunk = dataChunk(firstBytes) ?: return null
-    val header = firstBytes.copyOfRange(0, firstChunk.first)
+    val rawFiles = repo.bucketDir(bookId, chapter, bucket).listFiles()
+        ?.filter {
+            it.isFile &&
+                (it.extension.equals("m4a", ignoreCase = true) || it.extension.equals("wav", ignoreCase = true)) &&
+                AudioCodec.isReadable(it) &&
+                it.nameWithoutExtension.toIntOrNull() != null
+        }
+        ?: return null
+    val files = rawFiles
+        .groupBy { it.nameWithoutExtension.toInt() }
+        .toSortedMap()
+        .values
+        .map { list ->
+            list.firstOrNull { it.extension.equals("m4a", ignoreCase = true) } ?: list.first()
+        }
+    if (files.isEmpty()) return null
 
     val outDir = File(ctx.cacheDir, "export").apply { if (!exists()) mkdirs() }
     // 只保留一份，避免 cache 里越堆越多
     outDir.listFiles()?.forEach { it.delete() }
 
     val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60)
+    val m4aFiles = files.filter { it.extension.equals("m4a", ignoreCase = true) }
+    if (m4aFiles.size == files.size) {
+        val out = File(outDir, "$safeName.m4a")
+        if (AudioCodec.concatM4a(m4aFiles, out)) {
+            return ExportedAudio(out, out.name, out.length())
+        }
+    }
+
+    val wavFiles = files.filter { it.extension.equals("wav", ignoreCase = true) }
+    if (wavFiles.isEmpty()) return null
+    val firstBytes = wavFiles.first().readBytes()
+    val firstChunk = dataChunk(firstBytes) ?: return null
+    val header = firstBytes.copyOfRange(0, firstChunk.first)
     val out = File(outDir, "$safeName.wav")
 
     val raf = RandomAccessFile(out, "rw")
@@ -436,7 +454,7 @@ fun exportChapterAudio(
     raf.write(header)
     var dataLen = 0L
     try {
-        for (f in files) {
+        for (f in wavFiles) {
             val bytes = f.readBytes()
             val chunk = dataChunk(bytes) ?: continue
             raf.write(bytes, chunk.first, chunk.second)
@@ -468,7 +486,7 @@ fun shareTxt(ctx: Context, file: File) {
 fun shareAudio(ctx: Context, uri: Uri) {
     runCatching {
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = "audio/wav"
+            type = "audio/*"
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

@@ -967,12 +967,6 @@ private fun DrawerPlayerBlock(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                FilledTonalIconButton(onClick = onPrevSentence) {
-                    Icon(
-                        imageVector = Icons.Rounded.FastRewind,
-                        contentDescription = "上一句",
-                    )
-                }
                 Box(
                     Modifier
                         .size(48.dp)
@@ -990,12 +984,6 @@ private fun DrawerPlayerBlock(
                         contentDescription = if (playing) "暂停" else "播放",
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(26.dp),
-                    )
-                }
-                FilledTonalIconButton(onClick = onNextSentence) {
-                    Icon(
-                        imageVector = Icons.Rounded.FastForward,
-                        contentDescription = "下一句",
                     )
                 }
                 IconButton(onClick = onNext) {
