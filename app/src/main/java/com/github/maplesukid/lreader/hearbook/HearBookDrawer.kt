@@ -37,39 +37,27 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -102,239 +90,70 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * 阅读页抽屉：
- * - 主面板（stage = 1）：单一全书阅读进度条（含上/下一章切换）+（听书时）播放控制卡片
- * - 排版面板（stage = 2）：字号/行距/段距/主题色卡/字体/翻页/亮度/简繁
- * - 底部常驻栏：目录 / 听书 / 排版 / 夜间
+ * 阅读页抽屉状态与动作集合：替代原先 70+ 离散参数（消除死参数与重组穿透）。
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ReaderDrawer(
-    hearMode: Boolean,
-    readMode: Int,
-    nightMode: Boolean,
-    fontSize: Int,
-    lineHeight: Int,
-    themeIdx: Int,
-    fontIdx: Int,
-    fontPath: String,
-    speed: Float,
-    autoPage: Boolean,
-    autoPageSec: Int,
-    autoScrollSpeed: Float,
-    skipBrackets: Boolean,
-    chapter: Int,
-    chapterTitles: List<String>,
-    chapterFraction: Float,
-    bookFraction: Float,
-    chapterChars: List<Int>,
-    scrubLabel: String?,
-    onChapterScrub: (Float) -> Unit,
-    onChapterScrubEnd: () -> Unit,
-    onBookScrub: (Float) -> Unit,
-    onBookScrubEnd: () -> Unit,
-    playing: Boolean,
-    sleepLabel: String,
-    play: HearBookSession.PlayState,
-    positionMs: Int,
-    onDismiss: () -> Unit,
-    onFontSize: (Int) -> Unit,
-    onLineHeight: (Int) -> Unit,
-    paraGap: Int,
-    onParaGap: (Int) -> Unit,
-    onTheme: (Int) -> Unit,
-    onFont: (Int) -> Unit,
-    onFontPath: (String) -> Unit,
-    onReadMode: (Int) -> Unit,
-    onHearMode: (Boolean) -> Unit,
-    onSpeed: (Float) -> Unit,
-    onAutoPage: (Boolean) -> Unit,
-    onAutoPageSec: (Int) -> Unit,
-    onAutoScrollSpeed: (Float) -> Unit,
-    onOpenChapters: () -> Unit,
-    onSeekChapter: (Int) -> Unit,
-    onTogglePlay: () -> Unit,
-    onSleepNext: () -> Unit,
-    onNightToggle: () -> Unit,
-    onSkipBrackets: (Boolean) -> Unit,
-    onPrevChapter: () -> Unit,
-    onNextChapter: () -> Unit,
-    onPrevSentence: () -> Unit,
-    onNextSentence: () -> Unit,
-    onSeekTo: (group: Int, offsetMs: Int) -> Unit,
-    brightness: Float?,
-    onBrightness: (Float?) -> Unit,
-    orientation: Int,
-    onOrientation: (Int) -> Unit,
-    fullscreen: Boolean,
-    onFullscreen: (Boolean) -> Unit,
-    script: String,
-    onScript: (String) -> Unit,
-    statusText: String = "",
-    bgTexture: Int = 0,
-    onBgTexture: (Int) -> Unit = {},
-    textureOpacity: Int = 55,
-    onTextureOpacity: (Int) -> Unit = {},
-    bgImagePath: String = "",
-    onPickBgImage: () -> Unit = {},
-    onClearBgImage: () -> Unit = {},
-    bgOpacity: Int = 25,
-    onBgOpacity: (Int) -> Unit = {},
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+internal data class ReaderDrawerState(
+    val hearMode: Boolean,
+    val readMode: Int,
+    val nightMode: Boolean,
+    val fontSize: Int,
+    val lineHeight: Int,
+    val paraGap: Int,
+    val themeIdx: Int,
+    val fontIdx: Int,
+    val fontPath: String,
+    val autoPage: Boolean,
+    val autoPageSec: Int,
+    val autoScrollSpeed: Float,
+    val skipBrackets: Boolean,
+    val chapter: Int,
+    val chapterTitles: List<String>,
+    val chapterChars: List<Int>,
+    val bookFraction: Float,
+    val brightness: Float?,
+    val orientation: Int,
+    val fullscreen: Boolean,
+    val script: String,
+    val bgTexture: Int,
+    val textureOpacity: Int,
+    val bgImagePath: String,
+    val bgOpacity: Int,
+)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        ReaderDrawerContent(
-            hearMode = hearMode,
-            readMode = readMode,
-            nightMode = nightMode,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            themeIdx = themeIdx,
-            fontIdx = fontIdx,
-            fontPath = fontPath,
-            speed = speed,
-            autoPage = autoPage,
-            autoPageSec = autoPageSec,
-            autoScrollSpeed = autoScrollSpeed,
-            skipBrackets = skipBrackets,
-            chapter = chapter,
-            chapterTitles = chapterTitles,
-            chapterFraction = chapterFraction,
-            bookFraction = bookFraction,
-            chapterChars = chapterChars,
-            scrubLabel = scrubLabel,
-            onChapterScrub = onChapterScrub,
-            onChapterScrubEnd = onChapterScrubEnd,
-            onBookScrub = onBookScrub,
-            onBookScrubEnd = onBookScrubEnd,
-            playing = playing,
-            sleepLabel = sleepLabel,
-            play = play,
-            positionMs = positionMs,
-            onFontSize = onFontSize,
-            onLineHeight = onLineHeight,
-            paraGap = paraGap,
-            onParaGap = onParaGap,
-            onTheme = onTheme,
-            onFont = onFont,
-            onFontPath = onFontPath,
-            onReadMode = onReadMode,
-            onHearMode = onHearMode,
-            onSpeed = onSpeed,
-            onAutoPage = onAutoPage,
-            onAutoPageSec = onAutoPageSec,
-            onAutoScrollSpeed = onAutoScrollSpeed,
-            onOpenChapters = onOpenChapters,
-            onSeekChapter = onSeekChapter,
-            onTogglePlay = onTogglePlay,
-            onSleepNext = onSleepNext,
-            onNightToggle = onNightToggle,
-            onSkipBrackets = onSkipBrackets,
-            onPrevChapter = onPrevChapter,
-            onNextChapter = onNextChapter,
-            onPrevSentence = onPrevSentence,
-            onNextSentence = onNextSentence,
-            onSeekTo = onSeekTo,
-            brightness = brightness,
-            onBrightness = onBrightness,
-            orientation = orientation,
-            onOrientation = onOrientation,
-            fullscreen = fullscreen,
-            onFullscreen = onFullscreen,
-            script = script,
-            onScript = onScript,
-            statusText = statusText,
-            bgTexture = bgTexture,
-            onBgTexture = onBgTexture,
-            textureOpacity = textureOpacity,
-            onTextureOpacity = onTextureOpacity,
-            bgImagePath = bgImagePath,
-            onPickBgImage = onPickBgImage,
-            onClearBgImage = onClearBgImage,
-            bgOpacity = bgOpacity,
-            onBgOpacity = onBgOpacity,
-        )
-    }
-}
+internal data class ReaderDrawerActions(
+    val onBookScrubEnd: (Float) -> Unit,
+    val onFontSize: (Int) -> Unit,
+    val onLineHeight: (Int) -> Unit,
+    val onParaGap: (Int) -> Unit,
+    val onTheme: (Int) -> Unit,
+    val onFont: (Int) -> Unit,
+    val onFontPath: (String) -> Unit,
+    val onReadMode: (Int) -> Unit,
+    val onHearMode: (Boolean) -> Unit,
+    val onAutoPage: (Boolean) -> Unit,
+    val onAutoPageSec: (Int) -> Unit,
+    val onAutoScrollSpeed: (Float) -> Unit,
+    val onOpenChapters: () -> Unit,
+    val onSeekChapter: (Int) -> Unit,
+    val onNightToggle: () -> Unit,
+    val onSkipBrackets: (Boolean) -> Unit,
+    val onBrightness: (Float?) -> Unit,
+    val onOrientation: (Int) -> Unit,
+    val onFullscreen: (Boolean) -> Unit,
+    val onScript: (String) -> Unit,
+    val onBgTexture: (Int) -> Unit,
+    val onTextureOpacity: (Int) -> Unit,
+    val onPickBgImage: () -> Unit,
+    val onClearBgImage: () -> Unit,
+    val onBgOpacity: (Int) -> Unit,
+)
 
 @Composable
 internal fun ReaderDrawerContent(
-    hearMode: Boolean,
-    readMode: Int,
-    nightMode: Boolean,
-    fontSize: Int,
-    lineHeight: Int,
-    themeIdx: Int,
-    fontIdx: Int,
-    fontPath: String,
-    speed: Float,
-    autoPage: Boolean,
-    autoPageSec: Int,
-    autoScrollSpeed: Float,
-    skipBrackets: Boolean,
-    chapter: Int,
-    chapterTitles: List<String>,
-    chapterFraction: Float,
-    bookFraction: Float,
-    chapterChars: List<Int>,
-    scrubLabel: String?,
-    onChapterScrub: (Float) -> Unit,
-    onChapterScrubEnd: () -> Unit,
-    onBookScrub: (Float) -> Unit,
-    onBookScrubEnd: () -> Unit,
-    playing: Boolean,
-    sleepLabel: String,
-    play: HearBookSession.PlayState,
-    positionMs: Int,
-    onFontSize: (Int) -> Unit,
-    onLineHeight: (Int) -> Unit,
-    paraGap: Int,
-    onParaGap: (Int) -> Unit,
-    onTheme: (Int) -> Unit,
-    onFont: (Int) -> Unit,
-    onFontPath: (String) -> Unit,
-    onReadMode: (Int) -> Unit,
-    onHearMode: (Boolean) -> Unit,
-    onSpeed: (Float) -> Unit,
-    onAutoPage: (Boolean) -> Unit,
-    onAutoPageSec: (Int) -> Unit,
-    onAutoScrollSpeed: (Float) -> Unit,
-    onOpenChapters: () -> Unit,
-    onSeekChapter: (Int) -> Unit,
-    onTogglePlay: () -> Unit,
-    onSleepNext: () -> Unit,
-    onNightToggle: () -> Unit,
-    onSkipBrackets: (Boolean) -> Unit,
-    onPrevChapter: () -> Unit,
-    onNextChapter: () -> Unit,
-    onPrevSentence: () -> Unit,
-    onNextSentence: () -> Unit,
-    onSeekTo: (group: Int, offsetMs: Int) -> Unit,
-    brightness: Float?,
-    onBrightness: (Float?) -> Unit,
-    orientation: Int,
-    onOrientation: (Int) -> Unit,
-    fullscreen: Boolean,
-    onFullscreen: (Boolean) -> Unit,
-    script: String,
-    onScript: (String) -> Unit,
-    statusText: String = "",
-    bgTexture: Int = 0,
-    onBgTexture: (Int) -> Unit = {},
-    textureOpacity: Int = 55,
-    onTextureOpacity: (Int) -> Unit = {},
-    bgImagePath: String = "",
-    onPickBgImage: () -> Unit = {},
-    onClearBgImage: () -> Unit = {},
-    bgOpacity: Int = 25,
-    onBgOpacity: (Int) -> Unit = {},
+    state: ReaderDrawerState,
+    actions: ReaderDrawerActions,
 ) {
-    // 1 = 主面板（唯一进度条），2 = 排版设置面板
+    // 1 = 主面板（唯一全书进度条），2 = 排版设置面板
     var stage by remember { mutableStateOf(1) }
     androidx.activity.compose.BackHandler(enabled = stage == 2) {
         stage = 1
@@ -347,69 +166,32 @@ internal fun ReaderDrawerContent(
     ) {
         if (stage == 1) {
             ReaderProgressBar(
-                chapter = chapter,
-                chapterTitles = chapterTitles,
-                bookFraction = bookFraction,
-                scrubLabel = scrubLabel,
-                onBookScrub = onBookScrub,
-                onBookScrubEnd = onBookScrubEnd,
-                onPrevChapter = { if (chapter > 0) onSeekChapter(chapter - 1) },
-                onNextChapter = { if (chapter + 1 < chapterTitles.size) onSeekChapter(chapter + 1) },
+                chapter = state.chapter,
+                chapterTitles = state.chapterTitles,
+                chapterChars = state.chapterChars,
+                bookFraction = state.bookFraction,
+                onBookScrubEnd = actions.onBookScrubEnd,
+                onPrevChapter = { if (state.chapter > 0) actions.onSeekChapter(state.chapter - 1) },
+                onNextChapter = {
+                    if (state.chapter + 1 < state.chapterTitles.size) actions.onSeekChapter(state.chapter + 1)
+                },
                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
             )
         } else {
             SettingsLayer(
-                hearMode = hearMode,
-                readMode = readMode,
-                fontSize = fontSize,
-                lineHeight = lineHeight,
-                themeIdx = themeIdx,
-                fontIdx = fontIdx,
-                fontPath = fontPath,
-                autoPage = autoPage,
-                autoPageSec = autoPageSec,
-                autoScrollSpeed = autoScrollSpeed,
-                skipBrackets = skipBrackets,
-                onFontSize = onFontSize,
-                onLineHeight = onLineHeight,
-                paraGap = paraGap,
-                onParaGap = onParaGap,
-                onTheme = onTheme,
-                onFont = onFont,
-                onFontPath = onFontPath,
-                onReadMode = onReadMode,
-                onAutoPage = onAutoPage,
-                onAutoPageSec = onAutoPageSec,
-                onAutoScrollSpeed = onAutoScrollSpeed,
-                onSkipBrackets = onSkipBrackets,
-                brightness = brightness,
-                onBrightness = onBrightness,
-                orientation = orientation,
-                onOrientation = onOrientation,
-                fullscreen = fullscreen,
-                onFullscreen = onFullscreen,
-                script = script,
-                onScript = onScript,
-                bgTexture = bgTexture,
-                onBgTexture = onBgTexture,
-                textureOpacity = textureOpacity,
-                onTextureOpacity = onTextureOpacity,
-                bgImagePath = bgImagePath,
-                onPickBgImage = onPickBgImage,
-                onClearBgImage = onClearBgImage,
-                bgOpacity = bgOpacity,
-                onBgOpacity = onBgOpacity,
+                state = state,
+                actions = actions,
             )
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         BottomDrawerBar(
-            hearMode = hearMode,
-            nightMode = nightMode,
+            hearMode = state.hearMode,
+            nightMode = state.nightMode,
             settingsActive = stage == 2,
-            onChapters = onOpenChapters,
-            onNight = onNightToggle,
-            onSwitchMode = { onHearMode(!hearMode) },
+            onChapters = actions.onOpenChapters,
+            onNight = actions.onNightToggle,
+            onSwitchMode = { actions.onHearMode(!state.hearMode) },
             onToggleSettings = { stage = if (stage == 2) 1 else 2 },
         )
     }
@@ -488,47 +270,51 @@ private fun DrawerButton(
 
 @Composable
 private fun SettingsLayer(
-    hearMode: Boolean,
-    readMode: Int,
-    fontSize: Int,
-    lineHeight: Int,
-    themeIdx: Int,
-    fontIdx: Int,
-    fontPath: String,
-    autoPage: Boolean,
-    autoPageSec: Int,
-    autoScrollSpeed: Float,
-    skipBrackets: Boolean,
-    onFontSize: (Int) -> Unit,
-    onLineHeight: (Int) -> Unit,
-    paraGap: Int,
-    onParaGap: (Int) -> Unit,
-    onTheme: (Int) -> Unit,
-    onFont: (Int) -> Unit,
-    onFontPath: (String) -> Unit,
-    onReadMode: (Int) -> Unit,
-    onAutoPage: (Boolean) -> Unit,
-    onAutoPageSec: (Int) -> Unit,
-    onAutoScrollSpeed: (Float) -> Unit,
-    onSkipBrackets: (Boolean) -> Unit,
-    script: String,
-    onScript: (String) -> Unit,
-    brightness: Float?,
-    onBrightness: (Float?) -> Unit,
-    orientation: Int,
-    onOrientation: (Int) -> Unit,
-    fullscreen: Boolean,
-    onFullscreen: (Boolean) -> Unit,
-    bgTexture: Int = 0,
-    onBgTexture: (Int) -> Unit = {},
-    textureOpacity: Int = 55,
-    onTextureOpacity: (Int) -> Unit = {},
-    bgImagePath: String = "",
-    onPickBgImage: () -> Unit = {},
-    onClearBgImage: () -> Unit = {},
-    bgOpacity: Int = 25,
-    onBgOpacity: (Int) -> Unit = {},
+    state: ReaderDrawerState,
+    actions: ReaderDrawerActions,
 ) {
+    val hearMode = state.hearMode
+    val readMode = state.readMode
+    val fontSize = state.fontSize
+    val lineHeight = state.lineHeight
+    val paraGap = state.paraGap
+    val themeIdx = state.themeIdx
+    val fontIdx = state.fontIdx
+    val fontPath = state.fontPath
+    val autoPage = state.autoPage
+    val autoPageSec = state.autoPageSec
+    val autoScrollSpeed = state.autoScrollSpeed
+    val skipBrackets = state.skipBrackets
+    val script = state.script
+    val brightness = state.brightness
+    val orientation = state.orientation
+    val fullscreen = state.fullscreen
+    val bgTexture = state.bgTexture
+    val textureOpacity = state.textureOpacity
+    val bgImagePath = state.bgImagePath
+    val bgOpacity = state.bgOpacity
+
+    val onFontSize = actions.onFontSize
+    val onLineHeight = actions.onLineHeight
+    val onParaGap = actions.onParaGap
+    val onTheme = actions.onTheme
+    val onFont = actions.onFont
+    val onFontPath = actions.onFontPath
+    val onReadMode = actions.onReadMode
+    val onAutoPage = actions.onAutoPage
+    val onAutoPageSec = actions.onAutoPageSec
+    val onAutoScrollSpeed = actions.onAutoScrollSpeed
+    val onSkipBrackets = actions.onSkipBrackets
+    val onScript = actions.onScript
+    val onBrightness = actions.onBrightness
+    val onOrientation = actions.onOrientation
+    val onFullscreen = actions.onFullscreen
+    val onBgTexture = actions.onBgTexture
+    val onTextureOpacity = actions.onTextureOpacity
+    val onPickBgImage = actions.onPickBgImage
+    val onClearBgImage = actions.onClearBgImage
+    val onBgOpacity = actions.onBgOpacity
+
     var fontDialog by remember { mutableStateOf(false) }
 
     Column(
@@ -679,10 +465,17 @@ private fun SettingsLayer(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf("滚动", "覆盖", "平移", "无动画").forEachIndexed { i, name ->
+                listOf(
+                    0 to "滚动",
+                    4 to "上下",
+                    5 to "仿真",
+                    1 to "覆盖",
+                    2 to "平移",
+                    3 to "无动画",
+                ).forEach { (modeId, name) ->
                     FilterChip(
-                        selected = readMode == i,
-                        onClick = { onReadMode(i) },
+                        selected = readMode == modeId,
+                        onClick = { onReadMode(modeId) },
                         label = { Text(name) },
                     )
                 }
@@ -1018,22 +811,33 @@ private fun DrawerSwitchRow(
 
 /**
  * 唯一全书阅读进度条 + 上/下一章切换按钮。
+ * 拖动期间仅在本组件内部更新临时预览位置，松手再触发外部跳转与章节重算，
+ * 避免拖滑时每像素重组整页阅读界面。
  */
 @Composable
 internal fun ReaderProgressBar(
     chapter: Int = 0,
     chapterTitles: List<String> = emptyList(),
+    chapterChars: List<Int> = emptyList(),
     bookFraction: Float,
-    scrubLabel: String?,
-    onBookScrub: (Float) -> Unit,
-    onBookScrubEnd: () -> Unit,
+    onBookScrubEnd: (Float) -> Unit,
     onPrevChapter: () -> Unit = {},
     onNextChapter: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val frac = bookFraction.coerceIn(0f, 1f)
+    var localScrub by remember { mutableStateOf<Float?>(null) }
+    val frac = (localScrub ?: bookFraction).coerceIn(0f, 1f)
     val curTitle = chapterTitles.getOrNull(chapter)?.let(::splitChapterTitle)
         ?: "第 ${chapter + 1} 章"
+    val scrubLabel = localScrub?.let { f ->
+        if (chapterChars.isNotEmpty()) {
+            val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, f)
+            val t = chapterTitles.getOrNull(ch)?.let(::splitChapterTitle)?.take(10).orEmpty()
+            "第${ch + 1}章 $t"
+        } else {
+            "全书 ${(f * 100f).roundToInt()}%"
+        }
+    }
     val labelText = scrubLabel ?: curTitle
     val pctText = "${(frac * 100f).roundToInt()}%"
 
@@ -1073,8 +877,12 @@ internal fun ReaderProgressBar(
             }
             Slider(
                 value = frac,
-                onValueChange = onBookScrub,
-                onValueChangeFinished = onBookScrubEnd,
+                onValueChange = { localScrub = it },
+                onValueChangeFinished = {
+                    val f = localScrub
+                    localScrub = null
+                    if (f != null) onBookScrubEnd(f)
+                },
                 modifier = Modifier.weight(1f),
             )
             IconButton(

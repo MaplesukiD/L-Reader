@@ -263,6 +263,7 @@ class PlaybackController(scope: CoroutineScope) {
     // ---------------- 播放控制意图（从 HearBookSession 搬入，原样） ----------------
 
     fun playFromSentence(sentence: Int, deps: ControlDeps) {
+        deps.disarmSleep()
         val groups = deps.curRanges
         if (groups.isEmpty()) return
         val g = TxtParser.groupIndexOf(groups, sentence)
@@ -319,6 +320,8 @@ class PlaybackController(scope: CoroutineScope) {
             deps.reportStatus("听书模式是关的，先打开开关")
             return
         }
+        // 睡眠淡出中切句/选段播：恢复音量并取消正在跑的淡出
+        deps.disarmSleep()
         if (deps.sig.isEmpty()) {
             deps.reportStatus("本书还没准备好音频签名，重开一次书试试")
             return
@@ -386,6 +389,22 @@ class PlaybackController(scope: CoroutineScope) {
         deps.player?.pause()
         update {
             it.copy(phase = if (it.chapter >= 0) HearBookSession.PlaybackPhase.Paused else HearBookSession.PlaybackPhase.Idle)
+        }
+    }
+
+    /** 通知栏/锁屏/拔耳机/来电触发的外部暂停：清掉自动起播意图，别在后续合成完后偷响 */
+    fun onExternalPause() {
+        pendingSeek = null
+        waitingNext = false
+        update { st ->
+            when {
+                st.chapter < 0 -> st.copy(phase = HearBookSession.PlaybackPhase.Idle)
+                st.phase == HearBookSession.PlaybackPhase.Playing ||
+                    st.phase == HearBookSession.PlaybackPhase.WaitingAudio ||
+                    st.phase == HearBookSession.PlaybackPhase.Preparing ->
+                    st.copy(phase = HearBookSession.PlaybackPhase.Paused)
+                else -> st
+            }
         }
     }
 

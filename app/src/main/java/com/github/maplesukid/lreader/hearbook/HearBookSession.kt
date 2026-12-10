@@ -383,6 +383,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                 } else it
             }
         }
+        p.onExternalPause = { playback.onExternalPause() }
         p.onGroupChanged = { g -> onPlayerGroupChanged(g) }
         p.onChapterBoundary = { bid, ch -> onChapterBoundary(bid, ch) }
         p.onError = { msg ->
@@ -468,9 +469,16 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 当前模型文件是否缺失：缺失就提示切系统引擎，而不是只报加载失败 */
     override fun isCurrentModelMissing(): Boolean = tts?.isCurrentModelMissing() ?: false
 
-    /** 换音色：写设置、重算签名，旧音频按新签名重新生成 */
+    /** 前台听书正在紧急起播等音频（Preparing / WaitingAudio）：后台批量 worker 应让路 */
+    fun isForegroundPlaybackWaiting(): Boolean {
+        val ph = _play.value.phase
+        return hearOn && (ph == PlaybackPhase.Preparing || ph == PlaybackPhase.WaitingAudio)
+    }
+
+    /** 换音色：先停掉整本后台生成避免新音色写进旧签名桶，再写设置重算签名 */
     fun setVoice(model: String, voice: Int, dialog: Int) {
         if (model == ttsModel && voice == ttsVoice && dialog == dialogVoice) return
+        appContext?.let { GenerateAllWorker.cancelAll(it) }
         ttsModel = model
         ttsVoice = voice
         dialogVoice = dialog
@@ -491,8 +499,9 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
     // ---------------- 书 ----------------
 
-    /** 朗读选项（跳过括号等）变化：重算签名，旧音频按新规则重新生成 */
+    /** 朗读选项（跳过括号等）变化：先停后台批量生成防串桶，再重算签名 */
     fun onAudioOptionChanged() {
+        appContext?.let { GenerateAllWorker.cancelAll(it) }
         invalidateWorkers()
         scope.launch {
             sig = prepareSig()
@@ -603,8 +612,12 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     suspend fun jumpTo(chapter: Int, sentence: Int, intent: OpenIntent) =
         opener.jumpTo(chapter, sentence, intent)
 
-    /** 阅读位置落盘：统一出口，UI 不直接操作 prefs（偏移取自当前章的分句结果，O(1)） */
+    /** 阅读位置落盘：统一出口，UI 不直接操作 prefs（偏移取自该章分句缓存或按章正文解析） */
     fun saveReadingPosition(chapter: Int, sentence: Int) = opener.saveReadingPosition(chapter, sentence)
+
+    /** 为连续滚动章节流登记该章的句偏移表 */
+    fun registerChapterSentences(chapter: Int, sentences: List<String>) =
+        reading.registerChapterSentences(chapter, sentences)
 
     /**
      * 无缝续读跨章：只更新当前章/锚点/路由，不重载正文

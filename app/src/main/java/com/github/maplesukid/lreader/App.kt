@@ -60,7 +60,8 @@ class App : Application() {
 
         // 一期不兼容旧数据：一次性清掉旧的 systts.db 与文件时代的 hearbook 目录
         // 上次进程被杀留下的半成品导入（chapterCount == 0）在这里清掉
-        GlobalScope.launch {
+        GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.github.maplesukid.lreader.hearbook.AppSettings.get(this@App) }
             runCatching { HearBookDatabase.get(this@App).dao().cleanupIncompleteImports() }
         }
 

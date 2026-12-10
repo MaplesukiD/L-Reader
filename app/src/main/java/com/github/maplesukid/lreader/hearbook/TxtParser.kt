@@ -40,7 +40,7 @@ object TxtParser {
      * 章/卷/集/部/篇：后面直接接标题也认。
      * 回/节：必须是独立分隔（空格/标点/行尾），否则「第三节课」「第一回合」会被误判成章节。
      */
-    private val sentencePattern = Regex("""[^。！？!?…\n]+[。！？!?…]*["”’']?""")
+    private val sentencePattern = Regex("""[^。！？!?…\n]+[。！？!?…]*["”’'」』]?""")
 
     /**
      * 分章规则组（assets/toc_rules.json 里的一组，可被设置页选用）：

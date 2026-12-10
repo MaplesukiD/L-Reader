@@ -234,14 +234,29 @@ class GenerationScheduler(
         expectGen: Int, expectBook: String, expectSig: String,
         tag: String = "",
         advanceLoaded: Boolean = true,
+        isPreview: Boolean = false,
     ) {
         if (ch != deps.curCh) return
         // 快速切书时旧书的合成回调可能晚到：gen/book/sig 任一变化都丢弃
         if (taskQueue.generation() != expectGen) return
         if (deps.bookId != expectBook || deps.sig != expectSig) return
+        val previewKey = "$expectBook/$ch/$group"
         if (tag == "T") {
             val key = HearBookPlayer.keyOf(expectBook, ch)
             deps.player?.appendGenerated(key, group, file, playback.mediaMeta, tag = "T")
+        } else if (isPreview) {
+            if (group == playback.base + playback.loaded) {
+                previewGroups.add(previewKey)
+                val key = HearBookPlayer.keyOf(expectBook, ch)
+                deps.player?.appendGenerated(key, group, file, playback.mediaMeta, tag = tag, isPreview = true)
+                if (advanceLoaded) {
+                    playback.loaded += 1
+                    playback.ready = playback.base + playback.loaded
+                }
+            }
+        } else if (previewGroups.remove(previewKey)) {
+            val key = HearBookPlayer.keyOf(expectBook, ch)
+            deps.player?.replaceGroupItem(key, group, file, playback.mediaMeta, durMs)
         } else if (group == playback.base + playback.loaded) {
             val key = HearBookPlayer.keyOf(expectBook, ch)
             deps.player?.appendGenerated(key, group, file, playback.mediaMeta, tag = tag)
@@ -343,6 +358,29 @@ class GenerationScheduler(
             val saved = if (restarted) null else r.readGroups(bid, ch)
 
             if (saved != null && saved.size == total && r.isChapterReady(bid, ch, mySig)) {
+                // 通知栏点「关闭」后（stopAll）播放器里当前章条目已被清空，此时点续播会命中已完整快路径；
+                // 若只调 markReady 直接返回，onGroupReady 永远不会触发、pendingSeek 永久挂起无声！
+                // 这里把磁盘上已就绪的组补回播放器并消费 pendingSeek，零重新合成直接出声。
+                if (ch == deps.curCh) {
+                    val curStart = (playback.base + playback.loaded).coerceIn(0, total)
+                    for (i in curStart until total) {
+                        if (taskQueue.generation() != myGen) return
+                        val f = r.resolvedGroupFile(bid, ch, i, bucket)
+                        if (AudioCodec.isReadable(f)) {
+                            val dur = saved[i].durMs.takeIf { it > 0 } ?: AudioCodec.durationMsOf(f)
+                            onGroupReady(ch, i, f, dur, myGen, bid, mySig)
+                        }
+                    }
+                    val wantLeft = playback.pendingSeek
+                    if (wantLeft != null && wantLeft.first in playback.base until playback.ready) {
+                        playback.pendingSeek = null
+                        deps.player?.seekInGroup(wantLeft.first - playback.base, wantLeft.second.toLong())
+                        deps.player?.play()
+                        deps.ensurePlaybackService()
+                        playback.update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
+                        deps.reportStatus("正在播放")
+                    }
+                }
                 markReady(ch, myGen, bid, mySig)
                 return
             }
@@ -448,12 +486,26 @@ class GenerationScheduler(
                     250
                 } else {
                     HearBookLog.info("合成", "第${ch + 1}章 片段 ${i + 1}/$total（${chars}字）开始…")
-                    t.synthesizeTo(text, targetFile)
+                    val needFastPreview = ch == deps.curCh &&
+                        playback.pendingSeek?.first == i &&
+                        !exists
+                    val previewFile = if (needFastPreview) {
+                        File(File(r.bookDir(bid), ".jump_tmp"), "${ch}_${i}_P.wav")
+                    } else null
+                    t.synthesizeTo(
+                        text = text,
+                        outFile = targetFile,
+                        previewFile = previewFile,
+                        onPreviewReady = if (previewFile != null) { pf, pMs ->
+                            onGroupReady(ch, i, pf, pMs, myGen, bid, mySig, isPreview = true)
+                        } else null,
+                    )
                 }
                 val file = if (exists) resolved else r.resolvedGroupFile(bid, ch, i, bucket)
                 if (!exists) {
                     // 合成期间被作废（切书/清缓存/用户跳章）：刚写的文件删掉，别再发布
                     if (taskQueue.generation() != myGen) {
+                        previewGroups.remove("$bid/$ch/$i")
                         runCatching { file.delete() }
                         return
                     }
@@ -466,7 +518,7 @@ class GenerationScheduler(
                 }
 
                 metas.add(GroupMeta(i, range.first, range.last, chars, durMs))
-                if (metas.size % 5 == 0) r.writeGroups(bid, ch, metas, bucket)
+                if (metas.size % 15 == 0) r.writeGroups(bid, ch, metas, bucket)
                 if (durMs > 0) haveAudio++
                 if (taskQueue.generation() == myGen) {
                     playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.RUNNING)

@@ -85,6 +85,9 @@ class HearBookViewModel(
     /** 阅读页遮挡态（专注听 / 抽屉 / 选区 / 搜索）：打开时暂隐全局悬浮药丸 */
     var suppressFloatingPill by mutableStateOf(false)
 
+    /** 悬浮药丸是否贴边收起（正文底边距协同让出空间，避免压住正文末两行） */
+    var pillDocked by mutableStateOf(false)
+
     /** 专注听书全屏模式（由统一悬浮药丸与阅读页协同开关） */
     private val _focusListenMode = MutableStateFlow(false)
     val focusListenMode: StateFlow<Boolean> = _focusListenMode.asStateFlow()
@@ -181,6 +184,9 @@ class HearBookViewModel(
 
     fun saveReadingPosition(chapter: Int, sentence: Int) =
         HearBookSession.saveReadingPosition(chapter, sentence)
+
+    fun registerChapterSentences(chapter: Int, sentences: List<String>) =
+        HearBookSession.registerChapterSentences(chapter, sentences)
 
     /** 无缝续读跨章：只更新当前章/锚点/路由，不重载正文 */
     fun setChapterWithoutReload(chapter: Int, sentence: Int = 0) =

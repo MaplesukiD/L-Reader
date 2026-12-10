@@ -1,7 +1,10 @@
 package com.github.maplesukid.lreader.hearbook
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -28,9 +33,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -43,9 +52,11 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -54,6 +65,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** 统一点击分区常量（左 30% 上一页 / 中 40% 菜单 / 右 30% 下一页），分页与滚动模式共用 */
+internal const val READER_TAP_LEFT_FRAC = 0.30f
+internal const val READER_TAP_RIGHT_FRAC = 0.70f
 
 /**
  * 分页阅读器（滑动翻页 / 单点翻页共用）。
@@ -81,8 +96,10 @@ fun PagedReader(
     curSentence: Int,
     initialSentence: Int,
     autoPageSec: Int,
-    /** 翻页方式：1 覆盖 2 平移 3 无动画 */
-    pageMode: Int = 3,
+    /** 翻页方式：1 覆盖 2 平移 3 无动画 4 上下翻页 5 仿真翻页 */
+    pageMode: Int = 1,
+    /** 底部额外避让高度（dp，听书悬浮药丸展开时让出末两行避免遮挡正文） */
+    extraBottomPaddingDp: Int = 0,
     /** 段间距（dp），和滚动模式共用 */
     /** 打开后停在最后一页（从上一章翻过来时用） */
     startAtEnd: Boolean = false,
@@ -139,8 +156,9 @@ fun PagedReader(
     BoxWithConstraints(Modifier.fillMaxSize().background(paletteBg)) {
         val horizontalPad = 20.dp
         val verticalPad = 12.dp
+        val bottomPad = verticalPad + extraBottomPaddingDp.coerceAtLeast(0).dp
         val widthPx = with(density) { (maxWidth - horizontalPad * 2).toPx() }
-        val heightPx = with(density) { (maxHeight - verticalPad * 2).toPx() }
+        val heightPx = with(density) { (maxHeight - verticalPad - bottomPad).toPx().coerceAtLeast(100f) }
         val screenPx = with(density) { maxWidth.toPx() }
 
         // 按测量高度切页：和滚动模式同样的字体 / 行距 / 段距。
@@ -266,8 +284,14 @@ fun PagedReader(
                 val target = pagerState.currentPage + dir
                 if (target in pages.indices) {
                     scope.launch {
-                        if (pageMode == 3) pagerState.scrollToPage(target)
-                        else pagerState.animateScrollToPage(target)
+                        when (pageMode) {
+                            3 -> pagerState.scrollToPage(target)
+                            5 -> pagerState.animateScrollToPage(
+                                target,
+                                animationSpec = tween(360, easing = FastOutSlowInEasing),
+                            )
+                            else -> pagerState.animateScrollToPage(target)
+                        }
                     }
                 } else {
                     if (dir > 0) onNextChapter() else onPrevChapter()
@@ -328,243 +352,459 @@ fun PagedReader(
         // 空页时不进 Pager：pageCount=0 的首帧量出来会崩（Index 0, size 0），
         // 后台分页（或缓存未命中）期间只显示上面的"排版中…"占位
         if (pages.isNotEmpty()) {
-        HorizontalPager(
-            state = pagerState,
-            beyondViewportPageCount = 1,
-            modifier = Modifier.fillMaxSize(),
-            // 覆盖/平移用 Pager 原生跟手滑动；无动画模式禁用滑动动画，由手势层直接瞬切
-            userScrollEnabled = pageMode != 3,
-        ) { pageIndex ->
-             val indices = pages.getOrNull(pageIndex) ?: emptyList()
-
-            var pageRootPos by remember(pageIndex) {
-                mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
+            val renderPage: @Composable (Int) -> Unit = { pageIndex ->
+                PagedPageSlot(
+                    pageIndex = pageIndex,
+                    pageSpans = pages.getOrNull(pageIndex) ?: emptyList(),
+                    totalPages = pages.size,
+                    pageMode = pageMode,
+                    pagerState = pagerState,
+                    pagesNow = pagesNow,
+                    sentencesNow = sentencesNow,
+                    parasNow = parasNow,
+                    onLongPressNow = onLongPressNow,
+                    swipeTurnPx = swipeTurnPx,
+                    screenPx = screenPx,
+                    goPage = goPage,
+                    onCenterTap = onCenterTap,
+                    onFontZoom = onFontZoom,
+                    onFontZoomEnd = onFontZoomEnd,
+                    paletteBg = paletteBg,
+                    bgTexture = bgTexture,
+                    textureAlpha = textureAlpha,
+                    bgBitmap = bgBitmap,
+                    bgAlpha = bgAlpha,
+                    isNight = isNight,
+                    horizontalPad = horizontalPad,
+                    verticalPad = verticalPad,
+                    bottomPad = bottomPad,
+                    chapterTitle = chapterTitle,
+                    styles = styles,
+                    textColor = textColor,
+                    paraGap = paraGap,
+                    sentences = sentences,
+                    paras = paras,
+                    highlightColor = highlightColor,
+                    playingHere = playingHere,
+                    curSentence = curSentence,
+                    annotSegmentsByPara = annotSegmentsByPara,
+                    selPartsByPara = selPartsByPara,
+                    selStyle = selStyle,
+                    pageBlockLayouts = pageBlockLayouts,
+                    onBlockLayout = onBlockLayout,
+                )
             }
-            val pageRootPosNow = rememberUpdatedState(pageRootPos)
-
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .onGloballyPositioned { coords ->
-                        pageRootPos = coords.positionInRoot()
-                    }
-                    // 统一手势入口（不在子 Text 挂 detectTapGestures，避免吞掉 UP 导致点击翻页失效）：
-                    // 1) 双指捏合调字号；
-                    // 2) 长按超过阈值 → 用当前页 blockLayouts 精确命中（段, 字）；
-                    // 3) 短点击左 26% / 中 48% / 右 26% → 上一页 / 唤出菜单 / 下一页；
-                    // 4) 无动画模式水平滑 / 覆盖平移在首末页越界滑 → 瞬切或切章。
-                    .pointerInput(pageMode, pages) {
-                        val longPressMs = viewConfiguration.longPressTimeoutMillis
-                        val slop = viewConfiguration.touchSlop
-                        val tapSlop = slop * 1.8f
-                        awaitEachGesture {
-                            if (pagesNow.value.isEmpty()) return@awaitEachGesture
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var pinchDist = 0f
-                            var zooming = false
-                            var holdMoved = false
-                            var tapMoved = false
-                            var longPressed = false
-                            var totalDragX = 0f
-                            var lastEventMs = down.uptimeMillis
-                            while (true) {
-                                val elapsed = (lastEventMs - down.uptimeMillis).coerceAtLeast(0L)
-                                val remainingMs = (longPressMs - elapsed).coerceAtLeast(1L)
-                                val ev = if (!holdMoved && !zooming && !longPressed) {
-                                    withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
-                                } else {
-                                    awaitPointerEvent()
-                                }
-                                if (ev == null) {
-                                    // 长按时间到且单指未移动：命中当前页段落与字符
-                                    val layouts = pageBlockLayouts[pageIndex].orEmpty()
-                                    val rootPt = pageRootPosNow.value + down.position
-                                    hitTestText(
-                                        point = rootPt,
-                                        layouts = layouts,
-                                        paras = parasNow.value,
-                                        sentences = sentencesNow.value,
-                                    )?.let { hit ->
-                                        longPressed = true
-                                        onLongPressNow.value(hit.paragraph, hit.char)
-                                    }
-                                    continue
-                                }
-                                val pressed = ev.changes.filter { it.pressed }
-                                if (pressed.size >= 2) {
-                                    zooming = true
-                                    val d = (pressed[0].position - pressed[1].position)
-                                        .getDistance()
-                                    if (pinchDist > 0f && d > 0f) {
-                                        val zoom = d / pinchDist
-                                        if (zoom > 0f && zoom != 1f) onFontZoom(zoom)
-                                    }
-                                    pinchDist = d
-                                    ev.changes.forEach { it.consume() }
-                                    continue
-                                }
-                                pinchDist = 0f
-                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                lastEventMs = ch.uptimeMillis
-                                if (!ch.pressed) {
-                                    if (!zooming && !tapMoved && !longPressed &&
-                                        lastEventMs - down.uptimeMillis < longPressMs
-                                    ) {
-                                        val frac = if (screenPx > 0f) down.position.x / screenPx else 0.5f
-                                        when {
-                                            frac < 0.26f -> goPage.value(-1)
-                                            frac > 0.74f -> goPage.value(1)
-                                            else -> onCenterTap()
-                                        }
-                                    } else if (pageMode == 3 && !zooming && !longPressed &&
-                                        kotlin.math.abs(totalDragX) > swipeTurnPx
-                                    ) {
-                                        goPage.value(if (totalDragX < 0f) 1 else -1)
-                                    } else if (pageMode in 1..2 && !zooming && !longPressed &&
-                                        kotlin.math.abs(totalDragX) > swipeTurnPx
-                                    ) {
-                                        val cur = pagerState.currentPage
-                                        if (cur == 0 && totalDragX > swipeTurnPx &&
-                                            pagerState.currentPageOffsetFraction <= 0.01f
-                                        ) {
-                                            goPage.value(-1)
-                                        } else if (cur == pagesNow.value.lastIndex && totalDragX < -swipeTurnPx &&
-                                            pagerState.currentPageOffsetFraction >= -0.01f
-                                        ) {
-                                            goPage.value(1)
-                                        }
-                                    }
-                                    break
-                                }
-                                val delta = ch.position - down.position
-                                totalDragX = delta.x
-                                val dist = delta.getDistance()
-                                if (dist > slop) {
-                                    holdMoved = true
-                                    if (pageMode == 3 && !zooming && !longPressed &&
-                                        kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
-                                    ) {
-                                        ch.consume()
-                                    }
-                                }
-                                if (dist > tapSlop) tapMoved = true
-                            }
-                            if (zooming) onFontZoomEnd()
-                        }
-                    }
-                    // 覆盖模式：页码靠前压在上方，全程单调滑动，不会在 50% 处反转遮挡
-                    .zIndex(if (pageMode == 1) (pages.size - pageIndex).toFloat() else 0f)
-                    // graphicsLayer 必须放在 background 前面：
-                    // 这样位移会把"背景 + 文字"整页一起带着走
-                    .graphicsLayer {
-                        when (pageMode) {
-                            // 1 覆盖：右侧新页（d > 0）钉在原地 x=0，左侧页自然滑走露出它
-                            1 -> {
-                                val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                                val d = pageIndex - scrollPos
-                                if (d > 0f) translationX = -d * size.width
-                            }
-
-                            // 2 平移 = 系统默认；3 无动画 = 瞬切
-                            else -> Unit
-                        }
-                    }
-            ) {
-                Box(
-                    Modifier.fillMaxSize()
-                ) {
-                    ReaderBackgroundSurface(
-                        bgColor = paletteBg,
-                        bgTexture = bgTexture,
-                        textureAlpha = textureAlpha,
-                        bgBitmap = bgBitmap,
-                        bgAlpha = bgAlpha,
-                        isNight = isNight,
-                    )
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = horizontalPad, vertical = verticalPad)
-                    ) {
-                        // 章首页顶部显示章节标题（占过的预算已在分页时扣除）
-                        if (pageIndex == 0 && chapterTitle.isNotBlank()) {
-                            androidx.compose.material3.Text(
-                                text = chapterTitle,
-                                style = titleStyle,
-                                color = textColor,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = (paraGap / 2).dp),
-                            )
-                        }
-                        renderPageParagraphs(
-                            pageSpans = indices,
-                            allSentences = sentences,
-                            paras = paras,
-                            fontSize = fontSize,
-                            lineHeight = lineHeight,
-                            fontFamily = fontFamily,
-                            textColor = textColor,
-                            highlightColor = highlightColor,
-                            playingHere = playingHere,
-                            curSentence = curSentence,
-                            screenPx = screenPx,
-                            paraGap = paraGap,
-                            onCenterTap = onCenterTap,
-                            onPrevPage = { goPage.value(-1) },
-                            onNextPage = { goPage.value(1) },
-                            onLongPress = onLongPress,
-                            annotSegmentsByPara = annotSegmentsByPara,
-                            selPartsByPara = selPartsByPara,
-                            selStyle = selStyle,
-                            onBlockLayout = { pi, block ->
-                                val pageMap = pageBlockLayouts.getOrPut(pageIndex) { HashMap() }
-                                pageMap[pi] = block
-                                if (pageIndex == pagerState.currentPage && !pagerState.isScrollInProgress) {
-                                    onBlockLayout(pi, block)
-                                }
-                            },
-                        )
-                    }
-                    // 覆盖模式底层渐亮遮罩：被压在下面的新页随上方页滑走由微暗自然亮起
-                    if (pageMode == 1 && pageIndex > 0) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                                    val d = (pageIndex - scrollPos).coerceIn(0f, 1f)
-                                    alpha = d * 0.12f
-                                }
-                                .background(Color.Black)
-                        )
-                    }
-                    // 覆盖模式顶层书页边缘光影：细纸边亮线 + 柔和多层投影，翻页质感更立体
-                    if (pageMode == 1 && pageIndex < pages.lastIndex) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .width(22.dp)
-                                .graphicsLayer {
-                                    val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                                    val d = pageIndex - scrollPos
-                                    alpha = if (d < -0.005f && d > -1f) 1f else 0f
-                                }
-                                .background(
-                                    Brush.horizontalGradient(
-                                        0.0f to Color.Transparent,
-                                        0.55f to Color.Black.copy(alpha = 0.05f),
-                                        0.92f to Color.Black.copy(alpha = 0.16f),
-                                        1.0f to Color.Black.copy(alpha = 0.24f),
-                                    )
-                                )
-                        )
-                    }
+            if (pageMode == 4) {
+                VerticalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier.fillMaxSize(),
+                    userScrollEnabled = true,
+                ) { pageIndex ->
+                    renderPage(pageIndex)
+                }
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier.fillMaxSize(),
+                    // 覆盖/平移/仿真用 Pager 原生跟手滑动；无动画模式禁用滑动动画，由手势层直接瞬切
+                    userScrollEnabled = pageMode != 3,
+                ) { pageIndex ->
+                    renderPage(pageIndex)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PagedPageSlot(
+    pageIndex: Int,
+    pageSpans: List<PageSpan>,
+    totalPages: Int,
+    pageMode: Int,
+    pagerState: PagerState,
+    pagesNow: androidx.compose.runtime.State<List<List<PageSpan>>>,
+    sentencesNow: androidx.compose.runtime.State<List<String>>,
+    parasNow: androidx.compose.runtime.State<List<IntRange>>,
+    onLongPressNow: androidx.compose.runtime.State<(Int, Int) -> Unit>,
+    swipeTurnPx: Float,
+    screenPx: Float,
+    goPage: androidx.compose.runtime.MutableState<(Int) -> Unit>,
+    onCenterTap: () -> Unit,
+    onFontZoom: (Float) -> Unit,
+    onFontZoomEnd: () -> Unit,
+    paletteBg: Color,
+    bgTexture: Int,
+    textureAlpha: Float,
+    bgBitmap: androidx.compose.ui.graphics.ImageBitmap?,
+    bgAlpha: Float,
+    isNight: Boolean,
+    horizontalPad: Dp,
+    verticalPad: Dp,
+    bottomPad: Dp,
+    chapterTitle: String,
+    styles: PaginateStyles,
+    textColor: Color,
+    paraGap: Int,
+    sentences: List<String>,
+    paras: List<IntRange>,
+    highlightColor: Color,
+    playingHere: Boolean,
+    curSentence: Int,
+    annotSegmentsByPara: Map<Int, List<Triple<Int, Int, Int>>>,
+    selPartsByPara: Map<Int, List<IntRange>>,
+    selStyle: SpanStyle,
+    pageBlockLayouts: HashMap<Int, MutableMap<Int, BlockLayout>>,
+    onBlockLayout: (paraIdx: Int, block: BlockLayout) -> Unit,
+) {
+    var pageRootPos by remember(pageIndex) { mutableStateOf(Offset.Zero) }
+    val pageRootPosNow = rememberUpdatedState(pageRootPos)
+    val frontClipPath = remember { Path() }
+    val backFlapPath = remember { Path() }
+    val castShadowPath = remember { Path() }
+    val leftAmbientPath = remember { Path() }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                pageRootPos = coords.positionInRoot()
+            }
+            // 统一手势入口（不在子 Text 挂 detectTapGestures，避免吞掉 UP 导致点击翻页失效）：
+            // 1) 双指捏合调字号；
+            // 2) 长按超过阈值 → 用当前页 blockLayouts 精确命中（段, 字）；
+            // 3) 短点击左 30% / 中 40% / 右 30% → 上一页 / 唤出菜单 / 下一页；
+            // 4) 无动画模式水平滑 / 覆盖平移仿真在首末页越界滑 / 上下模式在首末页纵滑 → 瞬切或切章。
+            .pointerInput(pageMode, pagesNow.value) {
+                val longPressMs = viewConfiguration.longPressTimeoutMillis
+                val slop = viewConfiguration.touchSlop
+                val tapSlop = slop * 1.8f
+                awaitEachGesture {
+                    if (pagesNow.value.isEmpty()) return@awaitEachGesture
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var pinchDist = 0f
+                    var zooming = false
+                    var holdMoved = false
+                    var tapMoved = false
+                    var longPressed = false
+                    var totalDragX = 0f
+                    var totalDragY = 0f
+                    var lastEventMs = down.uptimeMillis
+                    while (true) {
+                        val elapsed = (lastEventMs - down.uptimeMillis).coerceAtLeast(0L)
+                        val remainingMs = (longPressMs - elapsed).coerceAtLeast(1L)
+                        val ev = if (!holdMoved && !zooming && !longPressed) {
+                            withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
+                        } else {
+                            awaitPointerEvent()
+                        }
+                        if (ev == null) {
+                            val layouts = pageBlockLayouts[pageIndex].orEmpty()
+                            val rootPt = pageRootPosNow.value + down.position
+                            hitTestText(
+                                point = rootPt,
+                                layouts = layouts,
+                                paras = parasNow.value,
+                                sentences = sentencesNow.value,
+                            )?.let { hit ->
+                                longPressed = true
+                                onLongPressNow.value(hit.paragraph, hit.char)
+                            }
+                            continue
+                        }
+                        val pressed = ev.changes.filter { it.pressed }
+                        if (pressed.size >= 2) {
+                            zooming = true
+                            val d = (pressed[0].position - pressed[1].position).getDistance()
+                            if (pinchDist > 0f && d > 0f) {
+                                val zoom = d / pinchDist
+                                if (zoom > 0f && zoom != 1f) onFontZoom(zoom)
+                            }
+                            pinchDist = d
+                            ev.changes.forEach { it.consume() }
+                            continue
+                        }
+                        pinchDist = 0f
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        lastEventMs = ch.uptimeMillis
+                        if (!ch.pressed) {
+                            if (!zooming && !tapMoved && !longPressed &&
+                                lastEventMs - down.uptimeMillis < longPressMs
+                            ) {
+                                val frac = if (screenPx > 0f) down.position.x / screenPx else 0.5f
+                                when {
+                                    frac < READER_TAP_LEFT_FRAC -> goPage.value(-1)
+                                    frac > READER_TAP_RIGHT_FRAC -> goPage.value(1)
+                                    else -> onCenterTap()
+                                }
+                            } else if (pageMode == 3 && !zooming && !longPressed &&
+                                kotlin.math.abs(totalDragX) > swipeTurnPx
+                            ) {
+                                goPage.value(if (totalDragX < 0f) 1 else -1)
+                            } else if ((pageMode == 1 || pageMode == 2 || pageMode == 5) && !zooming && !longPressed &&
+                                kotlin.math.abs(totalDragX) > swipeTurnPx
+                            ) {
+                                val cur = pagerState.currentPage
+                                if (cur == 0 && totalDragX > swipeTurnPx &&
+                                    pagerState.currentPageOffsetFraction <= 0.01f
+                                ) {
+                                    goPage.value(-1)
+                                } else if (cur == pagesNow.value.lastIndex && totalDragX < -swipeTurnPx &&
+                                    pagerState.currentPageOffsetFraction >= -0.01f
+                                ) {
+                                    goPage.value(1)
+                                }
+                            } else if (pageMode == 4 && !zooming && !longPressed &&
+                                kotlin.math.abs(totalDragY) > swipeTurnPx
+                            ) {
+                                val cur = pagerState.currentPage
+                                if (cur == 0 && totalDragY > swipeTurnPx &&
+                                    pagerState.currentPageOffsetFraction <= 0.01f
+                                ) {
+                                    goPage.value(-1)
+                                } else if (cur == pagesNow.value.lastIndex && totalDragY < -swipeTurnPx &&
+                                    pagerState.currentPageOffsetFraction >= -0.01f
+                                ) {
+                                    goPage.value(1)
+                                }
+                            }
+                            break
+                        }
+                        val delta = ch.position - down.position
+                        totalDragX = delta.x
+                        totalDragY = delta.y
+                        val dist = delta.getDistance()
+                        if (dist > slop) {
+                            holdMoved = true
+                            if (pageMode == 3 && !zooming && !longPressed &&
+                                kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
+                            ) {
+                                ch.consume()
+                            }
+                        }
+                        if (dist > tapSlop) tapMoved = true
+                    }
+                    if (zooming) onFontZoomEnd()
+                }
+            }
+            // 覆盖 / 仿真模式：页码靠前压在上方，全程单调过渡，不会在 50% 处反转遮挡
+            .zIndex(if (pageMode == 1 || pageMode == 5) (totalPages - pageIndex).toFloat() else 0f)
+            // graphicsLayer 放在绘制/背景之前：使整页背景与文字协同定位
+            .graphicsLayer {
+                when (pageMode) {
+                    // 1 覆盖：右侧新页（d > 0）钉在原地 x=0，左侧页自然滑走露出它
+                    1 -> {
+                        val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                        val d = pageIndex - scrollPos
+                        if (d > 0f) translationX = -d * size.width
+                    }
+                    // 5 仿真：前后两页均钉在 x=0 坐标系，改由 drawWithContent 的卷曲折线沿屏展开
+                    5 -> {
+                        val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                        val d = pageIndex - scrollPos
+                        if (d > 0f || (d < 0f && d > -1f)) translationX = -d * size.width
+                    }
+                    else -> Unit
+                }
+            }
+            .drawWithContent {
+                if (pageMode != 5) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                val d = pageIndex - scrollPos
+                if (d >= -0.001f || d <= -1f) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                val t = (-d).coerceIn(0f, 1f)
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                val tilt = minOf(w * 0.16f, w * 0.36f * kotlin.math.sin(Math.PI * t).toFloat())
+                val baseX = w * (1f - t)
+                val topX = (baseX + tilt).coerceIn(0f, w)
+                val botX = (baseX - tilt).coerceIn(0f, w)
+
+                // 1) 左侧保留区：沿斜向折线裁出未翻过去的正面书页
+                frontClipPath.reset()
+                frontClipPath.moveTo(0f, 0f)
+                frontClipPath.lineTo(topX, 0f)
+                frontClipPath.lineTo(botX, h)
+                frontClipPath.lineTo(0f, h)
+                frontClipPath.close()
+                clipPath(frontClipPath) {
+                    this@drawWithContent.drawContent()
+                }
+
+                // 折线法线单位向量（指向右侧揭示区）
+                val dx = botX - topX
+                val dy = h
+                val len = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+                val nx = dy / len
+                val ny = -dx / len
+
+                // 2) 折线右侧投影：投到下层即将露出的下一页纸面上
+                val castW = minOf(w * 0.14f, 42f + t * 56f) * kotlin.math.sin(Math.PI * t).toFloat().coerceAtLeast(0.15f)
+                castShadowPath.reset()
+                castShadowPath.moveTo(topX, 0f)
+                castShadowPath.lineTo((topX + nx * castW).coerceAtMost(w), (0f + ny * castW).coerceAtLeast(0f))
+                castShadowPath.lineTo((botX + nx * castW).coerceAtMost(w), h)
+                castShadowPath.lineTo(botX, h)
+                castShadowPath.close()
+                drawPath(
+                    path = castShadowPath,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = if (isNight) 0.42f else 0.24f),
+                            Color.Black.copy(alpha = if (isNight) 0.12f else 0.07f),
+                            Color.Transparent,
+                        ),
+                        start = Offset((topX + botX) * 0.5f, h * 0.5f),
+                        end = Offset((topX + botX) * 0.5f + nx * castW, h * 0.5f + ny * castW),
+                    ),
+                )
+
+                // 3) 书页背面卷曲反折区（向折线左侧弯折覆盖）
+                val flapW = minOf(w * 0.34f, t * (1f - t) * w * 1.18f).coerceAtLeast(6f)
+                val flapTopX = (topX - nx * flapW).coerceAtLeast(0f)
+                val flapBotX = (botX - nx * flapW).coerceAtLeast(0f)
+
+                // 背面反折左缘的轻暗投影（投向当前页残余正面）
+                val ambW = flapW * 0.36f
+                leftAmbientPath.reset()
+                leftAmbientPath.moveTo(flapTopX, 0f)
+                leftAmbientPath.lineTo((flapTopX - nx * ambW).coerceAtLeast(0f), 0f)
+                leftAmbientPath.lineTo((flapBotX - nx * ambW).coerceAtLeast(0f), h)
+                leftAmbientPath.lineTo(flapBotX, h)
+                leftAmbientPath.close()
+                drawPath(
+                    path = leftAmbientPath,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = if (isNight) 0.32f else 0.14f),
+                            Color.Transparent,
+                        ),
+                        start = Offset((flapTopX + flapBotX) * 0.5f, h * 0.5f),
+                        end = Offset((flapTopX + flapBotX) * 0.5f - nx * ambW, h * 0.5f - ny * ambW),
+                    ),
+                )
+
+                // 卷曲纸背圆柱光影（以当前主题纸色为基底派生反光棱+折痕暗部）
+                val backBase = if (isNight) lerp(paletteBg, Color.White, 0.10f) else lerp(paletteBg, Color.White, 0.28f)
+                val backMid = if (isNight) lerp(paletteBg, Color.Black, 0.15f) else lerp(paletteBg, Color(0xFFB5A48B), 0.16f)
+                val backCrease = if (isNight) lerp(paletteBg, Color.Black, 0.42f) else lerp(paletteBg, Color(0xFF7D6B54), 0.26f)
+                backFlapPath.reset()
+                backFlapPath.moveTo(topX, 0f)
+                backFlapPath.lineTo(flapTopX, 0f)
+                backFlapPath.lineTo(flapBotX, h)
+                backFlapPath.lineTo(botX, h)
+                backFlapPath.close()
+                drawPath(
+                    path = backFlapPath,
+                    brush = Brush.linearGradient(
+                        colorStops = arrayOf(
+                            0.0f to backCrease,
+                            0.28f to backMid,
+                            0.65f to backBase,
+                            0.94f to backMid,
+                            1.0f to backCrease,
+                        ),
+                        start = Offset((topX + botX) * 0.5f, h * 0.5f),
+                        end = Offset((flapTopX + flapBotX) * 0.5f, h * 0.5f),
+                    ),
+                )
+            }
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            ReaderBackgroundSurface(
+                bgColor = paletteBg,
+                bgTexture = bgTexture,
+                textureAlpha = textureAlpha,
+                bgBitmap = bgBitmap,
+                bgAlpha = bgAlpha,
+                isNight = isNight,
+            )
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = horizontalPad, end = horizontalPad, top = verticalPad, bottom = bottomPad)
+            ) {
+                // 章首页顶部显示章节标题（占过的预算已在分页时扣除）
+                if (pageIndex == 0 && chapterTitle.isNotBlank()) {
+                    androidx.compose.material3.Text(
+                        text = chapterTitle,
+                        style = styles.title,
+                        color = textColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = (paraGap / 2).dp),
+                    )
+                }
+                renderPageParagraphs(
+                    pageSpans = pageSpans,
+                    allSentences = sentences,
+                    paras = paras,
+                    styles = styles,
+                    textColor = textColor,
+                    highlightColor = highlightColor,
+                    playingHere = playingHere,
+                    curSentence = curSentence,
+                    paraGap = paraGap,
+                    annotSegmentsByPara = annotSegmentsByPara,
+                    selPartsByPara = selPartsByPara,
+                    selStyle = selStyle,
+                    onBlockLayout = { pi, block ->
+                        val pageMap = pageBlockLayouts.getOrPut(pageIndex) { HashMap() }
+                        pageMap[pi] = block
+                        if (pageIndex == pagerState.currentPage && !pagerState.isScrollInProgress) {
+                            onBlockLayout(pi, block)
+                        }
+                    },
+                )
+            }
+            // 覆盖模式底层渐亮遮罩：被压在下面的新页随上方页滑走由微暗自然亮起
+            if (pageMode == 1 && pageIndex > 0) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            val d = (pageIndex - scrollPos).coerceIn(0f, 1f)
+                            alpha = d * 0.12f
+                        }
+                        .background(Color.Black)
+                )
+            }
+            // 覆盖模式顶层书页边缘光影：细纸边亮线 + 柔和多层投影，翻页质感更立体
+            if (pageMode == 1 && pageIndex < totalPages - 1) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(22.dp)
+                        .graphicsLayer {
+                            val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            val d = pageIndex - scrollPos
+                            alpha = if (d < -0.005f && d > -1f) 1f else 0f
+                        }
+                        .background(
+                            Brush.horizontalGradient(
+                                0.0f to Color.Transparent,
+                                0.55f to Color.Black.copy(alpha = 0.05f),
+                                0.92f to Color.Black.copy(alpha = 0.16f),
+                                1.0f to Color.Black.copy(alpha = 0.24f),
+                            )
+                        )
+                )
+            }
+        }
     }
 }
 
@@ -859,6 +1099,7 @@ internal fun readerTextStyle(
     letterSpacing = 0.sp,
     fontFamily = fontFamily,
     textIndent = TextIndent(firstLine = 2.em),
+    lineBreak = LineBreak.Paragraph.copy(strictness = LineBreak.Strictness.Strict),
     lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
         alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
         trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.None,
@@ -874,19 +1115,12 @@ private fun renderPageParagraphs(
     pageSpans: List<PageSpan>,
     allSentences: List<String>,
     paras: List<IntRange>,
-    fontSize: Int,
-    lineHeight: Int,
-    fontFamily: FontFamily,
+    styles: PaginateStyles,
     textColor: Color,
     highlightColor: Color,
     playingHere: Boolean,
     curSentence: Int,
-    screenPx: Float,
     paraGap: Int,
-    onCenterTap: () -> Unit,
-    onPrevPage: () -> Unit,
-    onNextPage: () -> Unit,
-    onLongPress: (paraIdx: Int, absChar: Int) -> Unit,
     /** 本章划线：段落下标 -> (起, 止, 重叠层数) */
     annotSegmentsByPara: Map<Int, List<Triple<Int, Int, Int>>> = emptyMap(),
     selPartsByPara: Map<Int, List<IntRange>> = emptyMap(),
@@ -955,12 +1189,11 @@ private fun renderPageParagraphs(
                 }
             }
             var rootPos by remember(first) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-            var layoutResult by androidx.compose.runtime.remember(first, fontSize, lineHeight, fontFamily) {
+            var layoutResult by androidx.compose.runtime.remember(first, styles) {
                 androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null)
             }
-            // 段落首块才有 2 字首行缩进；跨页续块按无缩进渲染（与分页测量一致）
-            val blockStyle = if (isParaHead) readerTextStyle(fontSize, lineHeight, fontFamily)
-            else readerTextStyle(fontSize, lineHeight, fontFamily).copy(textIndent = TextIndent.None)
+            // 段落首块才有 2 字首行缩进；跨页续块按无缩进渲染（与分页测量一致，复用已建好的样式对象）
+            val blockStyle = if (isParaHead) styles.head else styles.body
 
             androidx.compose.material3.Text(
                 text = annotated,

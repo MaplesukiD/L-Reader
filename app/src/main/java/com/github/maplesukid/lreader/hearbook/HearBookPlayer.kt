@@ -134,6 +134,15 @@ class HearBookPlayer(context: Context) {
     var onGroupChanged: ((Int) -> Unit)? = null
 
     /**
+     * 外部暂停（通知栏/锁屏/拔耳机/来电失去焦点）：内部开章/停播调用的 pause 不触发。
+     * Session 收到后清掉 pendingSeek/waitingNext，防止合成回来后突然自动出声。
+     */
+    var onExternalPause: (() -> Unit)? = null
+
+    private var internalPause = false
+    private val previewMediaIds = HashSet<String>()
+
+    /**
      * 章节边界：播进了别的章的条目（比如预取章残留、用户没切章）。
      * player 已经先暂停，Session 按 onChapterEnded 同语义接管（开章/连播/停播）。
      * 参数是反解出的 (bookId, chapter)，Session 先校验 bookId 再用。
@@ -211,11 +220,13 @@ class HearBookPlayer(context: Context) {
         file: File,
         metadata: MediaMetadata? = null,
         tag: String = "",
+        isPreview: Boolean = false,
     ) {
         main.launch {
             val p = ensurePlayer()
             runCatching {
                 val id = "$key$group$tag"
+                if (isPreview) previewMediaIds.add(id) else previewMediaIds.remove(id)
                 var addedAt = -1
                 if (p.mediaItemCount > 0) {
                     val tailId = p.getMediaItemAt(p.mediaItemCount - 1).mediaId
@@ -305,7 +316,9 @@ class HearBookPlayer(context: Context) {
         main.launch {
             val p = ensurePlayer()
             runCatching {
+                internalPause = true
                 p.pause()
+                internalPause = false
                 // key 本身就是 "B{bid}C{ch}G" 前缀，合并条目 id 直接加 "M"
                 val id = key + "M"
                 val existing = keyIndices(p, key)
@@ -345,12 +358,18 @@ class HearBookPlayer(context: Context) {
         startGroup: Int,
         positionMs: Long,
         baseGroup: Int = groups.firstOrNull()?.first ?: 0,
+        autoPlay: Boolean = false,
     ) {
         main.launch {
             val p = ensurePlayer()
             runCatching {
                 clearMerged()
-                p.pause()
+                previewMediaIds.removeAll { it.startsWith(key) }
+                if (!autoPlay || groups.isEmpty()) {
+                    internalPause = true
+                    p.pause()
+                    internalPause = false
+                }
                 chapterStartGroup = baseGroup
                 _curTag.value = ""
                 val existing = keyIndices(p, key)
@@ -383,6 +402,7 @@ class HearBookPlayer(context: Context) {
                     p.seekTo(target, positionMs.coerceAtLeast(0L))
                     _curGroup.value = startGroup
                     _positionMs.value = positionMs.toInt()
+                    if (autoPlay && p.mediaItemCount > 0) p.play()
                 } else {
                     // 该章一个可播组都没有：位置流清零，播起来再说（resume 会自愈）
                     _curGroup.value = 0
@@ -402,7 +422,12 @@ class HearBookPlayer(context: Context) {
             runCatching {
                 val indices = keyIndices(p, key)
                 if (indices.isEmpty()) return@runCatching
-                if (p.currentMediaItemIndex in indices) p.pause()
+                previewMediaIds.removeAll { it.startsWith(key) }
+                if (p.currentMediaItemIndex in indices) {
+                    internalPause = true
+                    p.pause()
+                    internalPause = false
+                }
                 val before = indices.count { it < chapterBase }
                 removeIndices(p, indices)
                 if (key == currentKey) {
@@ -474,7 +499,13 @@ class HearBookPlayer(context: Context) {
     }
 
     fun pause() {
-        main.launch { runCatching { player?.pause() } }
+        main.launch {
+            runCatching {
+                internalPause = true
+                player?.pause()
+                internalPause = false
+            }
+        }
     }
 
     /**
@@ -492,6 +523,7 @@ class HearBookPlayer(context: Context) {
             val p = ensurePlayer()
             runCatching {
                 val id = "$key$group"
+                previewMediaIds.remove(id)
                 val idx = (0 until p.mediaItemCount).firstOrNull { i ->
                     runCatching { p.getMediaItemAt(i).mediaId }.getOrNull() == id
                 }
@@ -503,10 +535,18 @@ class HearBookPlayer(context: Context) {
                     }
                     return@runCatching
                 }
+                val wasCurrent = p.currentMediaItemIndex == idx
+                val wasEnded = p.playbackState == Player.STATE_ENDED
                 val pos = p.currentPosition.coerceAtLeast(0L)
                 p.replaceMediaItems(idx, idx + 1, listOf(buildItem(file, metadata, id)))
                 val fullMs = durMs.toLong().coerceAtLeast(1L)
-                if (p.currentMediaItemIndex == idx) p.seekTo(idx, pos.coerceAtMost(fullMs))
+                if (wasCurrent) {
+                    p.seekTo(idx, pos.coerceAtMost(fullMs))
+                    if (wasEnded) {
+                        p.prepare()
+                        if (p.playWhenReady) p.play()
+                    }
+                }
             }
         }
     }
@@ -585,11 +625,14 @@ class HearBookPlayer(context: Context) {
             val p = player
             if (p != null) {
                 runCatching {
+                    internalPause = true
                     p.pause()
+                    internalPause = false
                     p.clearMediaItems()
                     p.stop()
                 }
             }
+            previewMediaIds.clear()
             needPrepare = true
             chapterBase = 0
             chapterStartGroup = 0
@@ -624,6 +667,12 @@ class HearBookPlayer(context: Context) {
                 }
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && !internalPause && p.playbackState != Player.STATE_ENDED) {
+                    onExternalPause?.invoke()
+                }
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 // 合并模式：单条目内没有"组切换"回调，位置全靠轮询翻译；
                 // 这里只处理播进别的章的情况（和分组模式同一语义）
@@ -636,7 +685,9 @@ class HearBookPlayer(context: Context) {
                     if (key != null && key != mergedKey) {
                         // 播进了别的章：暂停并退回合并条目上次位置，等 Session 按章末语义接管
                         //（和分组模式"退回源条目开头"同一作用；Session 的 openChapter 会重新定位）
+                        internalPause = true
                         p.pause()
+                        internalPause = false
                         val prefix = mergedPrefix
                         if (prefix.isNotEmpty()) {
                             p.seekTo(chapterBase, prefix[lastMergedGroup.coerceIn(prefix.indices)].toLong())
@@ -661,7 +712,9 @@ class HearBookPlayer(context: Context) {
                 val info = parseMediaIdWithTag(id)
                 val key = info?.let { keyOf(it.bookId, it.chapter) }
                 if (key != null && key != currentKey && currentKey != null) {
+                    internalPause = true
                     p.pause()
+                    internalPause = false
                     val back = (idx - 1).coerceAtLeast(0)
                     p.seekTo(back, 0)
                     val backId = runCatching { p.getMediaItemAt(back).mediaId }.getOrNull().orEmpty()
@@ -697,8 +750,8 @@ class HearBookPlayer(context: Context) {
                         val info = parseMediaIdWithTag(id)
                         val absGroup = info?.takeIf { it.group != GROUP_MERGED }?.group
                             ?: (chapterStartGroup + (p.currentMediaItemIndex - chapterBase).coerceAtLeast(0))
-                        // 若停在极速跳播首包(L)上且后续尾包(T)/下组还在合成，不算章末
-                        info?.tag != "L" && absGroup + 1 >= chapterTotalGroups.coerceAtLeast(1)
+                        // 若停在极速跳播首包(L)或首段预览条目上，后续段还在合成，不算章末
+                        info?.tag != "L" && id !in previewMediaIds && absGroup + 1 >= chapterTotalGroups.coerceAtLeast(1)
                     }
                     if (atLastGroup) {
                         _playing.value = false

@@ -166,7 +166,12 @@ class GenerateAllWorker(
                     setProgress(workDataOf(PROGRESS_DONE to ch + 1, PROGRESS_TOTAL to total, PROGRESS_CURRENT to ch))
                     continue
                 }
-                scheduler.request(ch, AudioTaskManager.Prio.HIGH)
+                // 共用前台引擎时，若前台正在紧急等起播音频，先让路避免争抢 native 合成锁
+                while (sharedEngine != null && !isStopped && HearBookSession.isForegroundPlaybackWaiting()) {
+                    delay(400)
+                }
+                if (isStopped) return Result.success()
+                scheduler.request(ch, AudioTaskManager.Prio.LOW)
                 val deadline = System.currentTimeMillis() + PER_CHAPTER_TIMEOUT_MS
                 while (!repo.isChapterReady(bookId, ch, sig) && !isStopped &&
                     System.currentTimeMillis() < deadline

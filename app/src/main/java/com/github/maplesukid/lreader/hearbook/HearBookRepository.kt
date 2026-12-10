@@ -57,8 +57,8 @@ data class BookMeta(
     val name: String,
     /** 每组字数（首组之外） */
     val groupSize: Int = 400,
-    /** 首组字数：小一点，保证 1~2 秒内能起播 */
-    val firstGroupSize: Int = 120,
+    /** 首组字数：与单次推理上限保持一致，保证首组 1 次推理直出 */
+    val firstGroupSize: Int = HearBookTts.DEFAULT_FIRST_GROUP_SIZE,
     val parserV: Int = TxtParser.PARSER_VERSION,
     /**
      * 章节索引：只有打开的书（readMeta）才带全量；书架列表只带 chapterCount，

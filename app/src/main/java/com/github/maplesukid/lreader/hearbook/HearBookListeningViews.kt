@@ -45,15 +45,18 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +66,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,12 +76,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
+import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
 
-private val VOICE_QUICK_SPEEDS = listOf(0.8f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+internal const val SPEED_MIN = 0.5f
+internal const val SPEED_MAX = 3.0f
+private val SPEED_KEY_NODES = listOf(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f)
 
-internal fun nextQuickSpeedValue(cur: Float): Float {
-    val idx = VOICE_QUICK_SPEEDS.indexOfFirst { kotlin.math.abs(it - cur) < 0.05f }
-    return VOICE_QUICK_SPEEDS[(idx + 1) % VOICE_QUICK_SPEEDS.size]
+/**
+ * 磁性吸附倍速：在 0.5 / 1.0 / 1.5 / 2.0 / 2.5 / 3.0 等关键节点提供平滑吸附阻力，
+ * 避免手指微抖调偏；离开节点区间后支持 0.1x 连续精调。
+ */
+internal fun snapMagneticSpeed(raw: Float): Float {
+    val clamped = raw.coerceIn(SPEED_MIN, SPEED_MAX)
+    val nearest = SPEED_KEY_NODES.minByOrNull { kotlin.math.abs(it - clamped) }
+    if (nearest != null && kotlin.math.abs(nearest - clamped) <= 0.055f) {
+        return nearest
+    }
+    return ((clamped * 10f).roundToInt() / 10f).coerceIn(SPEED_MIN, SPEED_MAX)
+}
+
+internal fun isSpeedKeyNode(speed: Float): Boolean =
+    SPEED_KEY_NODES.any { kotlin.math.abs(it - speed) < 0.01f }
+
+internal fun formatSpeedLabel(speed: Float): String {
+    val rounded = ((speed * 10f).roundToInt() / 10f).coerceIn(SPEED_MIN, SPEED_MAX)
+    return "${rounded}x"
 }
 
 internal fun sleepLabelOf(mode: SleepTimer.SleepMode, minutes: Int): String = when (mode) {
@@ -145,11 +170,134 @@ private fun VoiceQuickMenu(
     }
 }
 
+@Composable
+private fun MagneticSpeedSliderRow(
+    speed: Float,
+    onSpeedChange: (Float) -> Unit,
+    accentColor: Color,
+    textColor: Color,
+    subColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    var draggingValue by remember { mutableStateOf<Float?>(null) }
+    var lastSnappedNode by remember(speed) {
+        mutableStateOf(if (isSpeedKeyNode(speed)) speed else -1f)
+    }
+    val displaySpeed = draggingValue ?: speed.coerceIn(SPEED_MIN, SPEED_MAX)
+
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                Icons.Rounded.Speed,
+                contentDescription = "朗读倍速",
+                tint = subColor,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                "倍速",
+                style = MaterialTheme.typography.labelMedium,
+                color = subColor,
+            )
+            Slider(
+                value = displaySpeed,
+                onValueChange = { raw ->
+                    val snapped = snapMagneticSpeed(raw)
+                    draggingValue = snapped
+                    if (isSpeedKeyNode(snapped) && kotlin.math.abs(lastSnappedNode - snapped) > 0.01f) {
+                        lastSnappedNode = snapped
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } else if (!isSpeedKeyNode(snapped)) {
+                        lastSnappedNode = -1f
+                    }
+                    if (kotlin.math.abs(snapped - speed) >= 0.01f) {
+                        onSpeedChange(snapped)
+                    }
+                },
+                onValueChangeFinished = {
+                    draggingValue = null
+                },
+                valueRange = SPEED_MIN..SPEED_MAX,
+                colors = SliderDefaults.colors(
+                    thumbColor = accentColor,
+                    activeTrackColor = accentColor,
+                    inactiveTrackColor = textColor.copy(alpha = 0.14f),
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                formatSpeedLabel(displaySpeed),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isSpeedKeyNode(displaySpeed)) accentColor else textColor,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(38.dp),
+            )
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 52.dp, end = 44.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            SPEED_KEY_NODES.forEach { node ->
+                val active = kotlin.math.abs(displaySpeed - node) < 0.03f
+                Text(
+                    "${node}x",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) accentColor else subColor.copy(alpha = 0.72f),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 极细进度线独立订阅 [positionMsFlow]：4Hz 进度推进只重组这一条 2dp 线，
+ * 避免拖着外层 MainPager 与整颗药丸按钮每秒重绘 4 次。
+ */
+@Composable
+private fun PillProgressLine(
+    preparing: Boolean,
+    playing: Boolean,
+    readyGroups: Int,
+    knownMs: Int,
+    groupBaseMs: Int,
+    positionMsFlow: StateFlow<Int>,
+) {
+    if (preparing && !playing) {
+        LinearProgressIndicator(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .height(2.dp),
+        )
+        return
+    }
+    if (knownMs > 0 && readyGroups > 0) {
+        val posMs by positionMsFlow.collectAsState()
+        val frac = ((groupBaseMs + posMs).coerceAtLeast(0).toFloat() / knownMs).coerceIn(0f, 1f)
+        LinearProgressIndicator(
+            progress = { frac },
+            trackColor = Color.Transparent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .height(2.dp),
+        )
+    }
+}
+
 /**
  * 全应用统一的听书悬浮药丸（阅读正文、目录、书架、设置均复用同一条，不再拆成两套）：
- * - 默认呈音乐播放器式紧凑药丸：左侧封面耳机标 + 章名与状态，右侧 播放/暂停、专注模式、展开工具、退出；
- * - 底部贴合 2dp 音频进度线（准备中为流动条，播放中实时走进度）；
- * - 点开「工具」向上展开一排单行快捷胶囊（倍速 / 定时 / 音色 / 下一章 / 贴边收起）。
+ * - 主条仅保留 4 个宽松热区，防误触：封面章名（点进专注/回正文）、播放/暂停、专注按钮、展开工具；
+ * - 底部 2dp 音频进度线独立订阅位置流；
+ * - 点开「更多」向上展开磁性吸附倍速滑杆 + 快捷控制行（定时 / 音色 / 下一章 / 贴边收起 / 退出听书）。
  */
 @Composable
 internal fun UnifiedListeningPill(
@@ -157,7 +305,10 @@ internal fun UnifiedListeningPill(
     chapterTitle: String,
     playing: Boolean,
     preparing: Boolean,
-    progressFraction: Float?,
+    readyGroups: Int,
+    knownMs: Int,
+    groupBaseMs: Int,
+    positionMsFlow: StateFlow<Int>,
     speed: Float,
     sleepLabel: String,
     modelId: String,
@@ -168,7 +319,7 @@ internal fun UnifiedListeningPill(
     onEnterFocus: () -> Unit,
     onTogglePlay: () -> Unit,
     onNextChapter: () -> Unit,
-    onCycleSpeed: () -> Unit,
+    onSpeedChange: (Float) -> Unit,
     onCycleSleep: () -> Unit,
     onSelectVoice: (modelId: String, voiceId: Int) -> Unit,
     onClose: () -> Unit,
@@ -235,66 +386,84 @@ internal fun UnifiedListeningPill(
         ) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f),
                 tonalElevation = 4.dp,
                 shadowElevation = 6.dp,
                 modifier = Modifier
+                    .fillMaxWidth()
                     .border(
                         1.dp,
                         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                         RoundedCornerShape(20.dp),
                     ),
             ) {
-                Row(
-                    Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PillQuickChip(
-                        icon = Icons.Rounded.Speed,
-                        text = "${speed}x",
-                        onClick = onCycleSpeed,
+                    MagneticSpeedSliderRow(
+                        speed = speed,
+                        onSpeedChange = onSpeedChange,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        textColor = MaterialTheme.colorScheme.onSurface,
+                        subColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    PillQuickChip(
-                        icon = Icons.Rounded.Bedtime,
-                        text = if (sleepLabel == "睡眠") "定时" else sleepLabel,
-                        active = sleepLabel != "睡眠",
-                        onClick = onCycleSleep,
-                    )
-                    Box {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         PillQuickChip(
-                            icon = Icons.Rounded.RecordVoiceOver,
-                            text = shortVoiceTag(modelId),
-                            onClick = { showVoiceMenu = true },
+                            icon = Icons.Rounded.Bedtime,
+                            text = if (sleepLabel == "睡眠") "定时" else sleepLabel,
+                            active = sleepLabel != "睡眠",
+                            onClick = onCycleSleep,
                         )
-                        VoiceQuickMenu(
-                            expanded = showVoiceMenu,
-                            modelId = modelId,
-                            onDismiss = { showVoiceMenu = false },
-                            onSelectVoice = onSelectVoice,
+                        Box {
+                            PillQuickChip(
+                                icon = Icons.Rounded.RecordVoiceOver,
+                                text = shortVoiceTag(modelId),
+                                onClick = { showVoiceMenu = true },
+                            )
+                            VoiceQuickMenu(
+                                expanded = showVoiceMenu,
+                                modelId = modelId,
+                                onDismiss = { showVoiceMenu = false },
+                                onSelectVoice = onSelectVoice,
+                            )
+                        }
+                        PillQuickChip(
+                            icon = Icons.Rounded.SkipNext,
+                            text = "下一章",
+                            onClick = onNextChapter,
+                        )
+                        PillQuickChip(
+                            icon = Icons.Rounded.KeyboardArrowRight,
+                            text = "收起",
+                            onClick = {
+                                toolsOpen = false
+                                onDockedChange(true)
+                            },
+                        )
+                        PillQuickChip(
+                            icon = Icons.Rounded.Close,
+                            text = "退出听书",
+                            danger = true,
+                            onClick = {
+                                toolsOpen = false
+                                onClose()
+                            },
                         )
                     }
-                    PillQuickChip(
-                        icon = Icons.Rounded.SkipNext,
-                        text = "下一章",
-                        onClick = onNextChapter,
-                    )
-                    PillQuickChip(
-                        icon = Icons.Rounded.KeyboardArrowRight,
-                        text = "收起",
-                        onClick = {
-                            toolsOpen = false
-                            onDockedChange(true)
-                        },
-                    )
                 }
             }
         }
 
         Surface(
-            shape = RoundedCornerShape(27.dp),
+            shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
             tonalElevation = 6.dp,
             shadowElevation = 10.dp,
@@ -303,18 +472,18 @@ internal fun UnifiedListeningPill(
                 .border(
                     1.dp,
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
-                    RoundedCornerShape(27.dp),
+                    RoundedCornerShape(28.dp),
                 )
-                .clip(RoundedCornerShape(27.dp))
+                .clip(RoundedCornerShape(28.dp))
                 .clickable(onClick = onBodyTap),
         ) {
             Column(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 6.dp),
+                        .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // 封面圆形耳机徽章
                     Box(
@@ -351,7 +520,7 @@ internal fun UnifiedListeningPill(
                         val subtitle = when {
                             isErr -> statusText
                             preparing && !playing -> statusText.ifEmpty { "正在准备音频…" }
-                            playing -> "$voiceTag · ${speed}x 朗读中"
+                            playing -> "$voiceTag · ${formatSpeedLabel(speed)} 朗读中"
                             else -> "$voiceTag · 已暂停"
                         }
                         Text(
@@ -369,7 +538,7 @@ internal fun UnifiedListeningPill(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onTogglePlay),
                     ) {
@@ -409,59 +578,34 @@ internal fun UnifiedListeningPill(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     }
 
-                    // 展开快捷工具
+                    // 展开快捷工具（含倍速滑杆与退出听书，避免主条拥挤误触）
                     IconButton(
                         onClick = { toolsOpen = !toolsOpen },
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             Icons.Rounded.Tune,
                             contentDescription = "更多听书控制",
                             tint = if (toolsOpen) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-
-                    // 关闭（停止播放并退出听书模式）
-                    IconButton(
-                        onClick = {
-                            toolsOpen = false
-                            onClose()
-                        },
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Close,
-                            contentDescription = "退出听书",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(17.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
 
-                // 贴边极细进度条
-                if (preparing && !playing) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp)
-                            .height(2.dp),
-                    )
-                } else if (progressFraction != null) {
-                    LinearProgressIndicator(
-                        progress = { progressFraction.coerceIn(0f, 1f) },
-                        trackColor = Color.Transparent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp)
-                            .height(2.dp),
-                    )
-                }
+                // 贴边极细进度条（独立订阅 4Hz 位置流）
+                PillProgressLine(
+                    preparing = preparing,
+                    playing = playing,
+                    readyGroups = readyGroups,
+                    knownMs = knownMs,
+                    groupBaseMs = groupBaseMs,
+                    positionMsFlow = positionMsFlow,
+                )
             }
         }
     }
@@ -472,33 +616,41 @@ private fun PillQuickChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     text: String,
     active: Boolean = false,
+    danger: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val bg = when {
+        danger -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+        active -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f)
+    }
+    val fg = when {
+        danger -> MaterialTheme.colorScheme.onErrorContainer
+        active -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (active) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f),
+        color = bg,
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
     ) {
         Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = fg,
                 modifier = Modifier.size(14.dp),
             )
             Text(
                 text,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurface,
+                color = fg,
                 maxLines = 1,
             )
         }
@@ -532,7 +684,7 @@ internal fun FocusListeningOverlay(
     onPrevChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onPlaySentence: (Int) -> Unit,
-    onCycleSpeed: () -> Unit,
+    onSpeedChange: (Float) -> Unit,
     onCycleSleep: () -> Unit,
     onSelectVoice: (modelId: String, voiceId: Int) -> Unit,
 ) {
@@ -540,17 +692,23 @@ internal fun FocusListeningOverlay(
     var showVoiceMenu by remember { mutableStateOf(false) }
     val curSent = activeSentence.coerceIn(0, (sentences.size - 1).coerceAtLeast(0))
 
-    // 正在朗读的句子变化时自动滚动居中
+    // 正在朗读的句子变化时自动滚动居中：尊重用户手动浏览，大距离跳转直接 scrollToItem 防缓慢拖拽感
     LaunchedEffect(curSent, sentences.size) {
-        if (sentences.isNotEmpty()) {
-            val vh = listState.layoutInfo.let { it.viewportEndOffset - it.viewportStartOffset }
-            val offset = if (vh > 0) -(vh * 0.36f).toInt() else 0
-            runCatching { listState.animateScrollToItem(curSent, offset) }
+        if (sentences.isEmpty() || listState.isScrollInProgress) return@LaunchedEffect
+        val vh = listState.layoutInfo.let { it.viewportEndOffset - it.viewportStartOffset }
+        val offset = if (vh > 0) -(vh * 0.36f).toInt() else 0
+        val dist = kotlin.math.abs(listState.firstVisibleItemIndex - curSent)
+        runCatching {
+            if (dist > 12) listState.scrollToItem(curSent, offset)
+            else listState.animateScrollToItem(curSent, offset)
         }
     }
 
     val isNight = palette.bg.red * 0.3f + palette.bg.green * 0.59f + palette.bg.blue * 0.11f < 0.45f
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = remember(palette.bg, isNight) {
+        if (isNight) Color(0xFF8AB4F8) else Color(0xFF4F6D5A)
+    }
+    val onAccent = if (isNight) Color(0xFF0E1A2B) else Color.White
 
     Box(
         Modifier
@@ -669,7 +827,7 @@ internal fun FocusListeningOverlay(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "${shortVoiceTag(modelId)} · ${speed}x",
+                        "${shortVoiceTag(modelId)} · ${formatSpeedLabel(speed)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.sub,
                     )
@@ -692,8 +850,8 @@ internal fun FocusListeningOverlay(
                     Text(
                         text = line,
                         style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = if (isCur) 20.sp else 16.sp,
-                            lineHeight = if (isCur) 31.sp else 26.sp,
+                            fontSize = 18.sp,
+                            lineHeight = 28.sp,
                             fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
                         ),
                         color = if (isCur) accent else palette.text.copy(alpha = 0.45f),
@@ -701,8 +859,9 @@ internal fun FocusListeningOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
+                            .background(if (isCur) accent.copy(alpha = 0.08f) else Color.Transparent)
                             .clickable { onPlaySentence(idx) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -783,18 +942,18 @@ internal fun FocusListeningOverlay(
                             preparing && !playing -> CircularProgressIndicator(
                                 modifier = Modifier.size(26.dp),
                                 strokeWidth = 2.5.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = onAccent,
                             )
                             playing -> Icon(
                                 Icons.Rounded.Pause,
                                 contentDescription = "暂停",
-                                tint = MaterialTheme.colorScheme.onPrimary,
+                                tint = onAccent,
                                 modifier = Modifier.size(34.dp),
                             )
                             else -> Icon(
                                 Icons.Rounded.PlayArrow,
                                 contentDescription = "播放",
-                                tint = MaterialTheme.colorScheme.onPrimary,
+                                tint = onAccent,
                                 modifier = Modifier.size(34.dp),
                             )
                         }
@@ -815,7 +974,17 @@ internal fun FocusListeningOverlay(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
+
+            MagneticSpeedSliderRow(
+                speed = speed,
+                onSpeedChange = onSpeedChange,
+                accentColor = accent,
+                textColor = palette.text,
+                subColor = palette.sub,
+            )
+
+            Spacer(Modifier.height(10.dp))
 
             Row(
                 Modifier.fillMaxWidth(),
@@ -827,27 +996,10 @@ internal fun FocusListeningOverlay(
                     color = palette.text.copy(alpha = 0.07f),
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onCycleSpeed),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Rounded.Speed, null, tint = palette.text, modifier = Modifier.size(16.dp))
-                        Text("${speed}x", style = MaterialTheme.typography.labelMedium, color = palette.text)
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.text.copy(alpha = 0.07f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
                         .clickable(onClick = onCycleSleep),
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -865,7 +1017,7 @@ internal fun FocusListeningOverlay(
                             .clickable { showVoiceMenu = true },
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {

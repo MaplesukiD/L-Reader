@@ -155,7 +155,7 @@ class BookOpener(
 
             // 两次挂起（读收听进度、准备签名）都放在写回之前，签名用传参不与全局字段竞争
             val ap = deps.progress?.audioProgress(id)
-            val newFirst = if (meta.firstGroupSize > 0) meta.firstGroupSize else 120
+            val newFirst = if (meta.firstGroupSize > 0) meta.firstGroupSize else HearBookTts.DEFAULT_FIRST_GROUP_SIZE
             val sigState = deps.computeSigState(newFirst, meta.groupSize)
             if (!reading.isCurrentOpen(gen) || reading.bookId != id) return@launch
 
@@ -352,10 +352,9 @@ class BookOpener(
                 val idx = want.first - playback.base
                 if (idx in 0 until playback.loaded) {
                     playback.pendingSeek = null
-                    deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, idx, want.second.toLong(), playback.base)
-                    deps.player?.play()
+                    deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, idx, want.second.toLong(), playback.base, autoPlay = true)
                     deps.ensureService()
-                    playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
+                    playback.update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
                 } else {
                     deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, 0, 0, playback.base)
                 }
@@ -505,9 +504,18 @@ class BookOpener(
     fun saveReadingPosition(chapter: Int, sentence: Int) {
         val bid = reading.bookId
         reading.setAnchor(bid, chapter, sentence)
-        if (bid.isEmpty()) return
-        val offset = if (chapter == reading.curCh) reading.offsetOfSentence(sentence) else 0
-        scope.launch { deps.progress?.saveText(bid, chapter, sentence, offset) }
+        if (bid.isEmpty() || chapter < 0) return
+        val cachedOffset = reading.offsetOfSentenceIn(chapter, sentence)
+        scope.launch {
+            val offset = cachedOffset ?: run {
+                // 该章尚不在分章偏移缓存内（如无缝滚动刚跨章）：按该章自身正文算偏移，绝不写 0 覆盖或错章偏移
+                val ch = deps.repo?.readChapter(bid, chapter) ?: return@launch
+                val parsed = ChapterLoader.parse(ch.title, ch.content, reading.firstGroupSize, reading.groupSize, deps.replaceRules())
+                reading.registerChapterSentences(chapter, parsed.sentences)
+                parsed.sentenceStarts.getOrElse(sentence) { 0 }
+            }
+            deps.progress?.saveText(bid, chapter, sentence, offset)
+        }
     }
 
     /**

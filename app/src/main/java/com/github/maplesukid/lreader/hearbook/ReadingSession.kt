@@ -51,9 +51,33 @@ class ReadingSession {
     fun anchorFor(bookId: String, chapter: Int): Int? =
         if (anchorBookId == bookId && anchorChapter == chapter) anchorSentence else null
 
+    /** 分章缓存各章句首字符偏移（最多保留 6 章），防止滚动跨章后用上一章的句表折算新章偏移 */
+    private val sentenceStartsByChapter = object : LinkedHashMap<Int, IntArray>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, IntArray>?): Boolean = size > 6
+    }
+
     /** 句下标 -> 章内字符偏移：落盘用，O(1) */
     fun offsetOfSentence(sentence: Int): Int =
-        curSentenceStarts.getOrElse(sentence) { 0 }
+        offsetOfSentenceIn(curCh, sentence) ?: curSentenceStarts.getOrElse(sentence) { 0 }
+
+    /** 按指定章号查找句首字符偏移；该章未缓存时返回 null，由调用方按章正文解析兜底 */
+    fun offsetOfSentenceIn(chapter: Int, sentence: Int): Int? = synchronized(sentenceStartsByChapter) {
+        sentenceStartsByChapter[chapter]?.getOrElse(sentence) { 0 }
+    }
+
+    /** 为无缝连续章节流登记已解析章节的句首偏移 */
+    fun registerChapterSentences(chapter: Int, sentences: List<String>) {
+        if (chapter < 0 || sentences.isEmpty()) return
+        val starts = IntArray(sentences.size)
+        var acc = 0
+        for (i in sentences.indices) {
+            starts[i] = acc
+            acc += sentences[i].length
+        }
+        synchronized(sentenceStartsByChapter) {
+            sentenceStartsByChapter[chapter] = starts
+        }
+    }
 
     /** 章内字符偏移 -> 句下标：进度条跨章跳回用 */
     fun sentenceIndexAt(offset: Int): Int =
@@ -81,6 +105,13 @@ class ReadingSession {
     fun setContent(chapter: Int, c: ChapterContent?) {
         curCh = chapter
         _content.value = c
+        synchronized(sentenceStartsByChapter) {
+            if (chapter >= 0 && c != null) {
+                sentenceStartsByChapter[chapter] = c.sentenceStarts
+            } else if (chapter < 0 && c == null) {
+                sentenceStartsByChapter.clear()
+            }
+        }
     }
 
     val curSentences: List<String> get() = _content.value?.sentences ?: emptyList()
@@ -94,7 +125,7 @@ class ReadingSession {
     var groupSize: Int = 140
 
     @Volatile
-    var firstGroupSize: Int = 80
+    var firstGroupSize: Int = HearBookTts.DEFAULT_FIRST_GROUP_SIZE
 
     /** 只读打开一章：解析分句/分组，不碰播放器 */
     suspend fun openChapterForReading(

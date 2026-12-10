@@ -177,7 +177,7 @@ class AppSettings private constructor(context: Context) {
     }
 
     val readMode: MutableStateFlow<Int> = MutableStateFlow(loadReadMode(initial))
-    fun setReadMode(v: Int) = setInt(KEY_READ_MODE, v.coerceIn(0, 3), readMode)
+    fun setReadMode(v: Int) = setInt(KEY_READ_MODE, v.coerceIn(0, 5), readMode)
 
     val autoPage = MutableStateFlow(initial[KEY_AUTO_PAGE] ?: false)
     fun setAutoPage(v: Boolean) = setBool(KEY_AUTO_PAGE, v, autoPage)
@@ -241,7 +241,7 @@ class AppSettings private constructor(context: Context) {
     }
 
     /**
-     * 翻页方式迁移（老编号 1仿真 2覆盖 3平移 4无动画 → 新编号 0滚动 1覆盖 2平移 3无动画）。
+     * 翻页方式迁移（老编号 1仿真 2覆盖 3平移 4无动画 → 现编号 0滚动 1覆盖 2平移 3无动画 4上下 5仿真）。
      * 只跑一次，和原来 SP 时代的逻辑一致；迁移结果写回 DataStore。
      */
     private fun loadReadTheme(prefs: Preferences): Int {
@@ -273,7 +273,7 @@ class AppSettings private constructor(context: Context) {
                     3 -> 2
                     4 -> 3
                     else -> raw
-                }.coerceIn(0, 3)
+                }.coerceIn(0, 5)
             }
             ioScope.launch {
                 store.edit {
@@ -283,6 +283,6 @@ class AppSettings private constructor(context: Context) {
             }
             return migrated
         }
-        return (prefs[KEY_READ_MODE] ?: 1).coerceIn(0, 3)
+        return (prefs[KEY_READ_MODE] ?: 1).coerceIn(0, 5)
     }
 }

@@ -73,7 +73,6 @@ import com.github.maplesukid.lreader.hearbook.HearBookVoicePacksScreen
 import com.github.maplesukid.lreader.hearbook.ReplaceRuleScreen
 import com.github.maplesukid.lreader.hearbook.UnifiedListeningPill
 import com.github.maplesukid.lreader.hearbook.cycleSleepTimer
-import com.github.maplesukid.lreader.hearbook.nextQuickSpeedValue
 import com.github.maplesukid.lreader.hearbook.sleepLabelOf
 import com.github.maplesukid.lreader.conf.AppConfig
 import kotlinx.coroutines.launch
@@ -130,9 +129,7 @@ fun MainPager() {
     val voiceState by vm.voice.collectAsState()
     val sleepMinutes by vm.sleepMinutes.collectAsState()
     val sleepMode by vm.sleepMode.collectAsState()
-    val positionMs by vm.positionMs.collectAsState()
     val statusText by vm.status.collectAsState()
-    var pillDocked by rememberSaveable { mutableStateOf(false) }
     val inReader = route is HearBookViewModel.ReaderUiState.Reading && subPage == SettingsSubPage.NONE
     val showPill = hearMode &&
         !vm.suppressFloatingPill &&
@@ -250,10 +247,6 @@ fun MainPager() {
                     inReader -> 28.dp
                     else -> 14.dp
                 }
-                val audioFrac = if (playState.knownMs > 0 && playState.readyGroups > 0) {
-                    ((playState.groupBaseMs + positionMs).coerceAtLeast(0).toFloat() / playState.knownMs)
-                        .coerceIn(0f, 1f)
-                } else null
                 val sleepLabel = sleepLabelOf(sleepMode, sleepMinutes)
                 Box(
                     Modifier
@@ -266,13 +259,16 @@ fun MainPager() {
                         chapterTitle = chapterTitle,
                         playing = playState.playing,
                         preparing = playState.preparing,
-                        progressFraction = audioFrac,
+                        readyGroups = playState.readyGroups,
+                        knownMs = playState.knownMs,
+                        groupBaseMs = playState.groupBaseMs,
+                        positionMsFlow = vm.positionMs,
                         speed = speed,
                         sleepLabel = sleepLabel,
                         modelId = voiceState.modelId,
                         statusText = statusText,
-                        docked = pillDocked,
-                        onDockedChange = { pillDocked = it },
+                        docked = vm.pillDocked,
+                        onDockedChange = { vm.pillDocked = it },
                         onBodyTap = {
                             if (inReader) {
                                 vm.setFocusListenMode(true)
@@ -306,11 +302,11 @@ fun MainPager() {
                             }
                         },
                         onNextChapter = { vm.nextChapter() },
-                        onCycleSpeed = { vm.setSpeed(nextQuickSpeedValue(speed)) },
+                        onSpeedChange = { vm.setSpeed(it) },
                         onCycleSleep = { cycleSleepTimer(vm, sleepMode, sleepMinutes, playState.curGroup) },
                         onSelectVoice = { mid, vid -> vm.setVoice(mid, vid, -1) },
                         onClose = {
-                            pillDocked = false
+                            vm.pillDocked = false
                             vm.setFocusListenMode(false)
                             vm.setHearMode(false)
                         },

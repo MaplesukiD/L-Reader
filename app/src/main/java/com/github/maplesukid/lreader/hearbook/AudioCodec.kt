@@ -47,11 +47,18 @@ object AudioCodec {
 
     /**
      * 将 16-bit 单声道 PCM 编码写为 M4A（AAC-LC）。
-     * 先写入 `.tmp` 再原子重命名；设备/单测环境不支持 MediaCodec 时返回 false 由调用方降级写 WAV。
+     * 先写入 `.tmp` 再原子重命名；设备/单测环境不支持 MediaCodec、超时或取消时返回 false 由调用方降级写 WAV。
      */
-    fun encodeM4a(pcm: ByteArray, sampleRate: Int, outFile: File): Boolean {
+    fun encodeM4a(
+        pcm: ByteArray,
+        sampleRate: Int,
+        outFile: File,
+        isCancelled: () -> Boolean = { false },
+    ): Boolean {
         if (pcm.isEmpty()) return false
         val sr = if (sampleRate <= 0) 22050 else sampleRate
+        val expectedAudioMs = ((pcm.size / 2L) * 1_000L / sr).coerceAtLeast(1_000L)
+        val deadlineNs = System.nanoTime() + maxOf(15_000L, expectedAudioMs * 3L) * 1_000_000L
         outFile.parentFile?.mkdirs()
         val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
         var codec: MediaCodec? = null
@@ -76,6 +83,9 @@ object AudioCodec {
             val info = MediaCodec.BufferInfo()
 
             while (!outputDone) {
+                if (isCancelled() || Thread.currentThread().isInterrupted || System.nanoTime() > deadlineNs) {
+                    throw IllegalStateException("encodeM4a aborted or timed out")
+                }
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
