@@ -563,7 +563,7 @@ internal fun ChapterPane(
                 .fillMaxWidth()
                 .then(if (hasBottomBar) Modifier else Modifier.navigationBarsPadding()),
             state = chapterListState,
-            contentPadding = PaddingValues(bottom = 12.dp)
+            contentPadding = PaddingValues(bottom = 84.dp)
         ) {
             for (r in rows) {
                 when (r) {

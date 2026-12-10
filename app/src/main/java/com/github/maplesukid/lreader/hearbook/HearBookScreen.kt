@@ -72,9 +72,11 @@ internal fun coverColor(name: String): Color =
 internal data class ReadPalette(val name: String, val bg: Color, val text: Color, val sub: Color)
 
 internal val READ_THEMES = listOf(
-    ReadPalette("纸白", Color(0xFFFAFAF7), Color(0xFF1F1F1F), Color(0xFF8A8A85)),
-    ReadPalette("护眼", Color(0xFFF2E9D8), Color(0xFF3B3326), Color(0xFF8C8271)),
-    ReadPalette("夜间", Color(0xFF15171A), Color(0xFFC9CDD4), Color(0xFF767C85)),
+    ReadPalette("冰川白", Color(0xFFF8F8F6), Color(0xFF222222), Color(0xFF7B7D82)),
+    ReadPalette("暖羊皮", Color(0xFFF3ECD9), Color(0xFF3A3124), Color(0xFF877A66)),
+    ReadPalette("水墨夜", Color(0xFF15171A), Color(0xFFC5CAD2), Color(0xFF767C85)),
+    ReadPalette("豆沙青", Color(0xFFDCE8D5), Color(0xFF263829), Color(0xFF6B806E)),
+    ReadPalette("雾霭灰", Color(0xFFE5E7EA), Color(0xFF2B2E33), Color(0xFF727780)),
 )
 
 internal val READ_FONTS = listOf(

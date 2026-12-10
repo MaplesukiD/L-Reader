@@ -29,6 +29,19 @@ class PlaybackController(scope: CoroutineScope) {
      * publishPlay 需要的只读快照：调用时刻的章号、播放列表基址、
      * 每组时长、每组内字数前缀和、分组区间。
      */
+    data class JumpSlice(
+        val bookId: String,
+        val chapter: Int,
+        val group: Int,
+        val startSentence: Int,
+        val endSentence: Int,
+        val leadChars: Int,
+        val tailChars: Int,
+        val leadDurMs: Int,
+        val tailDurMs: Int = 0,
+        val relCharOffsets: IntArray = IntArray(0),
+    )
+
     data class PlaybackSnapshot(
         val chapter: Int,
         val playBase: Int,
@@ -36,6 +49,7 @@ class PlaybackController(scope: CoroutineScope) {
         val charOffsets: List<IntArray>,
         val ranges: List<IntRange>,
         val sampledStarts: Map<Int, IntArray> = emptyMap(),
+        val jumpSlice: JumpSlice? = null,
     )
 
     val state: MutableStateFlow<HearBookSession.PlayState> =
@@ -53,6 +67,7 @@ class PlaybackController(scope: CoroutineScope) {
     /** 切章/清缓存：句号回到"没定位"，否则残留上一章的高亮 */
     fun resetSentence() {
         _curSentence.value = -1
+        jumpSlice = null
     }
 
     fun update(block: (HearBookSession.PlayState) -> HearBookSession.PlayState) {
@@ -90,6 +105,10 @@ class PlaybackController(scope: CoroutineScope) {
     /** 本章锁屏/通知栏元数据：书 · 章，封面走 book/cover.jpg */
     @Volatile var mediaMeta: MediaMetadata? = null
 
+    /** 长按「从此句朗读」遇到未生成片段时，优先极速合成该句起头 10-20 字并从此处开播 */
+    @Volatile var jumpTargetSentence: Triple<String, Int, Int>? = null
+    @Volatile var jumpSlice: JumpSlice? = null
+
     /**
      * 播放控制意图需要的宿主能力。Session 实现它（只读自身字段 + 转发编排入口），
      * controller 里只有播放器/进度/合成调度，不碰开书开章。
@@ -113,6 +132,8 @@ class PlaybackController(scope: CoroutineScope) {
         fun openChapterAt(chapter: Int, autoPlayGroup: Int?)
         /** 往播放列表之前拖：重开本章，列表从该组开始 */
         fun reopenChapterAt(chapter: Int, autoPlayGroup: Int, offsetMs: Int)
+        fun jumpStartInCurrentChapter(group: Int)
+        fun hasGroupOnDisk(chapter: Int, group: Int): Boolean
         fun requestChapter(ch: Int, prio: AudioTaskManager.Prio, startFrom: Int)
         fun invalidateWorkers()
         fun ensureService()
@@ -120,6 +141,7 @@ class PlaybackController(scope: CoroutineScope) {
         fun reportStatus(text: String)
         fun setSpeedValue(v: Float)
         fun disarmSleep()
+        fun isModelMissing(): Boolean
     }
 
     /** 各章生成任务：目录页/音频管理页订阅 */
@@ -132,6 +154,7 @@ class PlaybackController(scope: CoroutineScope) {
 
     fun clearTasks() {
         _tasks.value = emptyMap()
+        jumpSlice = null
     }
 
     /** 没开始生成的先标成排队中（已完成的不要动它的 done/total） */
@@ -160,28 +183,39 @@ class PlaybackController(scope: CoroutineScope) {
      * 播放态分发：位置Tick只走 [positionMs]；
      * 组/句/播放态等结构变化才写 [state]，且内容没变不发射（StateFlow 按 equals 去重）。
      */
-    fun publishPlay(mediaIndex: Int, pos: Int, playing: Boolean, snap: PlaybackSnapshot) {
+    fun publishPlay(mediaIndex: Int, tag: String, pos: Int, playing: Boolean, snap: PlaybackSnapshot) {
         val st = state.value
         if (st.chapter != snap.chapter || snap.chapter < 0) return
         _positionMs.value = pos
 
         val group = snap.playBase + mediaIndex
         val durations = snap.durations
-        // 句级高亮：优先用组 wav 里量出来的每句起点（停顿处不漂）；
-        // 没量出来（后台还没算完/对不上）回退线性插值
-        val dur = durations.getOrNull(group) ?: 0
         val offs = snap.charOffsets.getOrNull(group)
         val ranges = snap.ranges
         var sentence = -1
-        val sampled = snap.sampledStarts[group]
-        val r = ranges.getOrNull(group)
-        if (sampled != null && r != null && sampled.size == r.last - r.first + 1 && sampled.isNotEmpty()) {
-            val k = sampled.indexOfLast { it <= pos }.coerceIn(0, sampled.size - 1)
-            sentence = r.first + k
-        } else if (dur > 0 && offs != null && offs.size > 1 && r != null) {
-            val charPos = (pos.toLong() * offs.last() / dur).toInt()
-            val k = offs.indexOfLast { it <= charPos }.coerceIn(0, offs.size - 2)
-            sentence = r.first + k
+        val js = snap.jumpSlice?.takeIf { it.chapter == snap.chapter && it.group == group }
+        if (js != null && (tag == "L" || tag == "T") && js.relCharOffsets.size > 1) {
+            val charPos = if (tag == "L") {
+                if (js.leadDurMs > 0) (pos.toLong() * js.leadChars / js.leadDurMs).toInt() else 0
+            } else {
+                val tailOffset = if (js.tailDurMs > 0) (pos.toLong() * js.tailChars / js.tailDurMs).toInt() else 0
+                js.leadChars + tailOffset
+            }
+            val k = js.relCharOffsets.indexOfLast { it <= charPos }
+                .coerceIn(0, (js.endSentence - js.startSentence).coerceAtLeast(0))
+            sentence = js.startSentence + k
+        } else {
+            val dur = durations.getOrNull(group) ?: 0
+            val sampled = snap.sampledStarts[group]
+            val r = ranges.getOrNull(group)
+            if (sampled != null && r != null && sampled.size == r.last - r.first + 1 && sampled.isNotEmpty()) {
+                val k = sampled.indexOfLast { it <= pos }.coerceIn(0, sampled.size - 1)
+                sentence = r.first + k
+            } else if (dur > 0 && offs != null && offs.size > 1 && r != null) {
+                val charPos = (pos.toLong() * offs.last() / dur).toInt()
+                val k = offs.indexOfLast { it <= charPos }.coerceIn(0, offs.size - 2)
+                sentence = r.first + k
+            }
         }
         // 组之前的时长和只在换组时重算（组内Tick不重算）
         var baseMs = st.groupBaseMs
@@ -232,6 +266,41 @@ class PlaybackController(scope: CoroutineScope) {
         val groups = deps.curRanges
         if (groups.isEmpty()) return
         val g = TxtParser.groupIndexOf(groups, sentence)
+        val ch = deps.curCh
+        if (ch >= 0 && !deps.hasGroupOnDisk(ch, g) && !(state.value.chapter == ch && g in base until ready)) {
+            if (!deps.hearOn) {
+                deps.reportStatus("请先开启听书模式")
+                return
+            }
+            if (deps.sig.isEmpty()) {
+                deps.reportStatus("本书还没准备好音频签名，重开一次书试试")
+                return
+            }
+            if (!deps.engineReady) {
+                if (state.value.phase == HearBookSession.PlaybackPhase.Preparing ||
+                    state.value.phase == HearBookSession.PlaybackPhase.WaitingAudio
+                ) {
+                    jumpTargetSentence = Triple(deps.bookId, ch, sentence)
+                    pendingSeek = g to 0
+                    update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
+                    deps.reportStatus("正在加载语音引擎，准备完成后从此处播放…")
+                } else if (deps.isModelMissing()) {
+                    deps.reportStatus("请先在设置中下载高清语音包或切换系统语音")
+                } else {
+                    jumpTargetSentence = Triple(deps.bookId, ch, sentence)
+                    deps.reopenChapterAt(ch, g, 0)
+                }
+                return
+            }
+            jumpTargetSentence = Triple(deps.bookId, ch, sentence)
+            if (state.value.chapter == ch && deps.curRanges.isNotEmpty()) {
+                deps.jumpStartInCurrentChapter(g)
+            } else {
+                deps.reopenChapterAt(ch, g, 0)
+            }
+            return
+        }
+        jumpTargetSentence = null
         val idx = sentence - groups[g].first
         // 有采样起点就直接用（量出来的，不要估的）；没有回退字数比例
         val offsetMs = sampledStarts[g]?.getOrNull(idx) ?: run {
@@ -262,8 +331,11 @@ class PlaybackController(scope: CoroutineScope) {
                 pendingSeek = group to offsetMs
                 update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
                 deps.reportStatus("正在加载语音引擎，准备完成后自动播放…")
+            } else if (deps.isModelMissing()) {
+                deps.reportStatus("请先在设置中下载高清语音包或切换系统语音")
             } else {
-                deps.reportStatus("语音引擎未就绪，请检查模型或到设置切换系统语音")
+                val chNow = deps.curCh
+                if (chNow >= 0) deps.reopenChapterAt(chNow, group, offsetMs)
             }
             return
         }
@@ -283,11 +355,11 @@ class PlaybackController(scope: CoroutineScope) {
             deps.player?.play()
             deps.ensureService()
             update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
-            deps.reportStatus("在播：第 ${group + 1}/${deps.curRanges.size} 组")
+            deps.reportStatus("正在播放")
         } else {
             pendingSeek = group to offsetMs
             update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
-            deps.reportStatus("正在生成第 ${group + 1} 组，好了就从这里出声…")
+            deps.reportStatus("正在生成音频，马上开始播放…")
             deps.requestChapter(ch, AudioTaskManager.Prio.HIGH, group)
         }
     }
@@ -346,8 +418,11 @@ class PlaybackController(scope: CoroutineScope) {
                 pendingSeek = group to offsetMs
                 update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
                 deps.reportStatus("正在加载语音引擎，准备完成后自动播放…")
+            } else if (deps.isModelMissing()) {
+                deps.reportStatus("请先在设置中下载高清语音包或切换系统语音")
             } else {
-                deps.reportStatus("语音引擎未就绪，请检查模型或到设置切换系统语音")
+                val chNow = deps.curCh
+                if (chNow >= 0) deps.reopenChapterAt(chNow, group, offsetMs)
             }
             return
         }
@@ -397,7 +472,7 @@ class PlaybackController(scope: CoroutineScope) {
         deps.stopService()
         state.value = HearBookSession.PlayState(
             chapter = deps.curCh,
-            phase = if (deps.curCh >= 0) HearBookSession.PlaybackPhase.Paused else HearBookSession.PlaybackPhase.Idle,
+            phase = HearBookSession.PlaybackPhase.Idle,
             // playBase 必须跟内部字段一致：抽屉进度按对外状态算，续播按字段算
             playBase = pos,
             curGroup = pos,

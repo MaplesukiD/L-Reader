@@ -22,19 +22,86 @@ object AppLog {
 
     private const val FILE_NAME = "hearbook.log"
     private const val MAX_BYTES = 512 * 1024L
+    private val HEADER_RE = Regex("""^(\d{2}-\d{2}) \d{2}:\d{2}:\d{2}\.\d{3} ([VDIWE?]) .*""")
 
     /** 落盘文件句柄与写锁：崩溃时 [recentLines] 与 FileTree.trim() 共用同一把锁 */
     @Volatile
     private var logFile: File? = null
     private val fileLock = Any()
 
+    @Volatile
+    private var lastPruneDay: String = ""
+
+    private fun todayMmDd(): String =
+        SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date())
+
+    private fun isRecordError(lines: List<String>): Boolean {
+        val head = lines.firstOrNull() ?: return false
+        val m = HEADER_RE.matchEntire(head)
+        if (m != null && m.groupValues[2] == "E") return true
+        return lines.any {
+            it.contains(" E ") || it.contains("ERROR") ||
+                it.contains("Exception") || it.contains("FATAL") ||
+                it.contains("Caused by")
+        }
+    }
+
+    /**
+     * 清理跨日非错误日志：仅保留「今日」INFO/WARN 等普通日志，次日自动清除；
+     * 历史 ERROR（含堆栈）永久保留不主动清理。
+     */
+    internal fun pruneHistoryNonErrorsLocked(file: File, today: String = todayMmDd()) {
+        if (!file.isFile) return
+        val raw = runCatching { file.readLines() }.getOrNull() ?: return
+        if (raw.isEmpty()) return
+
+        val records = ArrayList<MutableList<String>>()
+        for (line in raw) {
+            if (HEADER_RE.matches(line) || records.isEmpty()) {
+                records.add(mutableListOf(line))
+            } else {
+                records.last().add(line)
+            }
+        }
+
+        var changed = false
+        val kept = ArrayList<String>(raw.size)
+        for (rec in records) {
+            val m = HEADER_RE.matchEntire(rec[0])
+            val recDay = m?.groupValues?.getOrNull(1)
+            val err = isRecordError(rec)
+            if (err || recDay == null || recDay == today) {
+                kept.addAll(rec)
+            } else {
+                changed = true
+            }
+        }
+        if (changed) {
+            runCatching {
+                if (kept.isEmpty()) file.writeText("")
+                else file.writeText(kept.joinToString("\n", postfix = "\n"))
+            }
+        }
+    }
+
+    fun pruneIfNeeded(context: Context) {
+        val f = logFile ?: File(context.applicationContext.filesDir, FILE_NAME).also { logFile = it }
+        val today = todayMmDd()
+        if (lastPruneDay != today) {
+            synchronized(fileLock) {
+                pruneHistoryNonErrorsLocked(f, today)
+                lastPruneDay = today
+            }
+        }
+    }
+
     fun init(context: Context) {
+        pruneIfNeeded(context)
         if (Timber.forest().isNotEmpty()) return
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
         }
-        val f = File(context.filesDir, FILE_NAME)
-        logFile = f
+        val f = logFile ?: File(context.applicationContext.filesDir, FILE_NAME).also { logFile = it }
         Timber.plant(
             FileTree(
                 f,
@@ -69,7 +136,9 @@ object AppLog {
 
         override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
             // SimpleDateFormat 非线程安全：Timber 不保证串行，格式化必须加锁
-            val ts = synchronized(dateFmt) { dateFmt.format(Date()) }
+            val now = Date()
+            val ts = synchronized(dateFmt) { dateFmt.format(now) }
+            val today = ts.take(5)
             val line = buildString {
                 append(ts)
                 append(' ')
@@ -96,13 +165,17 @@ object AppLog {
             synchronized(fileLock) {
                 runCatching {
                     file.parentFile?.mkdirs()
+                    if (lastPruneDay != today) {
+                        pruneHistoryNonErrorsLocked(file, today)
+                        lastPruneDay = today
+                    }
                     file.appendText(line)
                     if (file.length() > maxBytes) trim()
                 }
             }
         }
 
-        /** 超限就把最旧的四分之一行丢掉：实现简单，崩溃前最后几百行一定在 */
+        /** 超限优先淘汰最旧的非错误行，尽力保留历史 ERROR 记录 */
         private fun trim() {
             val lines = try {
                 file.readLines()
@@ -110,9 +183,27 @@ object AppLog {
                 return
             }
             if (lines.isEmpty()) return
-            val keep = lines.drop((lines.size / 4).coerceAtLeast(1))
+            val records = ArrayList<MutableList<String>>()
+            for (line in lines) {
+                if (HEADER_RE.matches(line) || records.isEmpty()) {
+                    records.add(mutableListOf(line))
+                } else {
+                    records.last().add(line)
+                }
+            }
+            val dropTarget = (lines.size / 4).coerceAtLeast(1)
+            var dropped = 0
+            val out = ArrayList<String>(lines.size)
+            for (rec in records) {
+                if (dropped < dropTarget && !isRecordError(rec)) {
+                    dropped += rec.size
+                } else {
+                    out.addAll(rec)
+                }
+            }
+            val finalLines = if (dropped > 0) out else lines.drop(dropTarget)
             try {
-                file.writeText(keep.joinToString("\n", postfix = "\n"))
+                file.writeText(finalLines.joinToString("\n", postfix = "\n"))
             } catch (_: Exception) {
             }
         }

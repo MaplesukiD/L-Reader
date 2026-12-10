@@ -11,6 +11,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -81,8 +82,22 @@ class HearBookViewModel(
     @Volatile
     var volumeKeysArmed: Boolean = false
 
-    /** 音量键翻页请求：Activity.onKeyDown 发射，阅读页消费（+1 下一页 / -1 上一页） */
-    val pageTurnRequests = MutableSharedFlow<Int>(extraBufferCapacity = 1)
+    /** 阅读页遮挡态（专注听 / 抽屉 / 选区 / 搜索）：打开时暂隐全局悬浮药丸 */
+    var suppressFloatingPill by mutableStateOf(false)
+
+    /** 专注听书全屏模式（由统一悬浮药丸与阅读页协同开关） */
+    private val _focusListenMode = MutableStateFlow(false)
+    val focusListenMode: StateFlow<Boolean> = _focusListenMode.asStateFlow()
+
+    fun setFocusListenMode(on: Boolean) {
+        _focusListenMode.value = on
+    }
+
+    /** 音量键翻页请求：Activity.dispatchKeyEvent 同步发射，阅读页消费（+1 下一页 / -1 上一页） */
+    val pageTurnRequests = MutableSharedFlow<Int>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     /** 章页数表变化计数：页脚的「已读/全书页数」靠它刷新 */
     private val _pageCountTick = MutableStateFlow(0)
@@ -178,6 +193,7 @@ class HearBookViewModel(
         HearBookSession.switchScript(bookId, script)
 
     fun closeReader() = HearBookSession.closeReader()
+    fun returnToPlayingReader() = HearBookSession.returnToPlayingReader()
     fun playFromSentence(sentence: Int) = HearBookSession.playFromSentence(sentence)
     fun playFromGroup(group: Int, offsetMs: Int = 0) = HearBookSession.playFromGroup(group, offsetMs)
     fun resume() = HearBookSession.resume()

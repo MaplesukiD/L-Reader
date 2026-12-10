@@ -27,14 +27,17 @@ class HearBookTtsException(val error: TtsError) : Exception("本地合成失败�
 class HearBookTts(context: Context) {
 
     companion object {
-        /** 契约：调用方保证 ≤80 字 */
+        /** 完整句子上限：控制单次 ONNX 推理字数（~80 字兼顾语调自然与秒级出声，避免超时卡死） */
         private const val MAX_SEGMENT_CHARS = 80
 
         /** 系统引擎单次上限 */
         private const val MAX_SYSTEM_SEGMENT_CHARS = 500
 
-        /** 分段优先在这些字符后断开 */
-        private const val CUTS = "。！？；…，、,.!?;"
+        /** 第一优先级：句末强标点，保证语气和节奏完整 */
+        private const val STRONG_CUTS = "。！？；…!?;.\n"
+
+        /** 兜底分句标点：仅超长句才在逗号处断开 */
+        private const val SOFT_CUTS = "，、,"
     }
 
     private val appContext = context.applicationContext
@@ -142,10 +145,28 @@ class HearBookTts(context: Context) {
             text
         }
         val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
+        val rawRoleChunks = if (model == TtsModels.MULTI_ROLE) {
+            TxtParser.splitSmartRoleSegments(speakText).map { rs ->
+                rs.text to voiceForRole(model, voice, dialogVoice, rs.role)
+            }
+        } else {
+            // 单音色（女青全文 / 男青全文 / 系统兜底）绝不在引号处切碎，保留整句天然语调
+            listOf(speakText to voice)
+        }
+        // 相邻同一声线合并后再按整句标点切分，消除引号边界生硬断气感
+        val mergedByVoice = ArrayList<Pair<String, Int>>(rawRoleChunks.size)
+        for ((txt, vid) in rawRoleChunks) {
+            if (txt.isBlank()) continue
+            val prev = mergedByVoice.lastOrNull()
+            if (prev != null && prev.second == vid) {
+                mergedByVoice[mergedByVoice.lastIndex] = (prev.first + txt) to vid
+            } else {
+                mergedByVoice.add(txt to vid)
+            }
+        }
         val pieces = ArrayList<Pair<String, Int>>()
-        for (rs in TxtParser.splitSmartRoleSegments(speakText)) {
-            val vid = voiceForRole(model, voice, dialogVoice, rs.role)
-            for (seg in splitSegments(rs.text, maxSeg)) pieces.add(seg to vid)
+        for ((txt, vid) in mergedByVoice) {
+            for (seg in splitSegments(txt, maxSeg)) pieces.add(seg to vid)
         }
         if (pieces.isEmpty()) {
             val wavFallback = File(outFile.parentFile, "${outFile.nameWithoutExtension}.wav")
@@ -215,21 +236,30 @@ class HearBookTts(context: Context) {
         return !TtsModelStorage.isModelReady(appContext, norm)
     }
 
-    /** 按句读切分（默认 ≤80 字）；没有句读就硬切 */
+    /** 优先在句末强标点断句（保持模型自然韵律），单句超长时才退到逗号 */
     private fun splitSegments(text: String, maxLen: Int = MAX_SEGMENT_CHARS): List<String> {
         val out = ArrayList<String>()
         var start = 0
         while (start < text.length) {
             val end = minOf(start + maxLen, text.length)
-            var cut = end
+            var cut = -1
             if (end < text.length) {
                 for (i in end - 1 downTo start + 1) {
-                    if (text[i] in CUTS) {
+                    if (text[i] in STRONG_CUTS) {
                         cut = i + 1
                         break
                     }
                 }
+                if (cut < 0) {
+                    for (i in end - 1 downTo start + 1) {
+                        if (text[i] in SOFT_CUTS) {
+                            cut = i + 1
+                            break
+                        }
+                    }
+                }
             }
+            if (cut < 0) cut = end
             val seg = text.substring(start, cut).trim()
             if (seg.isNotEmpty()) out.add(seg)
             start = cut

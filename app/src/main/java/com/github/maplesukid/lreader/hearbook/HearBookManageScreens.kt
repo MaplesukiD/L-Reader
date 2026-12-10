@@ -54,7 +54,7 @@ fun HearBookQueueScreen() {
         if (tasks.isEmpty()) {
             EmptyLine("当前没有生成任务")
         } else {
-            LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
+            LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp)) {
                 items(tasks.entries.sortedBy { it.key }.toList(), key = { it.key }) { e ->
                     val t = e.value
                     Row(

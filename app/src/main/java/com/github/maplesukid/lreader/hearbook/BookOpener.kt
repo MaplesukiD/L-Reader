@@ -172,11 +172,8 @@ class BookOpener(
             // 老书（v2 时代导入的）没有 FTS 行：后台补一次，不挡开书
             scope.launch { runCatching { r.ensureFts(id) } }
             deps.reportStatus(
-                if (engineReady) {
-                    "共 ${meta.chapters.size} 章 · 朗读音色：${deps.voiceLabel}"
-                } else {
-                    "共 ${meta.chapters.size} 章 · 本地引擎不可用（模型加载失败），当前只能阅读"
-                },
+                if (deps.hearOn) "共 ${meta.chapters.size} 章 · 朗读音色：${deps.voiceLabel}"
+                else "共 ${meta.chapters.size} 章"
             )
         }
     }
@@ -313,6 +310,11 @@ class BookOpener(
                 .apply { if (cover != null) setArtworkUri(android.net.Uri.fromFile(cover)) }
                 .build()
 
+            // 如果等待加载引擎期间发生了句级跳转（pendingSeek 指向了更靠后的组），同步对齐 base 避免白白从旧锚点生成
+            val jumpSeek = playback.pendingSeek
+            if (jumpSeek != null && jumpSeek.first != playback.base) {
+                playback.base = jumpSeek.first.coerceAtLeast(0)
+            }
             // 只把 playBase 起连续存在的组列出来，前面的组不占位。
             // 文件存在性来自 loadChapterAudio 的一次目录扫描，不再逐组 open 读头
             var n = 0
@@ -335,6 +337,7 @@ class BookOpener(
             }
             playback.update { it.copy(
                 chapter = chapter,
+                playBase = playback.base,
                 totalGroups = ranges.size,
                 readyGroups = playback.ready,
                 generated = playback.generated,
@@ -349,15 +352,15 @@ class BookOpener(
                 val idx = want.first - playback.base
                 if (idx in 0 until playback.loaded) {
                     playback.pendingSeek = null
-                    deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, idx, want.second.toLong())
+                    deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, idx, want.second.toLong(), playback.base)
                     deps.player?.play()
                     deps.ensureService()
                     playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
                 } else {
-                    deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, 0, 0)
+                    deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, 0, 0, playback.base)
                 }
             } else {
-                deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, 0, 0)
+                deps.player?.openChapter(key, chapterFiles, playback.mediaMeta, 0, 0, playback.base)
             }
 
             // 句起点采样：先查缓存（预取/上次打开算过就不再读盘），miss 才后台流式算。
@@ -387,23 +390,30 @@ class BookOpener(
                 return true
             }
             if (!engineReady) {
-                // 不许卡在「合成中」：引擎不可用就直接退回可阅读状态
                 playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
                 deps.reportStatus(
-                    if (deps.isCurrentModelMissing()) "模型文件缺失，可到设置页切换系统引擎朗读"
-                    else "本地引擎不可用（模型加载失败），暂不出声",
+                    if (deps.isCurrentModelMissing()) "请先在设置中下载语音包或切换系统语音"
+                    else ""
                 )
                 return true
             }
             val allReady = playback.generated >= ranges.size
             deps.reportStatus(
-                if (allReady) "「${ch.title}」音频已备好（${ranges.size} 组），点播放"
+                if (allReady) "「${ch.title}」音频已备好，点播放"
                 else "「${ch.title}」先看着，音频后台生成中…",
             )
 
-            // 从 playBase 开始生成（跳段时前面的组不再补）
-            // 用户主动开章：同优先级的旧任务也立刻让位，别等它跑完
-            scheduler.invalidateIfRunningOther(chapter)
+            // 仅开章浏览（未点播放）时，引擎就绪即可落回 Paused，不再让界面一直在 Preparing 转圈
+            if (playback.pendingSeek == null && !playback.waitingNext) {
+                playback.update {
+                    if (it.chapter == chapter && it.phase == HearBookSession.PlaybackPhase.Preparing) {
+                        it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused)
+                    } else it
+                }
+            }
+            // 跳转播放时立即抢占正在执行的慢速整段合成；普通开章只打断其他章
+            if (playback.jumpTargetSentence != null) scheduler.invalidate()
+            else scheduler.invalidateIfRunningOther(chapter)
             scheduler.request(chapter, AudioTaskManager.Prio.HIGH, playback.base)
             if (allReady) scheduler.prefetchFrom(chapter)
             scheduler.enforcePoolLater(chapter)

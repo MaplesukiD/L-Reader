@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+<title id="title">L-Reader app icon — Quiet Resonance, warm ivory</title>
+<rect width="512" height="512" fill="#EEECE5"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round" transform="translate(-38,-38) scale(1.15)">
+  <path d="M169 143v226" stroke="#252C29" stroke-width="18"/>
+  <path d="M207 164c53 12 91 47 91 92s-38 80-91 92" stroke="#252C29" stroke-width="16"/>
+  <path d="M323 194c31 17 51 37 51 62s-20 45-51 62" stroke="#B56B50" stroke-width="12"/>
+</g>
+</svg>

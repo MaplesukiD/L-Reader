@@ -1,6 +1,7 @@
 package com.github.maplesukid.lreader.compose
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,13 +15,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.BottomAppBarScrollBehavior
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,10 +56,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.github.maplesukid.lreader.hearbook.HearBookSession
 import com.github.maplesukid.lreader.hearbook.HearBookViewModel
 import com.github.maplesukid.lreader.compose.settings.OtherSettingsScreen
 import com.github.maplesukid.lreader.hearbook.HearBookAudioScreen
@@ -58,6 +71,10 @@ import com.github.maplesukid.lreader.hearbook.HearBookQueueScreen
 import com.github.maplesukid.lreader.hearbook.HearBookScreen
 import com.github.maplesukid.lreader.hearbook.HearBookVoicePacksScreen
 import com.github.maplesukid.lreader.hearbook.ReplaceRuleScreen
+import com.github.maplesukid.lreader.hearbook.UnifiedListeningPill
+import com.github.maplesukid.lreader.hearbook.cycleSleepTimer
+import com.github.maplesukid.lreader.hearbook.nextQuickSpeedValue
+import com.github.maplesukid.lreader.hearbook.sleepLabelOf
 import com.github.maplesukid.lreader.conf.AppConfig
 import kotlinx.coroutines.launch
 
@@ -107,6 +124,19 @@ fun MainPager() {
         scope.launch { pagerState.scrollToPage(PagerDestination.Shelf.index) }
     }
     val hideBottomBar = route is com.github.maplesukid.lreader.hearbook.HearBookViewModel.ReaderUiState.Reading
+    val playState by vm.play.collectAsState()
+    val hearMode by vm.hearMode.collectAsState()
+    val speed by vm.speed.collectAsState()
+    val voiceState by vm.voice.collectAsState()
+    val sleepMinutes by vm.sleepMinutes.collectAsState()
+    val sleepMode by vm.sleepMode.collectAsState()
+    val positionMs by vm.positionMs.collectAsState()
+    val statusText by vm.status.collectAsState()
+    var pillDocked by rememberSaveable { mutableStateOf(false) }
+    val inReader = route is HearBookViewModel.ReaderUiState.Reading && subPage == SettingsSubPage.NONE
+    val showPill = hearMode &&
+        !vm.suppressFloatingPill &&
+        (inReader || (playState.chapter >= 0 && playState.phase != HearBookSession.PlaybackPhase.Idle))
 
     Box(Modifier.fillMaxSize()) {
             Scaffold(
@@ -204,6 +234,87 @@ fun MainPager() {
                             }
                         }
                     }
+                }
+            }
+
+            // ---------------- 全应用统一的听书悬浮药丸（正文 / 目录 / 书架 / 设置 共用同一条） ----------------
+            if (showPill) {
+                val activeCh = playState.chapter.takeIf { it >= 0 }
+                    ?: (route as? HearBookViewModel.ReaderUiState.Reading)?.chapter
+                    ?: 0
+                val chapterTitle = openBookId?.chapters?.getOrNull(activeCh)?.title
+                    ?: "第 ${activeCh + 1} 章"
+                val bookTitle = openBookId?.name.orEmpty()
+                val bottomExtra = when {
+                    subPage == SettingsSubPage.NONE && !hideBottomBar -> 70.dp
+                    inReader -> 28.dp
+                    else -> 14.dp
+                }
+                val audioFrac = if (playState.knownMs > 0 && playState.readyGroups > 0) {
+                    ((playState.groupBaseMs + positionMs).coerceAtLeast(0).toFloat() / playState.knownMs)
+                        .coerceIn(0f, 1f)
+                } else null
+                val sleepLabel = sleepLabelOf(sleepMode, sleepMinutes)
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(start = 14.dp, end = 14.dp, bottom = bottomExtra),
+                ) {
+                    UnifiedListeningPill(
+                        bookName = bookTitle,
+                        chapterTitle = chapterTitle,
+                        playing = playState.playing,
+                        preparing = playState.preparing,
+                        progressFraction = audioFrac,
+                        speed = speed,
+                        sleepLabel = sleepLabel,
+                        modelId = voiceState.modelId,
+                        statusText = statusText,
+                        docked = pillDocked,
+                        onDockedChange = { pillDocked = it },
+                        onBodyTap = {
+                            if (inReader) {
+                                vm.setFocusListenMode(true)
+                            } else {
+                                subPage = SettingsSubPage.NONE
+                                if (pagerState.currentPage != PagerDestination.Shelf.index) {
+                                    scope.launch { pagerState.scrollToPage(PagerDestination.Shelf.index) }
+                                }
+                                vm.returnToPlayingReader()
+                            }
+                        },
+                        onEnterFocus = {
+                            vm.setFocusListenMode(true)
+                            if (!inReader) {
+                                subPage = SettingsSubPage.NONE
+                                if (pagerState.currentPage != PagerDestination.Shelf.index) {
+                                    scope.launch { pagerState.scrollToPage(PagerDestination.Shelf.index) }
+                                }
+                                vm.returnToPlayingReader()
+                            }
+                        },
+                        onTogglePlay = {
+                            when {
+                                playState.playing -> vm.pause()
+                                playState.chapter == activeCh && playState.readyGroups > playState.playBase -> vm.resume()
+                                else -> {
+                                    val s = vm.curSentence.value.takeIf { it >= 0 }
+                                        ?: (vm.anchorFor(activeCh) ?: 0)
+                                    vm.playFromSentence(s)
+                                }
+                            }
+                        },
+                        onNextChapter = { vm.nextChapter() },
+                        onCycleSpeed = { vm.setSpeed(nextQuickSpeedValue(speed)) },
+                        onCycleSleep = { cycleSleepTimer(vm, sleepMode, sleepMinutes, playState.curGroup) },
+                        onSelectVoice = { mid, vid -> vm.setVoice(mid, vid, -1) },
+                        onClose = {
+                            pillDocked = false
+                            vm.setFocusListenMode(false)
+                            vm.setHearMode(false)
+                        },
+                    )
                 }
             }
     }

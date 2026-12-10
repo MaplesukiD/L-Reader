@@ -68,17 +68,17 @@ class SherpaTtsEngine(
         get() = tts?.sampleRate() ?: 0
 
     override suspend fun prepare(modelId: String): Boolean = mutex.withLock {
-        val norm = TtsModels.normalizeId(modelId)
+        val pack = TtsModels.sharedPackId(modelId)
         idleJob?.cancel()
-        if (tts != null && loadedModel == norm) return true
+        if (tts != null && loadedModel == pack) return true
 
         _state.value = EngineState.Loading
         return try {
             withContext(dispatcher) {
                 releaseLoaded()
-                createEngine(norm)
+                createEngine(pack)
             }.also { tts = it }
-            loadedModel = norm
+            loadedModel = pack
             lastError = null
             _state.value = EngineState.Ready
             true
@@ -165,75 +165,46 @@ class SherpaTtsEngine(
         names.mapNotNull { n -> File(dir, n).takeIf { it.isFile }?.absolutePath }
             .joinToString(",")
 
-    private fun createEngine(modelId: String): OfflineTts {
-        val dir = TtsModelStorage.modelDir(appContext, modelId)
-        require(TtsModelStorage.isModelReady(appContext, modelId)) {
-            "离线语音包「${TtsModels.byId(modelId).name}」尚未下载完成"
+    private fun createEngine(packId: String): OfflineTts {
+        val dir = TtsModelStorage.modelDir(appContext, packId)
+        require(TtsModelStorage.isModelReady(appContext, packId)) {
+            "离线语音包尚未下载完成"
         }
         val threads = minOf(4, Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
 
-        val modelConfig: OfflineTtsModelConfig
-        val ruleFsts: String
-
-        when (modelId) {
-            TtsModels.FEMALE_YOUNG -> {
-                modelConfig = OfflineTtsModelConfig(
-                    matcha = OfflineTtsMatchaModelConfig(
-                        acousticModel = File(dir, "model-steps-3.onnx").absolutePath,
-                        vocoder = File(dir, "vocos-22khz-univ.onnx").absolutePath,
-                        lexicon = File(dir, "lexicon.txt").absolutePath,
-                        tokens = File(dir, "tokens.txt").absolutePath,
-                    ),
-                    numThreads = threads,
-                    debug = false,
-                    provider = "cpu",
-                )
-                ruleFsts = existingFsts(dir, "date.fst", "number.fst", "phone.fst")
-            }
-
-            TtsModels.MULTI_ROLE -> {
-                val espeakDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }?.absolutePath ?: ""
-                val lexicons = listOf("lexicon-us-en.txt", "lexicon-zh.txt")
-                    .mapNotNull { File(dir, it).takeIf { f -> f.isFile }?.absolutePath }
-                    .joinToString(",")
-                modelConfig = OfflineTtsModelConfig(
-                    kokoro = OfflineTtsKokoroModelConfig(
-                        model = File(dir, "model.int8.onnx").absolutePath,
-                        voices = File(dir, "voices.bin").absolutePath,
-                        tokens = File(dir, "tokens.txt").absolutePath,
-                        dataDir = espeakDir,
-                        lexicon = lexicons,
-                        lang = "zh",
-                    ),
-                    numThreads = threads,
-                    debug = false,
-                    provider = "cpu",
-                )
-                ruleFsts = existingFsts(dir, "date-zh.fst", "number-zh.fst", "phone-zh.fst")
-            }
-
-            else -> {
-                modelConfig = OfflineTtsModelConfig(
-                    vits = OfflineTtsVitsModelConfig(
-                        model = File(dir, "vits-zh-hf-fanchen-wnj.onnx").absolutePath,
-                        lexicon = File(dir, "lexicon.txt").absolutePath,
-                        tokens = File(dir, "tokens.txt").absolutePath,
-                    ),
-                    numThreads = threads,
-                    debug = false,
-                    provider = "cpu",
-                )
-                ruleFsts = existingFsts(dir, "date.fst", "number.fst", "phone.fst", "new_heteronym.fst")
-            }
-        }
+        val espeakDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }?.absolutePath ?: ""
+        val dictDir = File(dir, "dict").takeIf {
+            it.isDirectory && File(it, "jieba.dict.utf8").isFile
+        }?.absolutePath ?: ""
+        val lexicons = listOf("lexicon-us-en.txt", "lexicon-zh.txt")
+            .mapNotNull { File(dir, it).takeIf { f -> f.isFile }?.absolutePath }
+            .joinToString(",")
+        val modelConfig = OfflineTtsModelConfig(
+            kokoro = OfflineTtsKokoroModelConfig(
+                model = File(dir, "model.int8.onnx").absolutePath,
+                voices = File(dir, "voices.bin").absolutePath,
+                tokens = File(dir, "tokens.txt").absolutePath,
+                dataDir = espeakDir,
+                lexicon = lexicons,
+                lang = "zh",
+                dictDir = dictDir,
+                lengthScale = 1.0f,
+            ),
+            numThreads = threads,
+            debug = false,
+            provider = "cpu",
+        )
+        val ruleFsts = existingFsts(dir, "phone-zh.fst", "date-zh.fst", "number-zh.fst")
 
         // assetManager = null → sherpa-onnx 走 newFromFile 从应用私有目录绝对路径直读
+        // 保持 maxNumSentences = 1 避免多句合并触发 Kokoro 510 音素上限或手机端推理卡死
         return OfflineTts(
             assetManager = null,
             config = OfflineTtsConfig(
                 model = modelConfig,
                 ruleFsts = ruleFsts,
                 maxNumSentences = 1,
+                silenceScale = 0.35f,
             ),
         )
     }

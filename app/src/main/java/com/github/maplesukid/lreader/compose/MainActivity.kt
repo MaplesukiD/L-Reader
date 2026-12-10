@@ -52,23 +52,21 @@ class MainActivity : ComposeActivity() {
     private val vm: HearBookViewModel by viewModels()
 
     /**
-     * 音量键翻页：阅读页独占，不再依赖正文里的 focusRequester（搜索框、
-     * 二级页打开时焦点在哪都能翻，以前是焦点丢了就失灵）。
-     * 只有阅读页"认领"时才消费（[vm.volumeKeysArmed]），
-     * 其他时候交还系统调音量。
+     * 音量键翻页：仅在纯阅读模式且正文无遮挡时（[vm.volumeKeysArmed]）于 dispatchKeyEvent 优先拦截，
+     * 同时吞掉 ACTION_DOWN 与 ACTION_UP，避免 ComposeView/系统音频服务抢走或弹出音量条；
+     * 听书模式 / 菜单打开时放行交还系统调媒体音量。
      */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if ((keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) &&
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if ((code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP) &&
             vm.volumeKeysArmed
         ) {
-            lifecycleScope.launch {
-                vm.pageTurnRequests.emit(
-                    if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
-                )
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                vm.pageTurnRequests.tryEmit(if (code == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1)
             }
             return true
         }
-        return super.onKeyDown(keyCode, event)
+        return super.dispatchKeyEvent(event)
     }
 
     @OptIn(ExperimentalPermissionsApi::class)

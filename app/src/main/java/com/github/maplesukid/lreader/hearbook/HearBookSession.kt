@@ -245,11 +245,45 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     override val bookChapterCount: Int get() = _book.value?.chapters?.size ?: 0
 
     override fun openChapterAt(chapter: Int, autoPlayGroup: Int?) {
-        open(chapter, OpenIntent.Listen(autoPlayGroup))
+        val inReader = reading.route.value is ReadingSession.ReaderRoute.Reading
+        opener.openChapter(chapter, autoPlayGroup, navigateToReader = inReader)
     }
 
     override fun reopenChapterAt(chapter: Int, autoPlayGroup: Int, offsetMs: Int) {
         openChapter(chapter, autoPlayGroup, offsetMs)
+    }
+
+    override fun jumpStartInCurrentChapter(group: Int) {
+        val ch = curCh
+        val bid = bookId
+        if (ch < 0 || bid.isEmpty()) return
+        scheduler.invalidate()
+        player?.pause()
+        player?.dropChapter(HearBookPlayer.keyOf(bid, ch))
+        player?.openChapter(HearBookPlayer.keyOf(bid, ch), emptyList(), playback.mediaMeta, 0, 0, group)
+        playback.base = group
+        playback.loaded = 0
+        playback.ready = group
+        playback.pendingSeek = group to 0
+        playback.waitingNext = false
+        playback.update {
+            it.copy(
+                chapter = ch,
+                phase = PlaybackPhase.Preparing,
+                playBase = group,
+                curGroup = group,
+                readyGroups = group,
+            )
+        }
+        _status.value = "正在从此处生成并起播…"
+        scheduler.request(ch, AudioTaskManager.Prio.HIGH, group)
+    }
+
+    override fun hasGroupOnDisk(chapter: Int, group: Int): Boolean {
+        val r = repo ?: return false
+        if (bookId.isEmpty() || sig.isEmpty()) return false
+        val bucket = HearBookRepository.bucketFor(sig)
+        return AudioCodec.isReadable(r.resolvedGroupFile(bookId, chapter, group, bucket))
     }
 
     override fun requestChapter(ch: Int, prio: AudioTaskManager.Prio, startFrom: Int) {
@@ -265,6 +299,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     }
 
     override fun disarmSleep() = sleepTimer.disarmForResume()
+
+    override fun isModelMissing(): Boolean = isCurrentModelMissing()
 
     // ---- BookOpener.Deps：开书开章编排需要的宿主能力 ----
 
@@ -340,6 +376,13 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         groupSize = pr.groupSize()
         p.setSpeed(pr.speed())
         p.onEnded = { opener.onChapterEnded() }
+        p.onNeedMoreAudio = {
+            playback.update {
+                if (it.phase == PlaybackPhase.Playing || it.phase == PlaybackPhase.Preparing) {
+                    it.copy(phase = PlaybackPhase.WaitingAudio)
+                } else it
+            }
+        }
         p.onGroupChanged = { g -> onPlayerGroupChanged(g) }
         p.onChapterBoundary = { bid, ch -> onChapterBoundary(bid, ch) }
         p.onError = { msg ->
@@ -349,10 +392,14 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         HearBookLog.info("启动", "听书模块就绪")
         // 把 TTS 全链路追踪接进 App 内日志页：没有 adb 也能看到"谁在念"
         main.launch {
-            combine(p.curGroup, p.positionMs, p.playing) { g, pos, playing ->
-                Triple(g, pos, playing)
-            }.collect { (g, pos, playing) ->
-                playback.publishPlay(g, pos, playing, playbackSnapshot())
+            combine(
+                combine(p.curGroup, p.curTag) { g, tag -> g to tag },
+                p.positionMs,
+                p.playing,
+            ) { (g, tag), pos, playing ->
+                Triple(g to tag, pos, playing)
+            }.collect { (gt, pos, playing) ->
+                playback.publishPlay(gt.first, gt.second, pos, playing, playbackSnapshot())
             }
         }
     }
@@ -369,6 +416,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         charOffsets = curCharOffsets,
         ranges = curRanges,
         sampledStarts = playback.sampledStarts,
+        jumpSlice = playback.jumpSlice,
     )
 
 
@@ -587,9 +635,34 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 回到目录：保留声音（按需求：切页不连播，但声音不断） */
     fun closeReader() = opener.closeReader()
 
+    /** 从应用内悬浮药丸返回当前正在播放的正文页（不断开音频） */
+    fun returnToPlayingReader() {
+        val bid = reading.bookId
+        val ch = playback.state.value.chapter
+        if (bid.isEmpty() || ch < 0) return
+        val content = reading.content.value
+        val b = _book.value
+        if (reading.curCh == ch && content != null && b != null) {
+            val title = b.chapters.getOrNull(ch)?.title ?: "第 ${ch + 1} 章"
+            reading.reader.value = ReaderState(
+                chapter = ch,
+                title = title,
+                sentences = content.sentences,
+                groups = content.ranges,
+                paragraphs = content.paragraphs,
+            )
+            reading.setRoute(ReadingSession.ReaderRoute.Reading(bid, ch))
+        } else {
+            openChapterForReading(ch)
+        }
+    }
+
     // ---------------- 播放（实现见 PlaybackController，这里只留转发） ----------------
 
-    fun playFromSentence(sentence: Int) = playback.playFromSentence(sentence, this)
+    fun playFromSentence(sentence: Int) {
+        if (!hearOn) applyHearFlag(true)
+        playback.playFromSentence(sentence, this)
+    }
 
     fun playFromGroup(group: Int, offsetMs: Int = 0) = playback.playFromGroup(group, offsetMs, this)
 

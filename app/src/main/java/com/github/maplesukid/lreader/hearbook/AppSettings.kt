@@ -63,6 +63,11 @@ private val KEY_FONT_SIZE = intPreferencesKey("read_font_size")
 private val KEY_LINE_HEIGHT = intPreferencesKey("read_line_height")
 private val KEY_PARA_GAP = intPreferencesKey("para_gap")
 private val KEY_READ_THEME = intPreferencesKey("read_theme")
+private val KEY_THEME_DEFAULT_V2 = booleanPreferencesKey("read_theme_v2")
+private val KEY_BG_TEXTURE = intPreferencesKey("read_bg_texture")
+private val KEY_TEXTURE_OPACITY = intPreferencesKey("read_texture_opacity")
+private val KEY_BG_IMAGE_PATH = stringPreferencesKey("read_bg_image_path")
+private val KEY_BG_OPACITY = intPreferencesKey("read_bg_opacity")
 private val KEY_READ_FONT = intPreferencesKey("read_font")
 private val KEY_FONT_PATH = stringPreferencesKey("read_font_path")
 private val KEY_READ_MODE = intPreferencesKey("read_mode")
@@ -146,8 +151,20 @@ class AppSettings private constructor(context: Context) {
     val paraGap = MutableStateFlow((initial[KEY_PARA_GAP] ?: 18).coerceIn(0, 40))
     fun setParaGap(v: Int) = setInt(KEY_PARA_GAP, v.coerceIn(0, 40), paraGap)
 
-    val readTheme = MutableStateFlow((initial[KEY_READ_THEME] ?: 0).coerceIn(0, 2))
-    fun setReadTheme(v: Int) = setInt(KEY_READ_THEME, v.coerceIn(0, 2), readTheme)
+    val readTheme = MutableStateFlow(loadReadTheme(initial))
+    fun setReadTheme(v: Int) = setInt(KEY_READ_THEME, v.coerceIn(0, 4), readTheme)
+
+    val bgTexture = MutableStateFlow((initial[KEY_BG_TEXTURE] ?: 0).coerceIn(0, 2))
+    fun setBgTexture(v: Int) = setInt(KEY_BG_TEXTURE, v.coerceIn(0, 2), bgTexture)
+
+    val textureOpacity = MutableStateFlow((initial[KEY_TEXTURE_OPACITY] ?: 55).coerceIn(5, 100))
+    fun setTextureOpacity(v: Int) = setInt(KEY_TEXTURE_OPACITY, v.coerceIn(5, 100), textureOpacity)
+
+    val bgImagePath: MutableStateFlow<String> = MutableStateFlow(initial[KEY_BG_IMAGE_PATH] ?: "")
+    fun setBgImagePath(v: String) = setString(KEY_BG_IMAGE_PATH, v, bgImagePath)
+
+    val bgOpacity = MutableStateFlow((initial[KEY_BG_OPACITY] ?: 25).coerceIn(5, 95))
+    fun setBgOpacity(v: Int) = setInt(KEY_BG_OPACITY, v.coerceIn(5, 95), bgOpacity)
 
     val readFont = MutableStateFlow((initial[KEY_READ_FONT] ?: 0).coerceIn(0, 2))
     fun setReadFont(v: Int) = setInt(KEY_READ_FONT, v.coerceIn(0, 2), readFont)
@@ -227,6 +244,22 @@ class AppSettings private constructor(context: Context) {
      * 翻页方式迁移（老编号 1仿真 2覆盖 3平移 4无动画 → 新编号 0滚动 1覆盖 2平移 3无动画）。
      * 只跑一次，和原来 SP 时代的逻辑一致；迁移结果写回 DataStore。
      */
+    private fun loadReadTheme(prefs: Preferences): Int {
+        if (prefs[KEY_THEME_DEFAULT_V2] != true) {
+            val raw = prefs[KEY_READ_THEME]
+            // 新版默认改为护眼米黄色（1）；保留用户已主动选好的夜间模式（2）
+            val migrated = if (raw == null || raw == 0) 1 else raw.coerceIn(0, 4)
+            ioScope.launch {
+                store.edit {
+                    it[KEY_READ_THEME] = migrated
+                    it[KEY_THEME_DEFAULT_V2] = true
+                }
+            }
+            return migrated
+        }
+        return (prefs[KEY_READ_THEME] ?: 1).coerceIn(0, 4)
+    }
+
     private fun loadReadMode(prefs: Preferences): Int {
         if (prefs[KEY_READ_MODE_V3] != true) {
             val raw = prefs[KEY_READ_MODE]

@@ -31,6 +31,7 @@ class HearBookPlaybackService : MediaSessionService() {
     companion object {
         private const val ACTION_PREV_CHAPTER = "hearbook.cmd.PREV_CHAPTER"
         private const val ACTION_NEXT_CHAPTER = "hearbook.cmd.NEXT_CHAPTER"
+        private const val ACTION_STOP_PLAYBACK = "hearbook.cmd.STOP_PLAYBACK"
 
         fun start(context: Context) {
             val intent = Intent(context, HearBookPlaybackService::class.java)
@@ -63,6 +64,11 @@ class HearBookPlaybackService : MediaSessionService() {
                 .setDisplayName("下一章")
                 .setIconResId(android.R.drawable.ic_media_next)
                 .setSessionCommand(SessionCommand(ACTION_NEXT_CHAPTER, Bundle.EMPTY))
+                .build(),
+            CommandButton.Builder()
+                .setDisplayName("关闭")
+                .setIconResId(android.R.drawable.ic_menu_close_clear_cancel)
+                .setSessionCommand(SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY))
                 .build(),
         )
     }
@@ -108,6 +114,10 @@ class HearBookPlaybackService : MediaSessionService() {
                 when (customCommand.customAction) {
                     ACTION_PREV_CHAPTER -> HearBookSession.prevChapter()
                     ACTION_NEXT_CHAPTER -> HearBookSession.nextChapter()
+                    ACTION_STOP_PLAYBACK -> {
+                        HearBookSession.stopAll()
+                        stopSelf()
+                    }
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }

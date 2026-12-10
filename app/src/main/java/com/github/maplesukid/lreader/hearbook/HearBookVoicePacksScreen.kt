@@ -1,6 +1,5 @@
 package com.github.maplesukid.lreader.hearbook
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,9 +47,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * 离线语音包下载与管理（二级页面）：
- * 支持 1. 系统兜底（免下载） 2. 女青全文 3. 男青全文 4. 多角色自动配音。
- * 模型全部保存在软件私有存储目录内（不写入外部物理文件夹），支持国内镜像与断点续传。
+ * 离线语音包下载与朗读音色选择（二级页面）：
+ * 1. 顶部统一一张「高清中文语音引擎包」下载/更新/清理卡（女青/男青/多角色共用同一份权重与分词词典，下载一次全解锁）；
+ * 2. 下方四张音色模式卡片纯粹负责切换朗读声线（系统兜底 / 女青全文 / 男青全文 / 多角色自动配音），避免三卡同时冒进度条的误解。
  */
 @Composable
 fun HearBookVoicePacksScreen() {
@@ -61,43 +59,166 @@ fun HearBookVoicePacksScreen() {
     val voice by vm.voice.collectAsState()
     val progressMap by TtsModelStorage.progress.collectAsState()
     val gen by TtsModelStorage.generation.collectAsState()
-    var mirrorBase by remember { mutableStateOf(TtsModelStorage.MIRROR_HF) }
-    val jobs = remember { mutableStateMapOf<String, Job>() }
-    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    var mirrorBase by remember { mutableStateOf(TtsModelStorage.MIRROR_MODELSCOPE) }
+    var packJob by remember { mutableStateOf<Job?>(null) }
+    var pendingDelete by remember { mutableStateOf(false) }
+
+    val packId = TtsModels.MULTI_ROLE
+    val packReady = remember(gen) { TtsModelStorage.isModelReady(context, packId) }
+    val needDictPatch = remember(gen, packReady) { !packReady && TtsModelStorage.hasCoreWeightsOnly(context, packId) }
+    val packBytes = remember(gen) { TtsModelStorage.modelBytes(context, packId) }
+    val packDl = TtsModelStorage.progressFor(progressMap, packId)
+    val currentModelId = TtsModels.normalizeId(voice.modelId)
+
+    fun startDownloadPack() {
+        packJob?.cancel()
+        packJob = scope.launch {
+            val res = TtsModelStorage.downloadModel(context, packId, mirrorBase)
+            if (res.isSuccess && currentModelId == TtsModels.SYSTEM) {
+                vm.setVoice(TtsModels.FEMALE_YOUNG, TtsModels.defaultVoiceId(TtsModels.FEMALE_YOUNG), -1)
+            }
+            packJob = null
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(16.dp),
+                color = if (packReady) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                else MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(Modifier.padding(14.dp)) {
-                    Text(
-                        "下载源（镜像加速）",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (packReady) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = if (packReady) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "高清中文离线语音引擎包（Kokoro v1.1）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            val statusText = when {
+                                packReady -> "已完整就绪 · %.1f MB（含中文分词词典）".format(packBytes / 1024f / 1024f)
+                                needDictPatch -> "检测到旧版权重，需补全中文分词词典（约 14 MB，断句将显著变自然）"
+                                else -> "未下载 · 约 200 MB（一次下载解锁女青 / 男青 / 多角色）"
+                            }
+                            Text(
+                                statusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (packReady) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = mirrorBase == TtsModelStorage.MIRROR_MODELSCOPE,
+                            onClick = { mirrorBase = TtsModelStorage.MIRROR_MODELSCOPE },
+                            label = { Text("阿里云镜像 (推荐)", maxLines = 1) },
+                        )
                         FilterChip(
                             selected = mirrorBase == TtsModelStorage.MIRROR_HF,
                             onClick = { mirrorBase = TtsModelStorage.MIRROR_HF },
-                            label = { Text("国内镜像 hf-mirror（推荐）") },
+                            label = { Text("HF 镜像", maxLines = 1) },
                         )
                         FilterChip(
                             selected = mirrorBase == TtsModelStorage.MIRROR_OFFICIAL,
                             onClick = { mirrorBase = TtsModelStorage.MIRROR_OFFICIAL },
-                            label = { Text("HuggingFace 源站") },
+                            label = { Text("官方源", maxLines = 1) },
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
+
+                    if (packDl != null) {
+                        Spacer(Modifier.height(10.dp))
+                        if (packDl.downloading) {
+                            LinearProgressIndicator(
+                                progress = { packDl.fraction },
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            val pct = (packDl.fraction * 100).toInt()
+                            Text(
+                                "正在下载 $pct% · ${packDl.currentFile.substringAfterLast('/')}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                            )
+                        } else if (!packDl.error.isNullOrEmpty()) {
+                            Text(
+                                packDl.error!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            packDl?.downloading == true -> {
+                                OutlinedButton(onClick = {
+                                    packJob?.cancel()
+                                    packJob = null
+                                }) { Text("取消下载") }
+                            }
+                            packReady -> {
+                                OutlinedButton(onClick = {}, enabled = false) { Text("引擎包已就绪") }
+                                TextButton(onClick = { pendingDelete = true }) {
+                                    Icon(
+                                        Icons.Rounded.Delete,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("移除引擎", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            else -> {
+                                Button(onClick = { startDownloadPack() }) {
+                                    Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        when {
+                                            packDl?.error != null -> "断点续传"
+                                            needDictPatch -> "补全中文分词词典"
+                                            else -> "下载高清语音引擎"
+                                        }
+                                    )
+                                }
+                                if (packBytes > 0L) {
+                                    TextButton(onClick = { pendingDelete = true }) {
+                                        Text("清理残留", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "离线语音包仅保存在本软件私有缓存目录中，不生成外部物理文件夹；可在「清理缓存」中统一清空。",
+                        "模型保存在软件私有缓存内（不建手机外部文件夹），可在「清理缓存」中统一清空。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -106,11 +227,9 @@ fun HearBookVoicePacksScreen() {
         }
 
         items(TtsModels.all, key = { it.id }) { m ->
-            val ready = remember(m.id, gen) { TtsModelStorage.isModelReady(context, m.id) }
-            val diskBytes = remember(m.id, gen) { TtsModelStorage.modelBytes(context, m.id) }
-            val dl = progressMap[m.id]
-            val isCurrent = TtsModels.normalizeId(voice.modelId) == m.id
             val isSystem = m.id == TtsModels.SYSTEM
+            val usable = isSystem || packReady
+            val isCurrent = currentModelId == m.id
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -137,13 +256,13 @@ fun HearBookVoicePacksScreen() {
                             val tag = when {
                                 isCurrent -> "当前使用中"
                                 isSystem -> "系统自带 · 免下载"
-                                ready -> "已下载 · %.1f MB".format(diskBytes / 1024f / 1024f)
-                                else -> "未下载 · 约 ${m.sizeMb} MB"
+                                usable -> "已解锁 · 可直接使用"
+                                else -> "需先下载上方高清语音引擎包"
                             }
                             Text(
                                 tag,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isCurrent || ready) MaterialTheme.colorScheme.primary
+                                color = if (isCurrent || usable) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -158,82 +277,29 @@ fun HearBookVoicePacksScreen() {
                         )
                     }
 
-                    if (dl != null) {
-                        Spacer(Modifier.height(10.dp))
-                        if (dl.downloading) {
-                            LinearProgressIndicator(
-                                progress = { dl.fraction },
-                                modifier = Modifier.fillMaxWidth().height(4.dp),
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            val pct = (dl.fraction * 100).toInt()
-                            Text(
-                                "正在下载 $pct% · ${dl.currentFile.substringAfterLast('/')}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                            )
-                        } else if (!dl.error.isNullOrEmpty()) {
-                            Text(
-                                dl.error!!,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-
                     Spacer(Modifier.height(10.dp))
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (isSystem || ready) {
+                        if (usable) {
                             if (!isCurrent) {
                                 Button(
                                     onClick = {
-                                        val firstVoice = if (isSystem) 0 else m.voices.firstOrNull()?.id ?: 0
+                                        val firstVoice = if (isSystem) 0 else TtsModels.defaultVoiceId(m.id)
                                         vm.setVoice(m.id, firstVoice, -1)
                                     },
                                 ) { Text("设为当前") }
                             } else {
                                 OutlinedButton(onClick = {}, enabled = false) { Text("正在使用") }
                             }
-                            if (!isSystem) {
-                                TextButton(onClick = { pendingDelete = m.id }) {
-                                    Icon(
-                                        Icons.Rounded.Delete,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("移除模型", color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        } else if (dl?.downloading == true) {
-                            OutlinedButton(
-                                onClick = {
-                                    jobs.remove(m.id)?.cancel()
-                                }
-                            ) { Text("取消下载") }
                         } else {
-                            Button(
-                                onClick = {
-                                    jobs[m.id]?.cancel()
-                                    jobs[m.id] = scope.launch {
-                                        val res = TtsModelStorage.downloadModel(context, m.id, mirrorBase)
-                                        if (res.isSuccess) {
-                                            val firstVoice = m.voices.firstOrNull()?.id ?: 0
-                                            vm.setVoice(m.id, firstVoice, -1)
-                                        }
-                                        jobs.remove(m.id)
-                                    }
-                                }
+                            OutlinedButton(
+                                enabled = packDl?.downloading != true,
+                                onClick = { startDownloadPack() },
                             ) {
-                                Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (dl?.error != null) "断点续传" else "下载语音包")
+                                Text(if (packDl?.downloading == true) "上方正在下载引擎…" else "去下载引擎以启用")
                             }
                         }
                     }
@@ -242,21 +308,21 @@ fun HearBookVoicePacksScreen() {
         }
     }
 
-    val delId = pendingDelete
-    if (delId != null) {
-        val info = TtsModels.byId(delId)
+    if (pendingDelete) {
         HearConfirmDialog(
-            title = "移除「${info.name}」？",
-            message = "将从软件私有缓存删除该离线语音包（释放约 ${info.sizeMb} MB 空间），若当前正在使用则自动切回系统语音兜底。",
+            title = "移除高清离线语音包？",
+            message = "将从软件私有缓存删除高清语音权重与词典（女青/男青/多角色共用此包），若当前正在使用则自动切回系统语音兜底。",
             confirmText = "移除",
             onConfirm = {
-                pendingDelete = null
-                if (TtsModels.normalizeId(voice.modelId) == delId) {
+                pendingDelete = false
+                packJob?.cancel()
+                packJob = null
+                TtsModelStorage.deleteModel(context, packId)
+                if (currentModelId != TtsModels.SYSTEM) {
                     vm.setVoice(TtsModels.SYSTEM, 0, -1)
                 }
-                TtsModelStorage.deleteModel(context, delId)
             },
-            onDismiss = { pendingDelete = null },
+            onDismiss = { pendingDelete = false },
         )
     }
 }

@@ -72,6 +72,7 @@ fun HearBookLogScreen() {
         scope.launch {
             loading = true
             val (fileLines, crash) = withContext(Dispatchers.IO) {
+                AppLog.pruneIfNeeded(ctx)
                 val f = runCatching { AppLog.file(ctx).readLines() }.getOrDefault(emptyList())
                 val c = runCatching {
                     File(ctx.filesDir, CrashHandler.CRASH_LAST)

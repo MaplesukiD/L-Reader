@@ -27,6 +27,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -36,10 +39,12 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -74,12 +79,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -159,6 +171,15 @@ fun ReaderDrawer(
     script: String,
     onScript: (String) -> Unit,
     statusText: String = "",
+    bgTexture: Int = 0,
+    onBgTexture: (Int) -> Unit = {},
+    textureOpacity: Int = 55,
+    onTextureOpacity: (Int) -> Unit = {},
+    bgImagePath: String = "",
+    onPickBgImage: () -> Unit = {},
+    onClearBgImage: () -> Unit = {},
+    bgOpacity: Int = 25,
+    onBgOpacity: (Int) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -228,6 +249,15 @@ fun ReaderDrawer(
             script = script,
             onScript = onScript,
             statusText = statusText,
+            bgTexture = bgTexture,
+            onBgTexture = onBgTexture,
+            textureOpacity = textureOpacity,
+            onTextureOpacity = onTextureOpacity,
+            bgImagePath = bgImagePath,
+            onPickBgImage = onPickBgImage,
+            onClearBgImage = onClearBgImage,
+            bgOpacity = bgOpacity,
+            onBgOpacity = onBgOpacity,
         )
     }
 }
@@ -294,8 +324,17 @@ internal fun ReaderDrawerContent(
     script: String,
     onScript: (String) -> Unit,
     statusText: String = "",
+    bgTexture: Int = 0,
+    onBgTexture: (Int) -> Unit = {},
+    textureOpacity: Int = 55,
+    onTextureOpacity: (Int) -> Unit = {},
+    bgImagePath: String = "",
+    onPickBgImage: () -> Unit = {},
+    onClearBgImage: () -> Unit = {},
+    bgOpacity: Int = 25,
+    onBgOpacity: (Int) -> Unit = {},
 ) {
-    // 1 = 主面板（唯一进度条 + 听书卡），2 = 排版设置面板
+    // 1 = 主面板（唯一进度条），2 = 排版设置面板
     var stage by remember { mutableStateOf(1) }
     androidx.activity.compose.BackHandler(enabled = stage == 2) {
         stage = 1
@@ -307,29 +346,6 @@ internal fun ReaderDrawerContent(
             .navigationBarsPadding()
     ) {
         if (stage == 1) {
-            ModeSwitcherBar(
-                hearMode = hearMode,
-                onSelectHear = onHearMode,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
-            )
-            if (hearMode) {
-                DrawerPlayerBlock(
-                    playing = playing,
-                    speed = speed,
-                    sleepLabel = sleepLabel,
-                    play = play,
-                    positionMs = positionMs,
-                    statusText = statusText,
-                    onTogglePlay = onTogglePlay,
-                    onPrev = onPrevChapter,
-                    onNext = onNextChapter,
-                    onPrevSentence = onPrevSentence,
-                    onNextSentence = onNextSentence,
-                    onSpeed = onSpeed,
-                    onSleepNext = onSleepNext,
-                )
-            }
-
             ReaderProgressBar(
                 chapter = chapter,
                 chapterTitles = chapterTitles,
@@ -339,7 +355,7 @@ internal fun ReaderDrawerContent(
                 onBookScrubEnd = onBookScrubEnd,
                 onPrevChapter = { if (chapter > 0) onSeekChapter(chapter - 1) },
                 onNextChapter = { if (chapter + 1 < chapterTitles.size) onSeekChapter(chapter + 1) },
-                modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+                modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
             )
         } else {
             SettingsLayer(
@@ -374,6 +390,15 @@ internal fun ReaderDrawerContent(
                 onFullscreen = onFullscreen,
                 script = script,
                 onScript = onScript,
+                bgTexture = bgTexture,
+                onBgTexture = onBgTexture,
+                textureOpacity = textureOpacity,
+                onTextureOpacity = onTextureOpacity,
+                bgImagePath = bgImagePath,
+                onPickBgImage = onPickBgImage,
+                onClearBgImage = onClearBgImage,
+                bgOpacity = bgOpacity,
+                onBgOpacity = onBgOpacity,
             )
         }
 
@@ -386,72 +411,6 @@ internal fun ReaderDrawerContent(
             onNight = onNightToggle,
             onSwitchMode = { onHearMode(!hearMode) },
             onToggleSettings = { stage = if (stage == 2) 1 else 2 },
-        )
-    }
-}
-
-/** 阅读模式 / 听书模式 互斥切换栏：明确表达两种对等模式，而不是单一开关 */
-@Composable
-private fun ModeSwitcherBar(
-    hearMode: Boolean,
-    onSelectHear: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            ModeTab(
-                label = "阅读模式",
-                icon = Icons.AutoMirrored.Rounded.MenuBook,
-                selected = !hearMode,
-                onClick = { if (hearMode) onSelectHear(false) },
-                modifier = Modifier.weight(1f),
-            )
-            ModeTab(
-                label = "听书模式",
-                icon = Icons.Rounded.Headphones,
-                selected = hearMode,
-                onClick = { if (!hearMode) onSelectHear(true) },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ModeTab(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-    Row(
-        modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
-            .clickable(onClickLabel = label, role = Role.Tab, onClick = onClick)
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = fg,
         )
     }
 }
@@ -560,6 +519,15 @@ private fun SettingsLayer(
     onOrientation: (Int) -> Unit,
     fullscreen: Boolean,
     onFullscreen: (Boolean) -> Unit,
+    bgTexture: Int = 0,
+    onBgTexture: (Int) -> Unit = {},
+    textureOpacity: Int = 55,
+    onTextureOpacity: (Int) -> Unit = {},
+    bgImagePath: String = "",
+    onPickBgImage: () -> Unit = {},
+    onClearBgImage: () -> Unit = {},
+    bgOpacity: Int = 25,
+    onBgOpacity: (Int) -> Unit = {},
 ) {
     var fontDialog by remember { mutableStateOf(false) }
 
@@ -571,46 +539,52 @@ private fun SettingsLayer(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 排版数值：每项一行，留足呼吸空间不挤压
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            StepperRow(
+        // 排版数值：支持整数直接输入 + 快速加减，非法/超限数字不入参
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            NumericInputRow(
                 label = "字号",
-                valueText = "$fontSize",
-                canDec = fontSize > AppSettings.FONT_MIN,
-                canInc = fontSize < AppSettings.FONT_MAX,
-                onDec = { onFontSize((fontSize - 1).coerceIn(AppSettings.FONT_MIN, AppSettings.FONT_MAX)) },
-                onInc = { onFontSize((fontSize + 1).coerceIn(AppSettings.FONT_MIN, AppSettings.FONT_MAX)) },
+                value = fontSize,
+                min = AppSettings.FONT_MIN,
+                max = AppSettings.FONT_MAX,
+                step = 1,
+                unit = "sp",
+                onCommit = onFontSize,
             )
-            StepperRow(
+            NumericInputRow(
                 label = "行距",
-                valueText = "$lineHeight",
-                canDec = lineHeight > AppSettings.LINE_MIN,
-                canInc = lineHeight < AppSettings.LINE_MAX,
-                onDec = { onLineHeight((lineHeight - 1).coerceIn(AppSettings.LINE_MIN, AppSettings.LINE_MAX)) },
-                onInc = { onLineHeight((lineHeight + 1).coerceIn(AppSettings.LINE_MIN, AppSettings.LINE_MAX)) },
+                value = lineHeight,
+                min = AppSettings.LINE_MIN,
+                max = AppSettings.LINE_MAX,
+                step = 1,
+                unit = "sp",
+                onCommit = onLineHeight,
             )
-            StepperRow(
+            NumericInputRow(
                 label = "段距",
-                valueText = "$paraGap",
-                canDec = paraGap > 0,
-                canInc = paraGap < 40,
-                onDec = { onParaGap((paraGap - 2).coerceIn(0, 40)) },
-                onInc = { onParaGap((paraGap + 2).coerceIn(0, 40)) },
+                value = paraGap,
+                min = 0,
+                max = 40,
+                step = 2,
+                unit = "dp",
+                onCommit = onParaGap,
             )
         }
 
-        // 阅读主题：真实色卡预览
+        // 1) 阅读背景（仅决定底色，不带透明度）
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("背景主题", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("阅读背景", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 READ_THEMES.forEachIndexed { i, palette ->
                     val selected = themeIdx == i
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = palette.bg,
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
+                            .width(68.dp)
+                            .height(42.dp)
                             .border(
                                 width = if (selected) 2.dp else 1.dp,
                                 color = if (selected) MaterialTheme.colorScheme.primary
@@ -626,10 +600,75 @@ private fun SettingsLayer(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.text,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
+            }
+        }
+
+        // 2) 书籍质感（独立于背景颜色，自由组合，支持独立透明度）
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("书籍质感", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                READ_BG_TEXTURES.forEachIndexed { idx, texName ->
+                    FilterChip(
+                        selected = bgTexture == idx,
+                        onClick = { onBgTexture(idx) },
+                        label = { Text(texName) },
+                    )
+                }
+            }
+            if (bgTexture > 0) {
+                OpacitySliderRow(
+                    label = "质感透明度",
+                    value = textureOpacity,
+                    min = 5,
+                    max = 100,
+                    onChange = onTextureOpacity,
+                )
+            }
+        }
+
+        // 3) 自定义背景图（独立成项，兼具背景与质感）
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("自定义背景图", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = bgImagePath.isNotEmpty(),
+                    onClick = onPickBgImage,
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text(if (bgImagePath.isNotEmpty()) "更换图片" else "选择图片") },
+                )
+                if (bgImagePath.isNotEmpty()) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onClearBgImage,
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        label = { Text("清除图片") },
+                    )
+                }
+            }
+            if (bgImagePath.isNotEmpty()) {
+                OpacitySliderRow(
+                    label = "图片透明度",
+                    value = bgOpacity,
+                    min = 5,
+                    max = 95,
+                    onChange = onBgOpacity,
+                )
             }
         }
 
@@ -812,36 +851,137 @@ private fun SettingsLayer(
 }
 
 @Composable
-private fun StepperRow(
+private fun OpacitySliderRow(
     label: String,
-    valueText: String,
-    canDec: Boolean,
-    canInc: Boolean,
-    onDec: () -> Unit,
-    onInc: () -> Unit,
+    value: Int,
+    min: Int,
+    max: Int,
+    onChange: (Int) -> Unit,
 ) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(10.dp))
+        Slider(
+            value = value / 100f,
+            onValueChange = { f -> onChange((f * 100f).roundToInt().coerceIn(min, max)) },
+            valueRange = (min / 100f)..(max / 100f),
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "$value%",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun NumericInputRow(
+    label: String,
+    value: Int,
+    min: Int,
+    max: Int,
+    step: Int,
+    unit: String,
+    onCommit: (Int) -> Unit,
+) {
+    var raw by remember(value) { mutableStateOf(value.toString()) }
+    val focusManager = LocalFocusManager.current
+    val parsed = raw.toIntOrNull()
+    val isValid = parsed != null && parsed in min..max
+
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "$min–$max $unit",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         FilledTonalIconButton(
-            onClick = onDec,
-            enabled = canDec,
-            modifier = Modifier.size(36.dp),
+            onClick = {
+                focusManager.clearFocus()
+                onCommit((value - step).coerceIn(min, max))
+            },
+            enabled = value > min,
+            modifier = Modifier.size(34.dp),
         ) {
             Icon(Icons.Rounded.Remove, contentDescription = "减小$label", modifier = Modifier.size(18.dp))
         }
-        Text(
-            valueText,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .width(64.dp)
+                .height(34.dp)
+                .border(
+                    width = 1.dp,
+                    color = if (isValid || raw.isEmpty()) MaterialTheme.colorScheme.outline
+                    else MaterialTheme.colorScheme.error,
+                    shape = RoundedCornerShape(8.dp),
+                )
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+                .padding(horizontal = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicTextField(
+                value = raw,
+                onValueChange = { next ->
+                    // 仅接受整数数字输入；非法或越界字符不入参
+                    if (next.isEmpty() || (next.length <= 3 && next.all { it.isDigit() })) {
+                        raw = next
+                        val n = next.toIntOrNull()
+                        if (n != null && n in min..max) {
+                            onCommit(n)
+                        }
+                    }
+                },
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = if (isValid || raw.isEmpty()) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.error,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        val n = raw.toIntOrNull()
+                        if (n != null && n in min..max) onCommit(n) else raw = value.toString()
+                        focusManager.clearFocus()
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { st ->
+                        if (!st.isFocused) {
+                            val n = raw.toIntOrNull()
+                            if (n == null || n !in min..max) raw = value.toString()
+                        }
+                    },
+            )
+        }
+        Spacer(Modifier.width(8.dp))
         FilledTonalIconButton(
-            onClick = onInc,
-            enabled = canInc,
-            modifier = Modifier.size(36.dp),
+            onClick = {
+                focusManager.clearFocus()
+                onCommit((value + step).coerceIn(min, max))
+            },
+            enabled = value < max,
+            modifier = Modifier.size(34.dp),
         ) {
             Icon(Icons.Rounded.Add, contentDescription = "增大$label", modifier = Modifier.size(18.dp))
         }
@@ -873,188 +1013,6 @@ private fun DrawerSwitchRow(
         }
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-/** 抽屉里的听书控制卡片：状态指示 + 紧凑播控按钮 + 倍速/睡眠胶囊（不再叠放第二根大滑块） */
-@Composable
-private fun DrawerPlayerBlock(
-    playing: Boolean,
-    speed: Float,
-    sleepLabel: String,
-    play: HearBookSession.PlayState,
-    positionMs: Int,
-    statusText: String,
-    onTogglePlay: () -> Unit,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onPrevSentence: () -> Unit,
-    onNextSentence: () -> Unit,
-    onSpeed: (Float) -> Unit,
-    onSleepNext: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            val total = play.totalGroups
-            if (play.preparing) {
-                Text(
-                    statusText.ifEmpty { "正在加载语音与生成音频…" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
-                Spacer(Modifier.height(8.dp))
-            } else if (total > 0 && play.readyGroups > 0) {
-                val curMs = (play.groupBaseMs + positionMs).coerceAtLeast(0)
-                val knownMs = play.knownMs.coerceAtLeast(1)
-                val audioFrac = (curMs.toFloat() / knownMs).coerceIn(0f, 1f)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        fmtMs(curMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (play.generated < total) "音频缓冲 ${play.generated * 100 / total}%"
-                        else "本章音频已就绪",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        fmtMs(play.knownMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { audioFrac },
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                )
-                Spacer(Modifier.height(8.dp))
-            } else if (statusText.isNotEmpty()) {
-                val isErr = statusText.contains("失败") || statusText.contains("出错") || statusText.contains("不可用")
-                Text(
-                    statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(6.dp))
-            }
-
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onPrev) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "上一章",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .clickable(
-                            onClickLabel = if (playing) "暂停" else "播放",
-                            role = Role.Button,
-                            onClick = onTogglePlay,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playing) "暂停" else "播放",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-                IconButton(onClick = onNext) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "下一章",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlayerPill(
-                    icon = Icons.Rounded.Speed,
-                    text = "${speed}x",
-                ) {
-                    val all = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
-                    val i = all.indexOfFirst { it == speed }.coerceAtLeast(0)
-                    onSpeed(all[(i + 1) % all.size])
-                }
-                Spacer(Modifier.width(12.dp))
-                PlayerPill(
-                    icon = Icons.Rounded.Bedtime,
-                    text = sleepLabel,
-                    onClick = onSleepNext,
-                )
-            }
-        }
-    }
-}
-
-/** 毫秒 -> mm:ss */
-private fun fmtMs(ms: Int): String {
-    val total = (ms / 1000).coerceAtLeast(0)
-    return "%02d:%02d".format(total / 60, total % 60)
-}
-
-@Composable
-private fun PlayerPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    text: String,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-    ) {
-        Row(
-            Modifier
-                .clickable(onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 

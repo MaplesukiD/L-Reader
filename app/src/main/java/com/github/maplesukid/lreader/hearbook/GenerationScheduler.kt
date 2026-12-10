@@ -103,7 +103,7 @@ class GenerationScheduler(
 
     fun cancelBatch() {
         taskQueue.cancelLowPriority()
-        deps.reportStatus("已停止批量（当前这组会做完）")
+        deps.reportStatus("已停止后台批量生成")
     }
 
     fun batchChapters(indices: List<Int>) {
@@ -116,7 +116,7 @@ class GenerationScheduler(
             return
         }
         if (!deps.engineReady) {
-            deps.reportStatus("本地引擎不可用（模型加载失败），暂时不能生成音频")
+            deps.reportStatus("请先在设置中下载离线语音包或切换系统语音")
             return
         }
         // 批量只生成，绝不自动出声
@@ -167,6 +167,7 @@ class GenerationScheduler(
         deps.player?.reset()
         playback.clearTasks()
         playback.resetSentence()
+        playback.jumpTargetSentence = null
         playback.pendingSeek = null
         playback.waitingNext = false
         playback.loaded = 0
@@ -177,6 +178,10 @@ class GenerationScheduler(
         readyCacheSet = emptySet()
         startsCache.clear()
         previewGroups.clear()
+        runCatching {
+            val bid = deps.bookId
+            if (bid.isNotEmpty()) File(deps.repo?.bookDir(bid), ".jump_tmp").deleteRecursively()
+        }
         playback.update { it.copy(generated = 0, readyGroups = playback.base, phase = HearBookSession.PlaybackPhase.Paused) }
     }
 
@@ -227,23 +232,27 @@ class GenerationScheduler(
     private fun onGroupReady(
         ch: Int, group: Int, file: File, durMs: Int,
         expectGen: Int, expectBook: String, expectSig: String,
+        tag: String = "",
+        advanceLoaded: Boolean = true,
     ) {
         if (ch != deps.curCh) return
         // 快速切书时旧书的合成回调可能晚到：gen/book/sig 任一变化都丢弃
         if (taskQueue.generation() != expectGen) return
         if (deps.bookId != expectBook || deps.sig != expectSig) return
-        // 播放列表从 playBase 开始连续追加，前面的组不占位。
-        // 列表是持久的：只往尾部续，乱序到达的丢弃（文件已落盘，开章时补齐）。
-        // 有首句预览占位的组：原地替换成整组文件，不断声。
-        if (group == playback.base + playback.loaded) {
+        if (tag == "T") {
             val key = HearBookPlayer.keyOf(expectBook, ch)
-            deps.player?.appendGenerated(key, group, file, playback.mediaMeta)
-            playback.loaded += 1
-            playback.ready = playback.base + playback.loaded
+            deps.player?.appendGenerated(key, group, file, playback.mediaMeta, tag = "T")
+        } else if (group == playback.base + playback.loaded) {
+            val key = HearBookPlayer.keyOf(expectBook, ch)
+            deps.player?.appendGenerated(key, group, file, playback.mediaMeta, tag = tag)
+            if (advanceLoaded) {
+                playback.loaded += 1
+                playback.ready = playback.base + playback.loaded
+            }
         }
         val durations = playback.durations.toMutableList()
         if (group < durations.size) {
-            durations[group] = durMs
+            durations[group] = if (tag == "T") (durations[group] + durMs) else durMs
             playback.durations = durations
         }
         playback.update { st ->
@@ -259,15 +268,37 @@ class GenerationScheduler(
             deps.player?.seekInGroup(want.first - playback.base, want.second.toLong())
             deps.player?.play()
             deps.ensurePlaybackService()
-            playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
-            deps.reportStatus("在播：第 ${want.first + 1}/${deps.curRanges.size} 组")
-        } else if (playback.waitingNext) {
+            playback.update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
+            deps.reportStatus("正在播放")
+        } else if (playback.waitingNext && tag != "T") {
             playback.waitingNext = false
             deps.player?.seekToGroup(playback.loaded - 1)
             deps.player?.play()
             deps.ensurePlaybackService()
-            playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
+            playback.update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
+        } else {
+            playback.update { st ->
+                if (st.phase == HearBookSession.PlaybackPhase.Preparing) {
+                    st.copy(phase = if (st.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused)
+                } else st
+            }
         }
+    }
+
+    /** 跳转起点未缓存时，优先切出 14–26 字起头完整子句秒级开播，为后续尾包预留足够合成时间 */
+    private fun cutJumpLead(text: String): Pair<String, String> {
+        if (text.length <= 28) return text to ""
+        val cuts = "。！？；，、,.!?;："
+        for (idx in 9 until minOf(28, text.length)) {
+            if (text[idx] in cuts) {
+                val lead = text.substring(0, idx + 1)
+                val tail = text.substring(idx + 1)
+                return if (tail.length <= 6) text to "" else lead to tail
+            }
+        }
+        val lead = text.substring(0, 22)
+        val tail = text.substring(22)
+        return if (tail.length <= 6) text to "" else lead to tail
     }
 
     private suspend fun runChapter(ch: Int, req: AudioTaskManager.Req) {
@@ -324,7 +355,7 @@ class GenerationScheduler(
                 if (taskQueue.shouldAbort(myGen, ch, i)) {
                     HearBookLog.warn(
                         "合成",
-                        "第${ch + 1}章 中断于组${i + 1}/$total，已完成 $haveAudio 组"
+                        "第${ch + 1}章 中断于第 ${i + 1}/$total 段，已完成 $haveAudio 段"
                     )
                     if (metas.isNotEmpty()) r.writeGroups(bid, ch, metas, bucket)
                     playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.QUEUED)
@@ -342,10 +373,66 @@ class GenerationScheduler(
                 val chars = range.sumOf { sentences.getOrNull(it)?.length ?: 0 }
                 val exists = AudioCodec.isReadable(resolved)
 
-                // 跳段：用户从第 startFrom 组开始听，前面的组不生成；占位保持下标对齐
+                // 跳段：用户从第 startFrom 段开始听，前面的段不生成；占位保持下标对齐
                 if (!exists && i < startFrom) {
                     metas.add(GroupMeta(i, range.first, range.last, chars, 0))
                     continue
+                }
+
+                // 跳转目标未缓存：先合成 10–20 字起头极速开播，再无缝补齐该段余文（不污染持久整段缓存）
+                val jt = playback.jumpTargetSentence
+                if (!exists && i == startFrom && jt != null && jt.first == bid && jt.second == ch && jt.third in range) {
+                    playback.jumpTargetSentence = null
+                    val startSent = jt.third
+                    val textFromS = (startSent..range.last).joinToString("") { sentences.getOrNull(it) ?: "" }
+                    if (textFromS.isNotBlank()) {
+                        val (leadText, tailText) = cutJumpLead(textFromS)
+                        val tmpDir = File(r.bookDir(bid), ".jump_tmp").apply {
+                            runCatching { deleteRecursively() }
+                            mkdirs()
+                        }
+                        val leadOut = File(tmpDir, "${ch}_${i}_L.m4a")
+                        val relOffsets = IntArray((range.last - startSent + 1) + 1)
+                        for (idx in startSent..range.last) {
+                            val k = idx - startSent
+                            relOffsets[k + 1] = relOffsets[k] + (sentences.getOrNull(idx)?.length ?: 0)
+                        }
+                        val durL = t.synthesizeTo(leadText, leadOut)
+                        val leadActual = leadOut.takeIf { it.isFile }
+                            ?: File(tmpDir, "${ch}_${i}_L.wav")
+                        if (taskQueue.generation() != myGen) {
+                            runCatching { leadActual.delete() }
+                            return
+                        }
+                        playback.jumpSlice = PlaybackController.JumpSlice(
+                            bookId = bid,
+                            chapter = ch,
+                            group = i,
+                            startSentence = startSent,
+                            endSentence = range.last,
+                            leadChars = leadText.length,
+                            tailChars = tailText.length,
+                            leadDurMs = durL,
+                            tailDurMs = 0,
+                            relCharOffsets = relOffsets,
+                        )
+                        onGroupReady(ch, i, leadActual, durL, myGen, bid, mySig, tag = "L")
+
+                        if (tailText.isNotEmpty() && !taskQueue.shouldAbort(myGen, ch, i)) {
+                            val tailOut = File(tmpDir, "${ch}_${i}_T.m4a")
+                            val durT = t.synthesizeTo(tailText, tailOut)
+                            val tailActual = tailOut.takeIf { it.isFile }
+                                ?: File(tmpDir, "${ch}_${i}_T.wav")
+                            if (taskQueue.generation() != myGen) {
+                                runCatching { tailActual.delete() }
+                                return
+                            }
+                            playback.jumpSlice = playback.jumpSlice?.copy(tailDurMs = durT)
+                            onGroupReady(ch, i, tailActual, durT, myGen, bid, mySig, tag = "T", advanceLoaded = false)
+                        }
+                        metas.add(GroupMeta(i, range.first, range.last, chars, 0))
+                        continue
+                    }
                 }
 
                 val t0 = SystemClock.elapsedRealtime()
@@ -353,14 +440,14 @@ class GenerationScheduler(
                 val durMs: Int = if (exists) {
                     saved?.getOrNull(i)?.durMs?.takeIf { it > 0 }
                         ?: AudioCodec.durationMsOf(resolved).also {
-                            if (it <= 0) HearBookLog.warn("合成", "第${ch + 1}章 组${i + 1} 音频头异常，已按缺失处理")
+                            if (it <= 0) HearBookLog.warn("合成", "第${ch + 1}章 第${i + 1}段 音频头异常，已按缺失处理")
                         }
                 } else if (text.isBlank()) {
                     val sil = File(targetFile.parentFile, "${targetFile.nameWithoutExtension}.wav")
                     WavUtils.writeSilence(sil, t.sampleRate, 250)
                     250
                 } else {
-                    HearBookLog.info("合成", "第${ch + 1}章 组${i + 1}/$total ${chars}字 开始…")
+                    HearBookLog.info("合成", "第${ch + 1}章 片段 ${i + 1}/$total（${chars}字）开始…")
                     t.synthesizeTo(text, targetFile)
                 }
                 val file = if (exists) resolved else r.resolvedGroupFile(bid, ch, i, bucket)
@@ -373,7 +460,7 @@ class GenerationScheduler(
                     startsCache.invalidate(bid, ch)
                     HearBookLog.info(
                         "合成",
-                        "第${ch + 1}章 组${i + 1}/$total ${chars}字 " +
+                        "第${ch + 1}章 片段 ${i + 1}/$total（${chars}字）" +
                             "${SystemClock.elapsedRealtime() - t0}ms"
                     )
                 }
@@ -419,7 +506,7 @@ class GenerationScheduler(
             }
             HearBookLog.info(
                 "合成",
-                "第${ch + 1}章 收尾 ${haveAudio}/$total 组，" +
+                "第${ch + 1}章 完成 ${haveAudio}/$total 段，" +
                     "共 ${SystemClock.elapsedRealtime() - chapterT0}ms"
             )
             // 每章生成完都做一次池维护（原来只对当前章做，批量生成时永远不淘汰）
@@ -427,9 +514,17 @@ class GenerationScheduler(
         } catch (e: CancellationException) {
             if (taskQueue.generation() == myGen) {
                 playback.retainOnlyReady()
+                if (ch == deps.curCh) {
+                    playback.update {
+                        if (it.phase == HearBookSession.PlaybackPhase.Preparing ||
+                            it.phase == HearBookSession.PlaybackPhase.WaitingAudio
+                        ) it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused)
+                        else it
+                    }
+                }
             }
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // 任务已作废（取消导致的 Cancelled 错误）：不是失败，直接退
             if (taskQueue.generation() != myGen) return
             if (e is HearBookTtsException && e.error == TtsError.Cancelled) return

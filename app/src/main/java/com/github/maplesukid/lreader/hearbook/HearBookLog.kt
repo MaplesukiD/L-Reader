@@ -28,14 +28,23 @@ object HearBookLog {
 
     private const val MAX = 300
 
+    private val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+
+    private fun dayOf(time: Long): String = synchronized(dayFmt) { dayFmt.format(Date(time)) }
+
     private val _entries = MutableStateFlow<List<Entry>>(emptyList())
 
     /** 新的在最前面 */
     val entries: StateFlow<List<Entry>> = _entries
 
     fun add(level: Level, tag: String, message: String) {
-        val e = Entry(System.currentTimeMillis(), level, tag, message)
-        _entries.update { list -> (listOf(e) + list).take(MAX) }
+        val now = System.currentTimeMillis()
+        val today = dayOf(now)
+        val e = Entry(now, level, tag, message)
+        _entries.update { list ->
+            val retained = list.filter { it.level == Level.ERROR || dayOf(it.time) == today }
+            (listOf(e) + retained).take(MAX)
+        }
         // 同步写一份给 Timber（logcat + 环形文件）：日志页照旧读内存，这里只管落盘
         when (level) {
             Level.INFO -> Timber.tag(tag.ifBlank { "HearBook" }).i(message)

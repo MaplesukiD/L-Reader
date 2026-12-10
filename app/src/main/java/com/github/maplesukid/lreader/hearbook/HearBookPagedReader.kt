@@ -121,6 +121,11 @@ fun PagedReader(
     measurer: androidx.compose.ui.text.TextMeasurer,
     /** 分页视口尺寸（px）：上层拿去后台预分页其他章 */
     onViewport: (width: Float, height: Float) -> Unit = { _, _ -> },
+    bgTexture: Int = 0,
+    textureAlpha: Float = 0.55f,
+    bgBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+    bgAlpha: Float = 0.25f,
+    isNight: Boolean = false,
 ) {
     val vm: HearBookViewModel = viewModel()
     val paras = remember(paragraphs, sentences) {
@@ -465,71 +470,97 @@ fun PagedReader(
                         }
                     }
             ) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        // 必须有不透明背景：分页器会把相邻两页同时画出来
-                        .background(paletteBg)
-                        .padding(horizontal = horizontalPad, vertical = verticalPad)
+                Box(
+                    Modifier.fillMaxSize()
                 ) {
-                    // 章首页顶部显示章节标题（占过的预算已在分页时扣除）
-                    if (pageIndex == 0 && chapterTitle.isNotBlank()) {
-                        androidx.compose.material3.Text(
-                            text = chapterTitle,
-                            style = titleStyle,
-                            color = textColor,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = (paraGap / 2).dp),
+                    ReaderBackgroundSurface(
+                        bgColor = paletteBg,
+                        bgTexture = bgTexture,
+                        textureAlpha = textureAlpha,
+                        bgBitmap = bgBitmap,
+                        bgAlpha = bgAlpha,
+                        isNight = isNight,
+                    )
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = horizontalPad, vertical = verticalPad)
+                    ) {
+                        // 章首页顶部显示章节标题（占过的预算已在分页时扣除）
+                        if (pageIndex == 0 && chapterTitle.isNotBlank()) {
+                            androidx.compose.material3.Text(
+                                text = chapterTitle,
+                                style = titleStyle,
+                                color = textColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = (paraGap / 2).dp),
+                            )
+                        }
+                        renderPageParagraphs(
+                            pageSpans = indices,
+                            allSentences = sentences,
+                            paras = paras,
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            fontFamily = fontFamily,
+                            textColor = textColor,
+                            highlightColor = highlightColor,
+                            playingHere = playingHere,
+                            curSentence = curSentence,
+                            screenPx = screenPx,
+                            paraGap = paraGap,
+                            onCenterTap = onCenterTap,
+                            onPrevPage = { goPage.value(-1) },
+                            onNextPage = { goPage.value(1) },
+                            onLongPress = onLongPress,
+                            annotSegmentsByPara = annotSegmentsByPara,
+                            selPartsByPara = selPartsByPara,
+                            selStyle = selStyle,
+                            onBlockLayout = { pi, block ->
+                                val pageMap = pageBlockLayouts.getOrPut(pageIndex) { HashMap() }
+                                pageMap[pi] = block
+                                if (pageIndex == pagerState.currentPage && !pagerState.isScrollInProgress) {
+                                    onBlockLayout(pi, block)
+                                }
+                            },
                         )
                     }
-                    renderPageParagraphs(
-                    pageSpans = indices,
-                    allSentences = sentences,
-                    paras = paras,
-                    fontSize = fontSize,
-                    lineHeight = lineHeight,
-                    fontFamily = fontFamily,
-                    textColor = textColor,
-                    highlightColor = highlightColor,
-                    playingHere = playingHere,
-                    curSentence = curSentence,
-                    screenPx = screenPx,
-                    paraGap = paraGap,
-                    onCenterTap = onCenterTap,
-                    onPrevPage = { goPage.value(-1) },
-                    onNextPage = { goPage.value(1) },
-                    onLongPress = onLongPress,
-                    annotSegmentsByPara = annotSegmentsByPara,
-                    selPartsByPara = selPartsByPara,
-                    selStyle = selStyle,
-                    onBlockLayout = { pi, block ->
-                        val pageMap = pageBlockLayouts.getOrPut(pageIndex) { HashMap() }
-                        pageMap[pi] = block
-                        if (pageIndex == pagerState.currentPage && !pagerState.isScrollInProgress) {
-                            onBlockLayout(pi, block)
-                        }
-                    },
-                )
-                }
-                // 覆盖模式：正在被拉走的那一页，右边缘留一道很淡的投影
-                if (pageMode == 1 && pageIndex < pages.lastIndex) {
-                    Box(
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .width(10.dp)
-                            .graphicsLayer {
-                                val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                                val d = pageIndex - scrollPos
-                                alpha = if (d < 0f && d > -1f) 1f else 0f
-                            }
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color.Black.copy(alpha = 0.10f), Color.Transparent)
+                    // 覆盖模式底层渐亮遮罩：被压在下面的新页随上方页滑走由微暗自然亮起
+                    if (pageMode == 1 && pageIndex > 0) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                                    val d = (pageIndex - scrollPos).coerceIn(0f, 1f)
+                                    alpha = d * 0.12f
+                                }
+                                .background(Color.Black)
+                        )
+                    }
+                    // 覆盖模式顶层书页边缘光影：细纸边亮线 + 柔和多层投影，翻页质感更立体
+                    if (pageMode == 1 && pageIndex < pages.lastIndex) {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(22.dp)
+                                .graphicsLayer {
+                                    val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                                    val d = pageIndex - scrollPos
+                                    alpha = if (d < -0.005f && d > -1f) 1f else 0f
+                                }
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.55f to Color.Black.copy(alpha = 0.05f),
+                                        0.92f to Color.Black.copy(alpha = 0.16f),
+                                        1.0f to Color.Black.copy(alpha = 0.24f),
+                                    )
                                 )
-                            )
-                    )
+                        )
+                    }
                 }
             }
         }
