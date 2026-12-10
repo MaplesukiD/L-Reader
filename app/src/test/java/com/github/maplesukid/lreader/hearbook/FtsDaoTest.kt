@@ -14,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.github.maplesukid.lreader.hearbook.data.TxtParser
 
 /**
  * FTS 全文索引：中文子串能搜到、标题行能搜到、按章隔离、limit 生效。

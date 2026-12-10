@@ -13,7 +13,7 @@ import coil3.annotation.DelicateCoilApi
 import coil3.request.crossfade
 import com.github.maplesukid.compose.widgets.AsyncCircleImageSettings
 import com.github.maplesukid.database.hearbook.HearBookDatabase
-import com.github.maplesukid.lreader.hearbook.HearBookSession
+import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -37,7 +37,7 @@ class App : Application() {
         super.onCreate()
         instance = this
         // 日志后端先装好：后面的初始化日志都要落盘
-        com.github.maplesukid.lreader.hearbook.AppLog.init(this)
+        com.github.maplesukid.lreader.hearbook.data.AppLog.init(this)
         CrashHandler(this)
 
         // debug 才开：主线程 IO/网络、泄漏的 closeable 全记 logcat。
@@ -61,7 +61,7 @@ class App : Application() {
         // 一期不兼容旧数据：一次性清掉旧的 systts.db 与文件时代的 hearbook 目录
         // 上次进程被杀留下的半成品导入（chapterCount == 0）在这里清掉
         GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { com.github.maplesukid.lreader.hearbook.AppSettings.get(this@App) }
+            runCatching { com.github.maplesukid.lreader.hearbook.data.AppSettings.get(this@App) }
             runCatching { HearBookDatabase.get(this@App).dao().cleanupIncompleteImports() }
         }
 

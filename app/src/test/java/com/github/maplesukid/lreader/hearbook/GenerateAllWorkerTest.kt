@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.github.maplesukid.lreader.hearbook.audio.GenerateAllWorker
 
 /**
  * 整本生成 worker 的纯决策逻辑：不碰 WorkManager/Android，用普通 JUnit 覆盖。

@@ -40,6 +40,23 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import splitties.init.injectAsAppCtx
 import java.io.File
+import com.github.maplesukid.lreader.hearbook.ui.BatchImportActions
+import com.github.maplesukid.lreader.hearbook.ui.BatchImportBody
+import com.github.maplesukid.lreader.hearbook.ui.BatchImportTitle
+import com.github.maplesukid.lreader.hearbook.data.BatchQueue
+import com.github.maplesukid.lreader.hearbook.data.BookMeta
+import com.github.maplesukid.lreader.hearbook.data.ChapterMeta
+import com.github.maplesukid.lreader.hearbook.ui.ChapterPane
+import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
+import com.github.maplesukid.lreader.hearbook.data.ImportPlanChapter
+import com.github.maplesukid.lreader.hearbook.data.ImportPreview
+import com.github.maplesukid.lreader.hearbook.ui.ImportPreviewBody
+import com.github.maplesukid.lreader.hearbook.ui.ImportPreviewTitle
+import com.github.maplesukid.lreader.hearbook.reader.PagedReader
+import com.github.maplesukid.lreader.hearbook.reader.ReaderDrawerActions
+import com.github.maplesukid.lreader.hearbook.reader.ReaderDrawerContent
+import com.github.maplesukid.lreader.hearbook.reader.ReaderDrawerState
+import com.github.maplesukid.lreader.hearbook.data.TxtParser
 
 /**
  * 关键屏截图对比（Roborazzi + Robolectric，不用真机）：

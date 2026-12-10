@@ -3,6 +3,7 @@ package com.github.maplesukid.lreader.hearbook
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import com.github.maplesukid.lreader.hearbook.audio.HearBookPlayer
 
 /**
  * 播放列表条目 id：纯函数单测，不需要 Robolectric。

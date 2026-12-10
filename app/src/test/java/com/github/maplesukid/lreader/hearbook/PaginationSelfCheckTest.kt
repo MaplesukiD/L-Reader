@@ -16,6 +16,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.github.maplesukid.lreader.hearbook.reader.PageSpan
+import com.github.maplesukid.lreader.hearbook.reader.groupPageBlocks
+import com.github.maplesukid.lreader.hearbook.reader.paginate
+import com.github.maplesukid.lreader.hearbook.reader.paginateStyles
+import com.github.maplesukid.lreader.hearbook.reader.spanText
 
 /**
  * P1 分页自检：测量与渲染同源的不变量，用可运行的断言锁死。

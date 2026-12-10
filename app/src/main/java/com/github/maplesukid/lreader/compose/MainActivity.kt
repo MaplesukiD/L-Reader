@@ -15,7 +15,7 @@ import androidx.activity.viewModels
 import android.view.KeyEvent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.github.maplesukid.lreader.hearbook.HearBookViewModel
+import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable

@@ -62,18 +62,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.github.maplesukid.lreader.hearbook.HearBookSession
-import com.github.maplesukid.lreader.hearbook.HearBookViewModel
+import com.github.maplesukid.lreader.hearbook.session.HearBookSession
+import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.lreader.compose.settings.OtherSettingsScreen
-import com.github.maplesukid.lreader.hearbook.HearBookAudioScreen
-import com.github.maplesukid.lreader.hearbook.HearBookLogScreen
-import com.github.maplesukid.lreader.hearbook.HearBookQueueScreen
-import com.github.maplesukid.lreader.hearbook.HearBookScreen
-import com.github.maplesukid.lreader.hearbook.HearBookVoicePacksScreen
-import com.github.maplesukid.lreader.hearbook.ReplaceRuleScreen
-import com.github.maplesukid.lreader.hearbook.UnifiedListeningPill
-import com.github.maplesukid.lreader.hearbook.cycleSleepTimer
-import com.github.maplesukid.lreader.hearbook.sleepLabelOf
+import com.github.maplesukid.lreader.hearbook.ui.HearBookAudioScreen
+import com.github.maplesukid.lreader.hearbook.ui.HearBookLogScreen
+import com.github.maplesukid.lreader.hearbook.ui.HearBookQueueScreen
+import com.github.maplesukid.lreader.hearbook.ui.HearBookScreen
+import com.github.maplesukid.lreader.hearbook.ui.HearBookVoicePacksScreen
+import com.github.maplesukid.lreader.hearbook.ui.ReplaceRuleScreen
+import com.github.maplesukid.lreader.hearbook.ui.UnifiedListeningPill
+import com.github.maplesukid.lreader.hearbook.ui.cycleSleepTimer
+import com.github.maplesukid.lreader.hearbook.ui.sleepLabelOf
 import com.github.maplesukid.lreader.conf.AppConfig
 import kotlinx.coroutines.launch
 
@@ -122,7 +122,7 @@ fun MainPager() {
     ) {
         scope.launch { pagerState.scrollToPage(PagerDestination.Shelf.index) }
     }
-    val hideBottomBar = route is com.github.maplesukid.lreader.hearbook.HearBookViewModel.ReaderUiState.Reading
+    val hideBottomBar = route is com.github.maplesukid.lreader.hearbook.session.HearBookViewModel.ReaderUiState.Reading
     val playState by vm.play.collectAsState()
     val hearMode by vm.hearMode.collectAsState()
     val speed by vm.speed.collectAsState()

@@ -3,6 +3,8 @@ package com.github.maplesukid.lreader.hearbook
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import com.github.maplesukid.lreader.hearbook.data.ImportAssembler
+import com.github.maplesukid.lreader.hearbook.data.ImportPlanChapter
 
 class ImportAssemblerTest {
 

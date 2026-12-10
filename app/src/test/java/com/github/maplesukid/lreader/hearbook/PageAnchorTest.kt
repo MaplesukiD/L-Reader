@@ -2,6 +2,7 @@ package com.github.maplesukid.lreader.hearbook
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import com.github.maplesukid.lreader.hearbook.reader.pageIndexForSentence
 
 class PageAnchorTest {
 

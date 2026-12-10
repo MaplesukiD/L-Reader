@@ -12,6 +12,7 @@ import org.robolectric.annotation.Config
 import splitties.init.injectAsAppCtx
 import java.io.File
 import java.nio.charset.Charset
+import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 
 /**
  * 导入编码探测 + 预览：用真实字节（BOM/GBK/无 BOM UTF-16）走完整 detectCharset 链路。

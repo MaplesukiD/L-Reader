@@ -14,6 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import splitties.init.injectAsAppCtx
+import com.github.maplesukid.lreader.hearbook.data.ReadingStatsStore
 
 /**
  * 单本维度统计：同天分书累加、互不串扰；连续阅读天数至少覆盖"今天有/没有"的分支。

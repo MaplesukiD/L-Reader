@@ -19,6 +19,8 @@ import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.sin
+import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.hearbook.audio.WavUtils
 
 /**
  * 整章合并并发：开章懒合并 + 生成完成合并可能同时撞上同一章。

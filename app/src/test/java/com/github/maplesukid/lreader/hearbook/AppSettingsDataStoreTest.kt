@@ -1,5 +1,6 @@
 package com.github.maplesukid.lreader.hearbook
 
+import com.github.maplesukid.lreader.hearbook.data.AppSettings
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals

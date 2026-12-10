@@ -10,6 +10,8 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.sin
+import com.github.maplesukid.lreader.hearbook.audio.SentenceStartsCache
+import com.github.maplesukid.lreader.hearbook.audio.WavUtils
 
 /**
  * 句起点缓存：纯文件/内存逻辑，不需要 Robolectric。

@@ -3,6 +3,7 @@ package com.github.maplesukid.lreader.hearbook
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
 
 /** 纯 JVM 测试：opencc4j 是纯 Java 库，不需要 Robolectric */
 class ScriptConverterTest {

@@ -46,7 +46,7 @@
 
         <!-- 听书：后台/锁屏播放 + 通知栏控制 -->
         <service
-            android:name=".hearbook.HearBookPlaybackService"
+            android:name=".hearbook.audio.HearBookPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback"
             tools:ignore="ExportedService,Instantiatable">

@@ -15,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import com.github.maplesukid.lreader.hearbook.data.TxtParser
 
 /**
  * 真迁移测试：按 schemas/{version}.json 的 DDL 建出旧库（带旧数据），

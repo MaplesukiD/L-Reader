@@ -10,6 +10,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import com.github.maplesukid.lreader.hearbook.audio.WavUtils
 
 class WavUtilsTest {
 
