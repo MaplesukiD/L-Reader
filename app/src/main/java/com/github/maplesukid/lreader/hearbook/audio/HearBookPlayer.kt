@@ -24,9 +24,9 @@ import java.io.File
  * 所有 ExoPlayer 操作都塞到主线程队列，调用顺序即执行顺序。
  * 带音频焦点 + 拔耳机自动暂停，不会再和别的 App 抢声音。
  *
- * 播放列表是持久的：切章不再 clear + 重建，而是按章保留条目段，
- * 切章 = 找到该章的段 + seek 过去。旧章的条目由 trimExcept 按需淘汰
- * （只删文件，不删正在播的条目；播到空列表时自动重新 prepare）。
+ * 播放列表按章维护：同章重开走"条目段复用"（断点续播不重建）；换章/跳段则会
+ * 清掉旧条目再 prepare（跨章之间没有预追加下一章的组，所以切章仍有一次准备空档，
+ * 只是音频多已生成、等待通常很短）。旧章的音频文件由 trimExcept 按需淘汰。
  * 条目 id 形如 "B{bookId}C{chapter}G{group}"，同一章共享前缀，可按章查找。
  */
 class HearBookPlayer(context: Context) {

@@ -492,6 +492,10 @@ class GenerationScheduler(
                             }
                         }
                         if (tailParts.isNotEmpty()) deps.player?.setJumpGroupPending(i)
+                        if (!t.isReady && !t.ensure()) {
+                            deps.player?.clearJumpGroupPending(i)
+                            return
+                        }
                         try {
                             val durL = t.synthesizeTo(leadText, leadOut)
                             if (taskQueue.generation() != myGen) {
@@ -551,6 +555,7 @@ class GenerationScheduler(
                     WavUtils.writeSilence(sil, t.sampleRate, 250)
                     250
                 } else {
+                    if (!t.isReady && !t.ensure()) return
                     HearBookLog.info("合成", "第${ch + 1}章 片段 ${i + 1}/$total（${chars}字）开始…")
                     val needFastPreview = ch == deps.curCh &&
                         (playback.pendingSeek?.first == i || i <= playback.base + 1) &&
@@ -567,6 +572,9 @@ class GenerationScheduler(
                             onGroupReady(ch, i, pf, pMs, myGen, bid, mySig, isPreview = true)
                         } else null,
                         onSentenceStarts = { starts ->
+                            // 采样时间落盘：重开 App/重开章后仍按真实句起点定位，
+                            // 而不是退回"按字数线性插值"（长句能偏 1~3 秒）
+                            r.writeSentenceStarts(bid, ch, i, bucket, starts)
                             if (taskQueue.generation() == myGen && ch == deps.curCh) {
                                 playback.sampledStarts = playback.sampledStarts + (i to starts)
                             }

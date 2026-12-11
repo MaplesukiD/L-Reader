@@ -85,10 +85,12 @@ fun HearBookVoicePacksScreen() {
     val currentModelId = TtsModels.normalizeId(voice.modelId)
 
     fun startDownload(modelId: String) {
-        jobs[modelId]?.cancel()
-        jobs[modelId] = scope.launch {
-            val res = TtsModelStorage.downloadModel(context, modelId, mirrorBase)
-            if (res.isSuccess) {
+        // 下载挂在应用级作用域：离开本页/转屏不会把下载连带取消（进度继续写进 progress 流）
+        val job = TtsModelStorage.startDownload(context.applicationContext, modelId, mirrorBase)
+        jobs[modelId] = job
+        scope.launch {
+            job.join()
+            if (!job.isCancelled && TtsModelStorage.isModelReady(context, modelId)) {
                 vm.setVoice(modelId, TtsModels.defaultVoiceId(modelId), -1)
             }
             jobs.remove(modelId)
@@ -239,7 +241,8 @@ fun HearBookVoicePacksScreen() {
                         when {
                             dl?.downloading == true -> {
                                 OutlinedButton(onClick = {
-                                    jobs.remove(m.id)?.cancel()
+                                    TtsModelStorage.cancelDownload(m.id)
+                                    jobs.remove(m.id)
                                 }) { Text("取消下载") }
                             }
                             ready -> {
@@ -311,7 +314,8 @@ fun HearBookVoicePacksScreen() {
             confirmText = "删除",
             onConfirm = {
                 pendingDeleteId = null
-                jobs.remove(delId)?.cancel()
+                TtsModelStorage.cancelDownload(delId)
+                jobs.remove(delId)
                 scope.launch {
                     vm.quiesceAudioTasks()
                     withContext(Dispatchers.IO) {

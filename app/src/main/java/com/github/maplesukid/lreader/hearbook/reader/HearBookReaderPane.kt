@@ -232,7 +232,14 @@ internal fun ReaderPane(
     val settings = remember(settingsContext) { AppSettings.get(settingsContext) }
     val pageCountTick by vm.pageCountTick.collectAsState()
     val orientation by settings.orientation.collectAsState()
-    val themeIdx by settings.readTheme.collectAsState()
+    val themeIdxSetting by settings.readTheme.collectAsState()
+    val themeAuto by settings.readThemeAuto.collectAsState()
+    // 跟随系统深色：深色→水墨夜(2)，浅色→默认暖羊皮(1)；手动选主题会关掉自动
+    val themeIdx = if (themeAuto) {
+        if (androidx.compose.foundation.isSystemInDarkTheme()) 2 else 1
+    } else {
+        themeIdxSetting
+    }
     val bgTexture by settings.bgTexture.collectAsState()
     val textureOpacity by settings.textureOpacity.collectAsState()
     val textureAlpha = textureOpacity / 100f
@@ -409,9 +416,13 @@ internal fun ReaderPane(
     }
     var loadingStream by remember(bookId) { mutableStateOf(false) }
 
-    // 流里每新增一章就向 ReadingSession 登记该章分句偏移，跨章落盘不会写 0 或拿旧章折算
+    // 流里每新增一章就登记该章精确的句首偏移（ChapterLoader.parse 的结果，含分隔符）。
+    // 打开章由 ReadingSession.setContent 登记过；这里 starts 为空就跳过，
+    // 绝不能拿句子长度累加去覆盖——那样每段少算分隔符，恢复位置会往回跳。
     LaunchedEffect(stream) {
-        for (sc in stream) vm.registerChapterSentences(sc.chapter, sc.sentences)
+        for (sc in stream) {
+            if (sc.sentenceStarts.isNotEmpty()) vm.registerChapterStarts(sc.chapter, sc.sentenceStarts)
+        }
     }
 
     val catalog = remember(bookMeta?.id, bookMeta?.chapters?.size, bookMeta?.script) {
@@ -464,6 +475,7 @@ internal fun ReaderPane(
             paras = parsed.paragraphs.ifEmpty {
                 if (parsed.sentences.isNotEmpty()) listOf(0 until parsed.sentences.size) else emptyList()
             },
+            sentenceStarts = parsed.sentenceStarts,
         )
     }
 
@@ -555,17 +567,7 @@ internal fun ReaderPane(
     // 章内进度：分页模式按页算，滚动模式精确到段内滚动像素比例
     val density = LocalDensity.current
     val scrollWithinChapter = remember(streamData, firstVisiblePara, scrollItemFrac, streamItems) {
-        val sd = streamData ?: return@remember 0f
-        val totalC = sd.sentences.sumOf { it.length }.coerceAtLeast(1)
-        val v = streamItems.getOrNull(firstVisiblePara)
-        if (v !is StreamItem.Para || v.chapter != sd.chapter) return@remember 0f
-        var before = 0
-        for (p in 0 until v.paraIdx.coerceAtMost(sd.paras.size)) {
-            before += sd.paras[p].sumOf { sd.sentences.getOrNull(it)?.length ?: 0 }
-        }
-        val curParaChars = sd.paras.getOrNull(v.paraIdx)
-            ?.sumOf { sd.sentences.getOrNull(it)?.length ?: 0 } ?: 0
-        ((before + scrollItemFrac * curParaChars) / totalC.toFloat()).coerceIn(0f, 1f)
+        chapterScrollFraction(streamData, streamItems, firstVisiblePara, scrollItemFrac)
     }
     val withinChapter = if (isPaged) {
         (pagerPage.first.toFloat() / pagerPage.second.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -622,6 +624,12 @@ internal fun ReaderPane(
         }
     }
     val totalPage = (chPagePrefix.lastOrNull() ?: 0).coerceAtLeast(1)
+    // 总页数 = 已实测章精确 + 未测章按平均字数估算。没测全时页脚加 ≈，
+    // 否则页数会随着阅读不断跳变，看着像进度不准
+    val pagesEstimated = remember(bookMeta, pageCountTick) {
+        val n = bookMeta?.chapters?.size ?: 0
+        n > 0 && ChapterPages.pagesOf(bookId).size < n
+    }
     val pagesBeforeCur = chPagePrefix[progressChapter.coerceIn(0, chPageCounts.size)]
     val curChPages = if (isPaged) {
         pagerPage.second.coerceAtLeast(1)
@@ -739,11 +747,21 @@ internal fun ReaderPane(
         }
     }
 
-    // 章内阅读百分比落盘（目录里显示「已读 x%」）：滚动模式跟可见章走
-    LaunchedEffect(reader.chapter, streamChapter, bookId) {
-        snapshotFlow { (withinChapter * 100).toInt() }
+    // 章内阅读百分比落盘（目录里显示「已读 x%」）：滚动模式跟可见章走。
+    // 状态必须读在 snapshotFlow 里：withinChapter 是组合期算好的 val，
+    // 捕获进 flow 只会拿到进这一章那一刻的值（之前「已读 %」永远不前进就是这个原因）。
+    LaunchedEffect(bookId, isPaged, reader.chapter, streamChapter, streamData, streamItems) {
+        val chapter = if (isPaged) reader.chapter else streamChapter
+        snapshotFlow {
+            val within = if (isPaged) {
+                (pagerPage.first.toFloat() / pagerPage.second.coerceAtLeast(1)).coerceIn(0f, 1f)
+            } else {
+                chapterScrollFraction(streamData, streamItems, firstVisiblePara, scrollItemFrac)
+            }
+            (within * 100).toInt()
+        }
             .debounce(800)
-            .collect { pct -> progress.saveChapterPercent(bookId, progressChapter, pct) }
+            .collect { pct -> if (chapter >= 0) progress.saveChapterPercent(bookId, chapter, pct) }
     }
 
     // 阅读 / 收听时长统计（已抽到 HearBookReadingStats.kt）
@@ -765,6 +783,9 @@ internal fun ReaderPane(
                 listState.firstVisibleItemIndex to 0f
             }
         }.collect { (idx, frac) ->
+            // 每帧写这两个状态会让 2100 行的 ReaderPane 每帧重组（快滑掉帧的主因之一）。
+            // 段没变、滚动比例变化又不到 2% 就不刷新，页脚/进度条肉眼看不出差别。
+            if (idx == firstVisiblePara && abs(frac - scrollItemFrac) < 0.02f) return@collect
             firstVisiblePara = idx
             scrollItemFrac = frac
         }
@@ -898,6 +919,9 @@ internal fun ReaderPane(
     // 打开书籍后后台静默分页最前几章填表：不显示任何"计算中"，用户无感
     val densityNow = LocalDensity.current
     LaunchedEffect(bookId, reader.chapter, viewportH, fontIdx, fontPath, fontSize, lineHeight, paraGap) {
+        // 滚动模式的视口是整块 Box（不是正文区），按它分页会把错误页数写进 ChapterPages，
+        // 还会挤占 PagerCache，切到分页模式反而更容易看到"排版中…"
+        if (!isPaged) return@LaunchedEffect
         if (viewportH <= 0f) return@LaunchedEffect
         val b = bookMeta ?: return@LaunchedEffect
         // 设置/捏合连续变化时只跑最后一次：否则点一下"＋"就会整章重排好几遍
@@ -941,8 +965,10 @@ internal fun ReaderPane(
             }
         }
     }
-    // 排版参数变化 → 页数表作废（下次翻章/进章自然重算，同样是流式）
-    LaunchedEffect(fontSize, lineHeight, paraGap, fontIdx, fontPath, readMode) {
+    // 排版参数变化 → 页数表作废（下次翻章/进章自然重算，同样是流式）。
+    // key 用 committedFont：捏合过程中每帧的中间字号不作废已测页数，松手提交后清一次
+    LaunchedEffect(committedFont, lineHeight, paraGap, fontIdx, fontPath, readMode) {
+        if (previewFont != null) return@LaunchedEffect
         ChapterPages.clear(bookId)
         vm.bumpPageCount()
     }
@@ -1234,13 +1260,24 @@ internal fun ReaderPane(
             val showPager = isPaged
             if (showPager) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
+                    // 入参快照：AnimatedContent 会把上一份 targetState 留到动画结束，
+                    // 滑出的一侧就能渲染旧章正文。以前 content lambda 忽略 targetState、直接读外层
+                    // reader.sentences，切章时新旧两侧都画新章，出现"新章首页复制一份滑走"的重影。
+                    val pagerData = remember(reader.chapter, jumpTick) {
+                        PagerSnapshot(
+                            chapter = reader.chapter,
+                            sentences = reader.sentences,
+                            paragraphs = reader.paragraphs,
+                            atEnd = reader.atEnd,
+                        )
+                    }
                     // 上下章切换跟随翻页方向（上下模式走纵滑、横翻模式走横滑、无动画瞬切）
                     AnimatedContent(
-                        targetState = reader.chapter to jumpTick,
+                        targetState = pagerData,
                         transitionSpec = {
                             val dir = when {
-                                targetState.first > initialState.first -> 1
-                                targetState.first < initialState.first -> -1
+                                targetState.chapter > initialState.chapter -> 1
+                                targetState.chapter < initialState.chapter -> -1
                                 else -> 0
                             }
                             when {
@@ -1255,11 +1292,11 @@ internal fun ReaderPane(
                             }
                         },
                         label = "chapterTransition",
-                    ) { _ ->
+                    ) { snap ->
                         PagedReader(
-                        chapter = progressChapter,
-                        sentences = reader.sentences,
-                        paragraphs = reader.paragraphs,
+                        chapter = snap.chapter,
+                        sentences = snap.sentences,
+                        paragraphs = snap.paragraphs,
                         fontSize = fontSize,
                         lineHeight = lineHeight,
                         fontFamily = fontFamily,
@@ -1274,10 +1311,10 @@ internal fun ReaderPane(
                         extraBottomPaddingDp = pillAvoidBottomDp,
                         paraGap = paraGap,
                         // 是否停在章尾随 ReaderState 传来，不再读可写全局变量
-                        startAtEnd = reader.atEnd,
+                        startAtEnd = snap.atEnd,
                         onCenterTap = { sheetOpen = true },
                         onLongPress = { paraIdx, absChar ->
-                            handleLongPress(reader.chapter, paraIdx, absChar)
+                            handleLongPress(snap.chapter, paraIdx, absChar)
                         },
                         onPageLayouts = { layoutsMap ->
                             blockLayouts.clear()
@@ -1594,9 +1631,10 @@ internal fun ReaderPane(
             }
             }
 
-            // 页脚：左下 已读页数/全书总页数，右下 时间 + 电量
+            // 页脚：左下 已读页数/全书总页数（未测全时带 ≈），右下 时间 + 电量
             ReaderFooter(
-                pageText = "${footerPages.first}/${footerPages.second}",
+                pageText = if (pagesEstimated) "≈${footerPages.first}/${footerPages.second}"
+                else "${footerPages.first}/${footerPages.second}",
                 color = palette.text,
             )
         }
@@ -1999,7 +2037,10 @@ internal fun ReaderPane(
                         onFontSize = { v -> settings.setFontSize(v) },
                         onLineHeight = { v -> settings.setLineHeight(v) },
                         onParaGap = { v -> settings.setParaGap(v) },
-                        onTheme = { v -> settings.setReadTheme(v) },
+                        onTheme = { v ->
+                            settings.setReadThemeAuto(false)
+                            settings.setReadTheme(v)
+                        },
                         onFont = { v -> settings.setReadFont(v) },
                         onFontPath = { p -> settings.setFontPath(p) },
                         onReadMode = { v -> settings.setReadMode(v) },
@@ -2019,6 +2060,7 @@ internal fun ReaderPane(
                             )
                         },
                         onNightToggle = {
+                            settings.setReadThemeAuto(false)
                             settings.setReadTheme(if (themeIdx == 2) 1 else 2)
                         },
                         onSkipBrackets = { v ->
@@ -2058,10 +2100,16 @@ internal fun ReaderPane(
     if (showSearch) {
         val bk = bookMeta   // 用组合里已经 collectAsState 好的，别再读 StateFlow.value
         if (bk != null) {
+            // 「本章」的章号和句子表必须同源：滚动模式下可见章可能是流里追加的下一章，
+            // 以前传可见章号 + 打开章的句子，命中项标着新章、内容却是旧章，点进去跳错句。
+            val searchChapter = if (isPaged) reader.chapter else streamChapter
+            val searchSentences =
+                if (searchChapter == reader.chapter) reader.sentences
+                else streamData?.takeIf { it.chapter == searchChapter }?.sentences.orEmpty()
             HearBookSearchDialog(
                 book = bk,
-                chapter = progressChapter,
-                chapterSentences = reader.sentences,
+                chapter = searchChapter,
+                chapterSentences = searchSentences,
                 onDismiss = { showSearch = false },
                 onJump = { ch, sent ->
                     holdAnchor = true
@@ -2104,7 +2152,41 @@ internal data class StreamChapter(
     val title: String,
     val sentences: List<String>,
     val paras: List<IntRange>,
+    /** 精确句首偏移（ChapterLoader.parse 的结果，含段落分隔符）；空 = 未提供，不要拿句长累加代替 */
+    val sentenceStarts: IntArray = IntArray(0),
 )
+
+/** 分页器入参快照：按对象身份参与比较，保证切章动画期间新旧两侧各渲染自己的章节 */
+internal class PagerSnapshot(
+    val chapter: Int,
+    val sentences: List<String>,
+    val paragraphs: List<IntRange>,
+    val atEnd: Boolean,
+)
+
+/**
+ * 滚动模式的章内进度：按可见段内的像素比例折算成整章字符比例。
+ * 抽成纯函数是为了让落盘那一侧能在 snapshotFlow 里重新读状态——
+ * 组合期算好的值捕获进 flow 只会拿到进入本章那一刻的进度。
+ */
+internal fun chapterScrollFraction(
+    sd: StreamChapter?,
+    items: List<StreamItem>,
+    firstVisiblePara: Int,
+    scrollItemFrac: Float,
+): Float {
+    if (sd == null) return 0f
+    val totalC = sd.sentences.sumOf { it.length }.coerceAtLeast(1)
+    val v = items.getOrNull(firstVisiblePara)
+    if (v !is StreamItem.Para || v.chapter != sd.chapter) return 0f
+    var before = 0
+    for (p in 0 until v.paraIdx.coerceAtMost(sd.paras.size)) {
+        before += sd.paras[p].sumOf { sd.sentences.getOrNull(it)?.length ?: 0 }
+    }
+    val curParaChars = sd.paras.getOrNull(v.paraIdx)
+        ?.sumOf { sd.sentences.getOrNull(it)?.length ?: 0 } ?: 0
+    return ((before + scrollItemFrac * curParaChars) / totalC.toFloat()).coerceIn(0f, 1f)
+}
 
 /** 滚动列表的摊平 item：每章先一个标题 item，再是段落 item（key 带章号，跨章不冲突） */
 internal sealed interface StreamItem {

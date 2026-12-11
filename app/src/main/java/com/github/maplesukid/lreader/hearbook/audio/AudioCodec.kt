@@ -47,7 +47,9 @@ object AudioCodec {
 
     /**
      * 将 16-bit 单声道 PCM 编码写为 M4A（AAC-LC）。
-     * 先写入 `.tmp` 再原子重命名；设备/单测环境不支持 MediaCodec、超时或取消时返回 false 由调用方降级写 WAV。
+     * 先写入 `.tmp` 再原子重命名；临时名带时间戳——同章前后台合成/导出可能并发跑同一组，
+     * 共用固定 `.tmp` 会交错写坏。
+     * 设备/单测环境不支持 MediaCodec、超时或取消时返回 false 由调用方降级写 WAV。
      */
     fun encodeM4a(
         pcm: ByteArray,
@@ -60,7 +62,7 @@ object AudioCodec {
         val expectedAudioMs = ((pcm.size / 2L) * 1_000L / sr).coerceAtLeast(1_000L)
         val deadlineNs = System.nanoTime() + maxOf(15_000L, expectedAudioMs * 3L) * 1_000_000L
         outFile.parentFile?.mkdirs()
-        val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
+        val tmp = File(outFile.parentFile, "${outFile.name}.${System.nanoTime()}.tmp")
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
@@ -206,7 +208,7 @@ object AudioCodec {
     fun concatM4a(files: List<File>, outFile: File): Boolean {
         if (files.isEmpty()) return false
         outFile.parentFile?.mkdirs()
-        val tmp = File(outFile.parentFile, "${outFile.name}.tmp")
+        val tmp = File(outFile.parentFile, "${outFile.name}.${System.nanoTime()}.tmp")
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         try {

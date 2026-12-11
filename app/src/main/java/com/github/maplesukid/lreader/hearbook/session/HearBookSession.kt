@@ -21,8 +21,8 @@ import com.github.maplesukid.tts.local.TtsModels
 import com.github.maplesukid.lreader.hearbook.audio.AudioCodec
 import com.github.maplesukid.lreader.hearbook.audio.AudioTaskManager
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.audio.GenerateAllWorker
 import com.github.maplesukid.lreader.hearbook.audio.GenerationScheduler
+import com.github.maplesukid.lreader.hearbook.data.AppSettings
 import com.github.maplesukid.lreader.hearbook.data.HearBookLog
 import com.github.maplesukid.lreader.hearbook.audio.HearBookPlaybackService
 import com.github.maplesukid.lreader.hearbook.audio.HearBookPlayer
@@ -453,7 +453,11 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
     val isInited: Boolean get() = repo != null
 
-    /** 本地引擎是否可用：进书时加载模型，失败整条音频链路降级为只读（状态住 BookOpener） */
+    /**
+     * 本地引擎是否可用：进书时加载模型，失败整条音频链路降级为只读（状态住 BookOpener）。
+     * 不把瞬时空闲释放（tts.isReady）算成不可用，否则 15 分钟释放后请求会被静默丢弃；
+     * 真要合成时由 GenerationScheduler 调用 tts.ensure() 按需重新加载。
+     */
     override var engineReady: Boolean
         get() = opener.engineReady
         set(value) { opener.engineReady = value }
@@ -505,10 +509,9 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         return hearOn && (ph == PlaybackPhase.Preparing || ph == PlaybackPhase.WaitingAudio)
     }
 
-    /** 换音色：先停掉整本后台生成避免新音色写进旧签名桶，再写设置重算签名 */
+    /** 换音色：先停掉在途合成避免新音色写进旧签名桶，再写设置重算签名 */
     fun setVoice(model: String, voice: Int, dialog: Int) {
         if (model == ttsModel && voice == ttsVoice && dialog == dialogVoice) return
-        appContext?.let { GenerateAllWorker.cancelAll(it) }
         ttsModel = model
         ttsVoice = voice
         dialogVoice = dialog
@@ -529,9 +532,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
     // ---------------- 书 ----------------
 
-    /** 朗读选项（跳过括号等）变化：先停后台批量生成防串桶，再重算签名 */
+    /** 朗读选项（跳过括号等）变化：先作废在途合成防串桶，再重算签名 */
     fun onAudioOptionChanged() {
-        appContext?.let { GenerateAllWorker.cancelAll(it) }
         invalidateWorkers()
         scope.launch {
             sig = prepareSig()
@@ -645,9 +647,9 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 阅读位置落盘：统一出口，UI 不直接操作 prefs（偏移取自该章分句缓存或按章正文解析） */
     fun saveReadingPosition(chapter: Int, sentence: Int) = opener.saveReadingPosition(chapter, sentence)
 
-    /** 为连续滚动章节流登记该章的句偏移表 */
-    fun registerChapterSentences(chapter: Int, sentences: List<String>) =
-        reading.registerChapterSentences(chapter, sentences)
+    /** 为连续滚动章节流登记该章精确的句偏移表（来自 ChapterLoader.parse，含分隔符） */
+    fun registerChapterStarts(chapter: Int, starts: IntArray) =
+        reading.registerChapterStarts(chapter, starts)
 
     /**
      * 无缝续读跨章：只更新当前章/锚点/路由，不重载正文
@@ -896,6 +898,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         if (group !in playBase until readyGroups) return
         val bid = bookId
         scope.launch { progress?.saveAudio(bid, ch, group) }
+        // 记住最近听的书：进程被杀后通知栏媒体卡靠它重建播放列表
+        appContext?.let { AppSettings.get(it).setLastAudioBook(bid) }
         // 本段睡眠：切到别的组就停
         if (consumeGroupChange(group)) {
             _status.value = "播完本段，已按睡眠定时停止"

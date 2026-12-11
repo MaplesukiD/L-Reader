@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -81,7 +82,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.github.maplesukid.lreader.hearbook.audio.GenerateAllWorker
 import com.github.maplesukid.lreader.hearbook.reader.HearBookFonts
 import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
 import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
@@ -117,7 +117,6 @@ fun HearBookSettingsPane(
     var showFonts by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var showEngine by remember { mutableStateOf(false) }
-    var showGenerateAll by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
     var audioBytes by remember { mutableStateOf(0L) }
     var modelBytes by remember { mutableStateOf(0L) }
@@ -145,6 +144,7 @@ fun HearBookSettingsPane(
     }
 
     val autoNext by settings.autoNext.collectAsState()
+    val themeAuto by settings.readThemeAuto.collectAsState()
     // 倍速读会话单一来源：抽屉里改了这里要跟着变
     val speed by vm.speed.collectAsState()
     val prefetch by settings.prefetchAhead.collectAsState()
@@ -282,13 +282,6 @@ fun HearBookSettingsPane(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
                 chevron = true,
             ) { onOpenSub(SettingsSubPage.QUEUE) }
-            GroupDivider()
-            NavRow(
-                title = "整本后台生成",
-                subtitle = "退出应用也继续，后台逐章合成",
-                icon = Icons.Rounded.Downloading,
-                chevron = false,
-            ) { showGenerateAll = true }
         }
 
         // ================= 外观与存储 =================
@@ -300,6 +293,14 @@ fun HearBookSettingsPane(
                 icon = Icons.Rounded.Palette,
                 chevron = false,
             ) { themeDialog = true }
+            GroupDivider()
+            SettingsSwitch(
+                title = "阅读页跟随系统深色",
+                subtitle = "系统切深色时自动用水墨夜主题，浅色回默认暖羊皮",
+                checked = themeAuto,
+                onChange = { settings.setReadThemeAuto(it) },
+                icon = Icons.Rounded.DarkMode,
+            )
             GroupDivider()
             NavRow(
                 title = "电池优化白名单",
@@ -481,9 +482,6 @@ fun HearBookSettingsPane(
             },
             onDismiss = { showEngine = false },
         )
-    }
-    if (showGenerateAll) {
-        GenerateAllDialog(onDismiss = { showGenerateAll = false })
     }
     if (confirmClearCache) {
         AlertDialog(
@@ -927,97 +925,6 @@ private fun FontImportDialog(onDismiss: () -> Unit) {
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
-        },
-    )
-}
-
-/** 整本预生成：退出 App 也继续；可取消；中断后重新进入从断点继续 */
-@Composable
-private fun GenerateAllDialog(onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val vm: HearBookViewModel = viewModel()
-    val book by vm.book.collectAsState()
-    var status by remember { mutableStateOf("—") }
-    var prog by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var running by remember { mutableStateOf(false) }
-
-    fun refresh() {
-        val id = book?.id ?: return
-        scope.launch(Dispatchers.IO) {
-            val infos = runCatching {
-                androidx.work.WorkManager.getInstance(context)
-                    .getWorkInfosForUniqueWork(GenerateAllWorker.workName(id)).get()
-            }.getOrDefault(emptyList())
-            val info = infos.firstOrNull()
-            withContext(Dispatchers.Main) {
-                running = info != null && !info.state.isFinished
-                status = when (info?.state) {
-                    androidx.work.WorkInfo.State.ENQUEUED -> "排队中"
-                    androidx.work.WorkInfo.State.RUNNING -> "生成中"
-                    androidx.work.WorkInfo.State.SUCCEEDED -> "已完成"
-                    androidx.work.WorkInfo.State.FAILED -> "失败，可重试"
-                    androidx.work.WorkInfo.State.CANCELLED -> "已取消"
-                    androidx.work.WorkInfo.State.BLOCKED -> "等待中"
-                    null -> "未开始"
-                }
-                val d = info?.progress?.getInt(GenerateAllWorker.PROGRESS_DONE, -1) ?: -1
-                val t = info?.progress?.getInt(GenerateAllWorker.PROGRESS_TOTAL, -1) ?: -1
-                prog = if (d >= 0 && t > 0) d to t else null
-            }
-        }
-    }
-    LaunchedEffect(book?.id) {
-        while (true) {
-            refresh()
-            kotlinx.coroutines.delay(2000)
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("整本生成") },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                Text(
-                    book?.let { "《${it.name}》共 ${it.chapterCount} 章" } ?: "先去书架打开一本书",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    if (prog != null) "进度 ${prog!!.first}/${prog!!.second} 章 · $status"
-                    else "状态：$status",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "跳过已就绪章节；中断后重新进入从断点继续；" +
-                        "正在听的章节自动跳过，不和前台抢。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        confirmButton = {
-            val id = book?.id
-            if (id != null) {
-                TextButton(onClick = {
-                    GenerateAllWorker.enqueue(context, id)
-                    refresh()
-                }) { Text("开始生成") }
-            }
-        },
-        dismissButton = {
-            Row {
-                val id = book?.id
-                if (id != null && running) {
-                    TextButton(onClick = {
-                        GenerateAllWorker.cancel(context, id)
-                        refresh()
-                    }) { Text("取消任务") }
-                }
-                TextButton(onClick = onDismiss) { Text("关闭") }
-            }
         },
     )
 }

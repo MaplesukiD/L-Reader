@@ -72,15 +72,14 @@ class ReadingSession {
         sentenceStartsByChapter[chapter]?.getOrElse(sentence) { 0 }
     }
 
-    /** 为无缝连续章节流登记已解析章节的句首偏移 */
-    fun registerChapterSentences(chapter: Int, sentences: List<String>) {
-        if (chapter < 0 || sentences.isEmpty()) return
-        val starts = IntArray(sentences.size)
-        var acc = 0
-        for (i in sentences.indices) {
-            starts[i] = acc
-            acc += sentences[i].length
-        }
+    /**
+     * 为无缝连续章节流登记某章的句首字符偏移。
+     *
+     * 必须传 [ChapterLoader.parse] 算出来的 sentenceStarts（逐句在正文里 indexOf，含换行/段落分隔符）；
+     * 以前这里拿句子长度自己累加，每段少算分隔符，恢复位置会往回跳好几段。
+     */
+    fun registerChapterStarts(chapter: Int, starts: IntArray) {
+        if (chapter < 0 || starts.isEmpty()) return
         synchronized(sentenceStartsByChapter) {
             sentenceStartsByChapter[chapter] = starts
         }

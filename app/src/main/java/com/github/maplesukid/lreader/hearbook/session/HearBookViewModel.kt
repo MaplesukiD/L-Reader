@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
-import com.github.maplesukid.lreader.hearbook.data.BatchQueue
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
 import com.github.maplesukid.lreader.hearbook.data.HearBookLog
 import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
@@ -180,6 +179,34 @@ class HearBookViewModel(
     fun backToShelf() = HearBookSession.backToShelf()
     fun refreshBooksOnly() = HearBookSession.refreshBooksOnly()
     fun refreshChapters() = HearBookSession.refreshChapters()
+
+    /**
+     * 外部「用其他应用打开」（文件管理器/微信等 text/plain）：
+     * 复制到缓存 → 识别编码分章 → 直接落库，不弹导入预览。
+     */
+    fun importExternal(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            var tmp: File? = null
+            try {
+                val f = File(app.cacheDir, "auto_import_${System.currentTimeMillis()}.txt")
+                tmp = f
+                app.contentResolver.openInputStream(uri)?.use { ins ->
+                    f.outputStream().use { ins.copyTo(it) }
+                } ?: error("无法读取文件")
+                val repo = HearBookRepository(app)
+                val name = bookNameFromUri(app, uri) ?: "未命名"
+                val preview = repo.previewImport(f)
+                val meta = repo.commitImport(f, preview, name, HearBookProgress(app).groupSize())
+                HearBookLog.info("导入", "外部打开「${meta.name}」${meta.chapters.size} 章")
+                refreshBooksOnly()
+            } catch (e: Exception) {
+                HearBookLog.error("导入", "外部打开失败：${e.message}")
+            } finally {
+                runCatching { tmp?.delete() }
+            }
+        }
+    }
     fun open(chapter: Int, intent: HearBookSession.OpenIntent) = HearBookSession.open(chapter, intent)
     fun openChapter(chapter: Int, autoPlayGroup: Int? = null, autoPlayOffsetMs: Int = 0) =
         HearBookSession.openChapter(chapter, autoPlayGroup, autoPlayOffsetMs)
@@ -195,8 +222,8 @@ class HearBookViewModel(
     fun saveReadingPosition(chapter: Int, sentence: Int) =
         HearBookSession.saveReadingPosition(chapter, sentence)
 
-    fun registerChapterSentences(chapter: Int, sentences: List<String>) =
-        HearBookSession.registerChapterSentences(chapter, sentences)
+    fun registerChapterStarts(chapter: Int, starts: IntArray) =
+        HearBookSession.registerChapterStarts(chapter, starts)
 
     /** 无缝续读跨章：只更新当前章/锚点/路由，不重载正文 */
     fun setChapterWithoutReload(chapter: Int, sentence: Int = 0) =
@@ -223,85 +250,6 @@ class HearBookViewModel(
     fun seekGroup(group: Int) = HearBookSession.seekGroup(group)
     fun setSpeed(speed: Float) = HearBookSession.setSpeed(speed)
     fun stopAll() = HearBookSession.stopAll()
-
-    // ---------------- 批量导入：状态与任务都在 VM，旋转重建组合不断导入 ----------------
-    var batchQueue by mutableStateOf(BatchQueue())
-        private set
-    var batchRunning by mutableStateOf(false)
-        private set
-    var showBatchDialog by mutableStateOf(false)
-        private set
-
-    private val _batchEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val batchEvents: SharedFlow<String> = _batchEvents.asSharedFlow()
-
-    private val batchRepo by lazy { HearBookRepository(getApplication()) }
-    private val batchProgress by lazy { HearBookProgress(getApplication()) }
-
-    fun startBatch(uris: List<Uri>) {
-        if (batchRunning || uris.isEmpty()) return
-        val app = getApplication<Application>()
-        val q = BatchQueue()
-        q.enqueue(uris.mapIndexed { i, u -> u.toString() to (bookNameFromUri(app, u) ?: "未命名${i + 1}") })
-        batchQueue = q
-        batchRunning = true
-        showBatchDialog = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val uriMap = uris.associateBy({ it.toString() }, { it })
-            val group = TxtParser.defaultTocGroup()
-            var item = q.nextPending()
-            while (item != null) {
-                val cur = item
-                cur.status = BatchQueue.Status.GENERATING
-                var tmp: File? = null
-                try {
-                    val f = File(app.cacheDir, "import_${System.currentTimeMillis()}.txt")
-                    tmp = f
-                    val uri = uriMap[cur.key] ?: error("文件不存在")
-                    app.contentResolver.openInputStream(uri)?.use { ins ->
-                        f.outputStream().use { ins.copyTo(it) }
-                    }
-                    val name = bookNameFromUri(app, uri) ?: cur.name
-                    val preview = batchRepo.previewImport(f, group = group)
-                    val meta = batchRepo.commitImport(
-                        f, preview, name, batchProgress.groupSize(),
-                    ) { done, total ->
-                        cur.done = done
-                        cur.total = total
-                    }
-                    HearBookLog.info("导入", "「${meta.name}」${meta.chapters.size} 章")
-                    cur.status = BatchQueue.Status.DONE
-                    cur.chapters = meta.chapters.size
-                } catch (e: CancellationException) {
-                    cur.status = BatchQueue.Status.SKIPPED
-                    break
-                } catch (e: Exception) {
-                    cur.status = BatchQueue.Status.FAILED
-                    cur.error = e.message
-                    HearBookLog.error("批量导入", "「${cur.name}」失败：${e.message}")
-                } finally {
-                    runCatching { tmp?.delete() }
-                }
-                item = q.nextPending()
-            }
-            batchRunning = false
-            val ok = q.doneCount
-            val fail = q.failedCount
-            _batchEvents.emit("批量导入完成：成功 $ok 本" + if (fail > 0) "，失败 $fail 本" else "")
-        }
-    }
-
-    fun cancelBatchRest() {
-        batchQueue.cancelRest()
-        viewModelScope.launch { _batchEvents.emit("已取消剩余导入") }
-    }
-
-    fun dismissBatchDialog() {
-        if (!batchRunning) {
-            showBatchDialog = false
-            batchQueue = BatchQueue()
-        }
-    }
 
     fun setSleepTimer(minutes: Int) = HearBookSession.setSleepTimer(minutes)
     fun sleepAtChapterEnd() = HearBookSession.sleepAtChapterEnd()

@@ -112,12 +112,15 @@ fun HearBookSearchDialog(
             }
 
             // 全书：走 FTS 倒排索引（毫秒级），不再逐章读盘。
-            // 索引是按句建的，直接给出 (章, 句)；snippet 自带命中位置。
-            // 索引建在原文上，repo 内部已用原文/转换两种写法各查一遍；
-            // 这里只把展示用的标题与片段转成当前简繁。
+            // 索引是按句建的，直接给出 (章, 句)；snippet 是命中那句的原文。
+            // 索引建在原文上，repo 内部已用原文/转换两种写法各查一遍。
             val catalog = ChapterCatalog.forBook(book)
+            // FTS 的多字查询是 "字 AND 字"，同句出现但不挨着也会命中；
+            // snippet 就是整句原文，这里做一次精确包含过滤（两种脚本写法都认）
+            val queryVariants = ScriptConverter.queryVariants(q, book.script)
             for (hit in repo.searchFts(book.id, q, 200)) {
                 coroutineContext.ensureActive()
+                if (queryVariants.none { hit.snippet.contains(it, ignoreCase = true) }) continue
                 out.add(
                     SearchHit(
                         chapter = hit.chapter,

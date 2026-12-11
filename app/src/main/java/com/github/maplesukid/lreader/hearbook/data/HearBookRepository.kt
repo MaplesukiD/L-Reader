@@ -27,7 +27,6 @@ import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
-import com.github.maplesukid.lreader.hearbook.audio.GenerateAllWorker
 import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
 
 /** 章节元信息：列表页只读它，不解析正文 */
@@ -276,6 +275,39 @@ class HearBookRepository(
         return m4a
     }
 
+    /**
+     * 句起点采样文件：每组一个，和组音频同桶。
+     * 合成时量出来的采样时间只存在内存里的话，重开 App 就只能按字数线性插值（长句偏 1~3 秒）；
+     * 落盘到桶目录后，换音色/改规则换桶自然失效，不需要额外清理。
+     */
+    fun sentenceStartsFile(bookId: String, chapter: Int, group: Int, bucket: String): File =
+        File(bucketDir(bookId, chapter, bucket), "$group.starts")
+
+    /** 读某组合成时量到的句起点；没有/损坏返回 null（调用方回退扫描或按字数插值） */
+    fun readSentenceStarts(bookId: String, chapter: Int, group: Int, bucket: String): IntArray? {
+        val f = sentenceStartsFile(bookId, chapter, group, bucket)
+        if (!f.isFile) return null
+        return runCatching {
+            val text = f.readText().trim()
+            if (text.isEmpty()) null else text.split(' ').map { it.toInt() }.toIntArray()
+        }.getOrNull()
+    }
+
+    /** 合成完一组立刻落盘；写失败只影响高亮精度，不影响播放 */
+    fun writeSentenceStarts(bookId: String, chapter: Int, group: Int, bucket: String, starts: IntArray) {
+        if (starts.isEmpty()) return
+        val f = sentenceStartsFile(bookId, chapter, group, bucket)
+        val tmp = File(f.parentFile, "${f.name}.${System.nanoTime()}.tmp")
+        runCatching {
+            f.parentFile?.mkdirs()
+            tmp.writeText(starts.joinToString(" "))
+            if (!tmp.renameTo(f)) {
+                f.delete()
+                tmp.renameTo(f)
+            }
+        }.onFailure { runCatching { tmp.delete() } }
+    }
+
     /** 该章各桶里真实存在的组音频文件（含 `.m4a` 与历史 `.wav`，不含整章合并文件） */
     fun bucketAudioFiles(bookId: String, chapter: Int): List<File> {
         val root = audioDir(bookId, chapter)
@@ -345,9 +377,8 @@ class HearBookRepository(
         return v
     }
 
-    /** 清掉所有书的所有音频（先取消后台任务再删盘，最后再更新版本号避免缓存残留） */
+    /** 清掉所有书的所有音频（先删盘再更新版本号，避免缓存残留） */
     suspend fun clearAllAudio() {
-        runCatching { GenerateAllWorker.cancelAll(ctx) }
         dao.deleteAllAudioProgress()
         for (b in dao.books().first()) clearAudioRows(b.id)
         for (book in root().listFiles().orEmpty()) {
@@ -400,9 +431,6 @@ class HearBookRepository(
     suspend fun clearModelAudio(modelId: String) {
         val norm = TtsModels.normalizeId(modelId)
         if (norm == TtsModels.SYSTEM) return
-        if (TtsModels.normalizeId(HearBookProgress(ctx).ttsModel()) == norm) {
-            runCatching { GenerateAllWorker.cancelAll(ctx) }
-        }
         val prefixes = modelBucketPrefixes(norm)
         for (book in root().listFiles().orEmpty()) {
             val bookId = book.name
@@ -1215,7 +1243,6 @@ class HearBookRepository(
     }
 
     suspend fun clearAudio(bookId: String) {
-        runCatching { GenerateAllWorker.cancel(ctx, bookId) }
         clearAudioRows(bookId)
         dao.deleteAudioProgressOfBook(bookId)
         for (f in bookDir(bookId).listFiles().orEmpty()) {

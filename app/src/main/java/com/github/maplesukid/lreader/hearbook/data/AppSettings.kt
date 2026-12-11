@@ -62,6 +62,8 @@ private val KEY_FONT_SIZE = intPreferencesKey("read_font_size")
 private val KEY_LINE_HEIGHT = intPreferencesKey("read_line_height")
 private val KEY_PARA_GAP = intPreferencesKey("para_gap")
 private val KEY_READ_THEME = intPreferencesKey("read_theme")
+private val KEY_READ_THEME_AUTO = booleanPreferencesKey("read_theme_auto")
+private val KEY_LAST_AUDIO_BOOK = stringPreferencesKey("last_audio_book")
 private val KEY_THEME_DEFAULT_V2 = booleanPreferencesKey("read_theme_v2")
 private val KEY_BG_TEXTURE = intPreferencesKey("read_bg_texture")
 private val KEY_TEXTURE_OPACITY = intPreferencesKey("read_texture_opacity")
@@ -146,6 +148,21 @@ class AppSettings private constructor(context: Context) {
 
     val readTheme = MutableStateFlow(loadReadTheme(initial))
     fun setReadTheme(v: Int) = setInt(KEY_READ_THEME, v.coerceIn(0, 4), readTheme)
+
+    /** 跟随系统深色：开时忽略 readTheme，系统深色用夜间主题、浅色用默认暖羊皮 */
+    val readThemeAuto = MutableStateFlow(initial[KEY_READ_THEME_AUTO] ?: false)
+    fun setReadThemeAuto(v: Boolean) {
+        readThemeAuto.value = v
+        ioScope.launch { store.edit { it[KEY_READ_THEME_AUTO] = v } }
+    }
+
+    /** 最近一次听书的书 id：进程被杀后媒体卡「继续播放」靠它重建播放列表 */
+    val lastAudioBook = MutableStateFlow(initial[KEY_LAST_AUDIO_BOOK] ?: "")
+    fun setLastAudioBook(v: String) {
+        if (lastAudioBook.value == v) return
+        lastAudioBook.value = v
+        ioScope.launch { store.edit { it[KEY_LAST_AUDIO_BOOK] = v } }
+    }
 
     val bgTexture = MutableStateFlow((initial[KEY_BG_TEXTURE] ?: 0).coerceIn(0, 2))
     fun setBgTexture(v: Int) = setInt(KEY_BG_TEXTURE, v.coerceIn(0, 2), bgTexture)

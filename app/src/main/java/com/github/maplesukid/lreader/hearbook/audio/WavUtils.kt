@@ -15,7 +15,8 @@ object WavUtils {
         file.parentFile?.mkdirs()
         val sr = if (sampleRate <= 0) 16000 else sampleRate
         // 先写 .tmp 再 rename：进程被杀不会留下半截 wav 被当成有效缓存
-        val tmp = File(file.parentFile, file.name + ".tmp")
+        // 临时名带时间戳：同章的多个合成/导出可能并发写同一组，共用固定名会互相踩
+        val tmp = File(file.parentFile, file.name + "." + System.nanoTime() + ".tmp")
         try {
             writeTo(tmp, pcm, sr, channels)
             if (!tmp.renameTo(file)) {

@@ -391,6 +391,8 @@ class BookOpener(
                 val map = SentenceStartsCache.computeForChapter(
                     { g -> r.resolvedGroupFile(bid, chapter, g, bucket).takeIf { it.isFile } },
                     ranges,
+                    // 优先用合成时落盘的采样：M4A 没有 PCM 波形可扫
+                    { g -> r.readSentenceStarts(bid, chapter, g, bucket) },
                 )
                 if (reading.bookId == bid && reading.isCurrentOpen(openGen) && sig == cacheKey) {
                     playback.sampledStarts = map
@@ -485,7 +487,7 @@ class BookOpener(
                 // 该章尚不在分章偏移缓存内（如无缝滚动刚跨章）：按该章自身正文算偏移，绝不写 0 覆盖或错章偏移
                 val ch = deps.repo?.readChapter(bid, chapter) ?: return@launch
                 val parsed = ChapterLoader.parse(ch.title, ch.content, reading.firstGroupSize, reading.groupSize, deps.replaceRules())
-                reading.registerChapterSentences(chapter, parsed.sentences)
+                reading.registerChapterStarts(chapter, parsed.sentenceStarts)
                 parsed.sentenceStarts.getOrElse(sentence) { 0 }
             }
             deps.progress?.saveText(bid, chapter, sentence, offset)

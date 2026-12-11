@@ -46,10 +46,12 @@ class SentenceStartsCache(maxChapters: Int = 8) {
          * 算一章的采样表：纯文件逻辑，不碰数据库/Audio。
          * groupFileAt 返回组文件（不存在返回 null 即跳过该组）；
          * ranges 是各组句区间；对不上的组不记入（调用方回退线性插值）。
+         * persistedStartsAt 读合成时落盘的采样（M4A 没法从音频头扫出来，优先用它）。
          */
         fun computeForChapter(
             groupFileAt: (Int) -> File?,
             ranges: List<IntRange>,
+            persistedStartsAt: (Int) -> IntArray? = { null },
         ): Map<Int, IntArray> {
             val out = HashMap<Int, IntArray>()
             for (g in ranges.indices) {
@@ -57,6 +59,11 @@ class SentenceStartsCache(maxChapters: Int = 8) {
                 if (n <= 0) continue
                 val f = groupFileAt(g) ?: continue
                 if (!f.isFile) continue
+                val saved = persistedStartsAt(g)
+                if (saved != null && saved.size == n) {
+                    out[g] = saved
+                    continue
+                }
                 WavUtils.scanSentenceStarts(f, n)?.let { out[g] = it }
             }
             return out

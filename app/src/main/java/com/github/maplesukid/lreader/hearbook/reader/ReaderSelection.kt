@@ -397,13 +397,14 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWavyUnderlines
 }
 
 /**
- * 选区浮层：有选区时盖在正文之上，吞掉所有点击/拖动。
+ * 选区浮层：有选区时盖在正文之上。
  *
  * 交互（对齐 Kindle / iBooks / 微信读书）：
  *  - 按住手柄拖动 = 连续调整选区两端（字符级）——调整范围只能靠拖手柄
  *  - 点其他地方（正文或空白）= 取消选区；不做“点哪跳到哪”
  *  - 调整完松手选区保持，操作栏还在，可以直接点划线
- * 因为它在最上层且消费事件，选中状态下不会误触发翻页/呼出抽屉。
+ * 只有真正抓到手柄才消费事件：选区激活时仍然可以滚动/翻页（看完再拖手柄扩选），
+ * 点空白取消时抬手事件会被吞掉，不会误触发正文点击。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -459,7 +460,6 @@ internal fun SelectionLayer(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
                     // 按下时判断抓的是哪个手柄（用球心位置命中，手感最跟手）
                     var which = -1
                     val sKnob = startKnobNow.value
@@ -470,6 +470,26 @@ internal fun SelectionLayer(
                     else if (dEnd < touchRadius) which = 1
                     val startLineHalfH = startAnchorNow.value?.let { (it.bottom - it.top) * 0.5f } ?: 0f
                     val endLineHalfH = endAnchorNow.value?.let { (it.bottom - it.top) * 0.5f } ?: 0f
+                    if (which < 0) {
+                        // 没抓到角标：不吞事件，让下面的翻页/滚动正常工作（选区激活时也能滑）。
+                        // 抬手基本没位移才算"点别处取消"，并吞掉这次抬手，避免同时触发正文点击。
+                        var moved = false
+                        val slop = viewConfiguration.touchSlop
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) {
+                                if (!moved) {
+                                    ch.consume()
+                                    onDismissNow.value()
+                                }
+                                break
+                            }
+                            if ((ch.position - down.position).getDistance() > slop) moved = true
+                        }
+                        return@awaitEachGesture
+                    }
+                    down.consume()
                     if (which >= 0) {
                         haptic.performHapticFeedback(
                             androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
@@ -497,8 +517,6 @@ internal fun SelectionLayer(
                         }
                     }
                     spyglass.value = null
-                    // 没抓手柄 = 取消选区。调整范围只能拖手柄，点击不移动手柄
-                    if (which < 0) onDismissNow.value()
                 }
             }
             .then(spyglassModifier)
@@ -531,7 +549,7 @@ internal fun SelectionLayer(
     }
 }
 
-/** 选区操作条：阅读模式展示「划线/复制/书签」，听书模式增加「从此句朗读」；点别处自动取消 */
+/** 选区操作条：阅读模式展示「划线/复制/书签」，听书模式增加「从此句朗读」；第二行「分享/全选/取消」 */
 @Composable
 internal fun SelectionActionBar(
     charCount: Int,
@@ -573,6 +591,15 @@ internal fun SelectionActionBar(
                 if (hearMode) {
                     SelAction("从此句朗读", onPlayFrom, Modifier.weight(1.25f))
                 }
+            }
+            // 第二行：以前 onShare/onSelectAll/onCancel 传了但没渲染，等于三个动作是死的
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                SelAction("分享", onShare, Modifier.weight(1f))
+                SelAction("全选", onSelectAll, Modifier.weight(1f))
+                SelAction("取消", onCancel, Modifier.weight(1f))
             }
         }
     }

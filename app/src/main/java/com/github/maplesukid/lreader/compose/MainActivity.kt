@@ -1,7 +1,9 @@
 package com.github.maplesukid.lreader.compose
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -45,8 +47,30 @@ class MainActivity : ComposeActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    /**
+     * 文件管理器/微信「用其他应用打开」：text/plain 直接导入（不弹预览，导完回书架）。
+     * singleTask 下二次打开走 onNewIntent。
+     */
+    @Suppress("DEPRECATION")
+    private fun handleOpenIntent(intent: Intent?) {
+        val uri = when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            else -> null
+        } ?: return
+        vm.importExternal(uri)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        handleOpenIntent(intent)
 
         setContent {
             AppTheme {

@@ -71,7 +71,7 @@ internal fun HearBookImportDialog(
     )
 }
 
-/** 对话框标题：线上和截图共用同一份（见 BatchImportTitle 的注释）。 */
+/** 对话框标题：线上和截图共用同一份（见 ScreenshotTest 的 DialogFrame 注释）。 */
 @Composable
 internal fun ImportPreviewTitle() {
     Text("导入书籍", fontWeight = FontWeight.SemiBold)

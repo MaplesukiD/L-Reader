@@ -40,10 +40,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import splitties.init.injectAsAppCtx
 import java.io.File
-import com.github.maplesukid.lreader.hearbook.ui.BatchImportActions
-import com.github.maplesukid.lreader.hearbook.ui.BatchImportBody
-import com.github.maplesukid.lreader.hearbook.ui.BatchImportTitle
-import com.github.maplesukid.lreader.hearbook.data.BatchQueue
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
 import com.github.maplesukid.lreader.hearbook.data.ChapterMeta
 import com.github.maplesukid.lreader.hearbook.ui.ChapterPane
@@ -72,7 +68,7 @@ import com.github.maplesukid.lreader.hearbook.data.TxtParser
  * 注意：Roborazzi 在 Robolectric 下截不到 Dialog/BottomSheet 自带窗口
  * （透明 Activity 的根节点是空的，会报 Unable to find the image），
  * 所以对话框/抽屉用帧摆出同款槽位（[DialogFrame]/[SheetFrame]），
- * 正文/标题/按钮直接复用线上同一套 composable（BatchImportBody 等），
+ * 正文/标题/按钮直接复用线上同一套 composable（ImportPreviewBody 等），
  * 版式漂移会被基线抓住，又不碰线上窗口逻辑。
  */
 @RunWith(RobolectricTestRunner::class)
@@ -120,45 +116,6 @@ class ScreenshotTest {
                         actions()
                     }
                 }
-            }
-        }
-    }
-
-    private fun fakeQueue(): BatchQueue {
-        val q = BatchQueue()
-        q.enqueue(
-            listOf(
-                "u1" to "长夜将明.txt",
-                "u2" to "山海志异.txt",
-                "u3" to "第3卷·星海.txt",
-            )
-        )
-        q.items[0].status = BatchQueue.Status.GENERATING
-        q.items[0].done = 3
-        q.items[0].total = 12
-        q.items[1].status = BatchQueue.Status.DONE
-        q.items[1].chapters = 48
-        q.items[2].status = BatchQueue.Status.FAILED
-        q.items[2].error = "编码探测失败"
-        return q
-    }
-
-    @Test
-    fun batchImportDialog() {
-        val queue = fakeQueue()
-        captureRoboImage {
-            MaterialTheme {
-                DialogFrame(
-                    title = { BatchImportTitle() },
-                    body = { BatchImportBody(queue) },
-                    actions = {
-                        BatchImportActions(
-                            running = true,
-                            onCancelRest = {},
-                            onDismiss = {},
-                        )
-                    },
-                )
             }
         }
     }

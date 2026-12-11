@@ -57,7 +57,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.audio.GenerateAllWorker
 import com.github.maplesukid.lreader.hearbook.data.HearBookLog
 import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
 import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
@@ -276,7 +275,6 @@ fun HearBookScreen(
             val err = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 runCatching {
                     for (b in targets) {
-                        GenerateAllWorker.cancel(context, b.id)
                         if (HearBookSession.book.value?.id == b.id) {
                             withContext(Dispatchers.Main) { vm.backToShelf() }
                         }
@@ -350,23 +348,6 @@ fun HearBookScreen(
         // 先登记再启动：launch 之后才赋值的话，启动瞬间点取消会点空
         importJob = job
         job.start()
-    }
-
-    // ---------------- 批量导入：多选 txt，逐本提交 ----------------
-    // 状态与任务都在 ViewModel（viewModelScope）：旋转重建组合不断导入
-    val batchQueue = vm.batchQueue
-    val showBatch = vm.showBatchDialog
-    val batchRunning = vm.batchRunning
-    LaunchedEffect(Unit) {
-        vm.batchEvents.collect { msg ->
-            toast = msg
-            reloadReads()
-        }
-    }
-
-    val pickMultiple = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        vm.startBatch(uris)
     }
 
     val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -472,7 +453,6 @@ fun HearBookScreen(
                     pickCover.launch("image/*")
                 },
                 onImport = { pickTxt.launch("text/plain") },
-                onImportBatch = { pickMultiple.launch(arrayOf("text/plain")) },
                 onRename = { b ->
                     renameBookId = b.id
                     renameText = b.name
@@ -581,14 +561,6 @@ fun HearBookScreen(
                 )
             }
 
-            if (showBatch) {
-                BatchImportDialog(
-                    queue = batchQueue,
-                    running = batchRunning,
-                    onCancelRest = { vm.cancelBatchRest() },
-                    onDismiss = { vm.dismissBatchDialog() },
-                )
-            }
             }
 
             // ---------------- 阅读（目录 / 正文）----------------

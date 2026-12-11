@@ -154,8 +154,8 @@ class ChapterCatalogTest {
             id = "b1",
             name = "测试书",
             chapters = listOf(
-                ChapterMeta(index = 0, title = "简介"),
-                ChapterMeta(index = 1, title = "第一章 起"),
+                ChapterMeta(index = 0, title = "简介", chars = 0, groupCount = 0),
+                ChapterMeta(index = 1, title = "第一章 起", chars = 100, groupCount = 1),
             ),
         )
         val cat = ChapterCatalog.forBook(book)

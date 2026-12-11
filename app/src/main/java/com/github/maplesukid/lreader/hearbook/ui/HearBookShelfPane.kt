@@ -20,8 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +39,7 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
@@ -73,7 +79,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.debounce
-import com.github.maplesukid.lreader.hearbook.data.BatchQueue
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
 
 @Composable
@@ -118,7 +123,6 @@ internal fun ShelfPane(
     onOpenCatalog: (BookMeta) -> Unit = onOpen,
     onPickCover: (BookMeta) -> Unit,
     onImport: () -> Unit,
-    onImportBatch: () -> Unit = {},
     onRename: (BookMeta) -> Unit,
     onClearAudio: (BookMeta) -> Unit,
     onDelete: (BookMeta) -> Unit,
@@ -142,6 +146,8 @@ internal fun ShelfPane(
     val selectedCount = shown.count { selectedIds[it.id] == true }
     var showAddMenu by remember { mutableStateOf(false) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
+    // 默认三列封面墙；右上角可切回单列详情列表
+    var gridMode by remember { mutableStateOf(true) }
 
     Column(Modifier.fillMaxSize()) {
         if (selectMode) {
@@ -169,6 +175,12 @@ internal fun ShelfPane(
                 title = "书架",
                 subtitle = if (books.isEmpty()) "还没有书" else "共 ${books.size} 本",
                 actions = {
+                    IconButton(onClick = { gridMode = !gridMode }) {
+                        Icon(
+                            if (gridMode) Icons.AutoMirrored.Rounded.List else Icons.Rounded.GridView,
+                            contentDescription = if (gridMode) "切换列表" else "切换网格",
+                        )
+                    }
                     Box {
                         IconButton(onClick = { showAddMenu = true }) {
                             Icon(Icons.Rounded.Add, contentDescription = "添加书籍")
@@ -181,11 +193,6 @@ internal fun ShelfPane(
                                 text = { Text("导入 TXT 书籍") },
                                 leadingIcon = { Icon(Icons.Rounded.Add, null) },
                                 onClick = { showAddMenu = false; onImport() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("批量导入多个 TXT") },
-                                leadingIcon = { Icon(Icons.Rounded.Folder, null) },
-                                onClick = { showAddMenu = false; onImportBatch() },
                             )
                             if (books.isNotEmpty()) {
                                 DropdownMenuItem(
@@ -272,15 +279,6 @@ internal fun ShelfPane(
             val shelfContext = LocalContext.current
             val shelfSettings = remember(shelfContext) { AppSettings.get(shelfContext) }
             val savedShelfScroll by shelfSettings.shelfScroll.collectAsState()
-            val shelfState = rememberLazyListState(
-                initialFirstVisibleItemIndex = savedShelfScroll
-                    .coerceIn(0, (books.size - 1).coerceAtLeast(0))
-            )
-            LaunchedEffect(shelfState) {
-                snapshotFlow { shelfState.firstVisibleItemIndex }
-                    .debounce(500)
-                    .collect { idx -> shelfSettings.setShelfScroll(idx) }
-            }
             if (shown.isEmpty()) {
                 EmptyHint(
                     icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(52.dp)) },
@@ -288,7 +286,40 @@ internal fun ShelfPane(
                     subtitle = "切换「全部」或从其他分组移入",
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
+            } else if (gridMode) {
+                val gridState = rememberLazyGridState()
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 84.dp),
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    gridItemsIndexed(shown, key = { _, b -> b.id }) { _, b ->
+                        BookGridCard(
+                            book = b,
+                            coverPath = coverPathOf(b.id),
+                            lastRead = lastReadOf(b.id),
+                            selectMode = selectMode,
+                            selected = selectedIds[b.id] == true,
+                            onOpen = { if (selectMode) onSelectBook(b) else onOpen(b) },
+                            onLongClick = {
+                                if (!selectMode) onLongPressBook(b) else onSelectBook(b)
+                            },
+                        )
+                    }
+                }
             } else {
+                val shelfState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = savedShelfScroll
+                        .coerceIn(0, (books.size - 1).coerceAtLeast(0))
+                )
+                LaunchedEffect(shelfState) {
+                    snapshotFlow { shelfState.firstVisibleItemIndex }
+                        .debounce(500)
+                        .collect { idx -> shelfSettings.setShelfScroll(idx) }
+                }
                 LazyColumn(
                     state = shelfState,
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 84.dp),
@@ -335,6 +366,88 @@ internal fun ShelfPane(
         }
 
         footer()
+    }
+}
+
+/** 书架网格卡：封面墙用，只留封面 + 书名 + 进度；点按/长按/多选行为与列表卡一致 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun BookGridCard(
+    book: BookMeta,
+    coverPath: String?,
+    lastRead: Pair<Int, Int>?,
+    selectMode: Boolean,
+    selected: Boolean,
+    onOpen: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val color = coverColor(book.name)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = onOpen, onLongClick = onLongClick),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(3f / 4f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.72f)))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                book.name.take(1),
+                color = Color.White,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            if (coverPath != null) {
+                coil3.compose.AsyncImage(
+                    model = coverPath,
+                    contentDescription = "封面",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (selectMode) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHighest
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(
+                            Icons.Rounded.Check, null,
+                            Modifier.size(13.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            book.name,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val totalCh = book.chapterCount.coerceAtLeast(1)
+        val pct = if (lastRead != null) (((lastRead.first + 1) * 100f) / totalCh).toInt().coerceIn(1, 100) else 0
+        Text(
+            if (lastRead != null) "已读 $pct%" else "未开始",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -606,78 +719,6 @@ private fun GroupSetDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
-}
-
-/** 批量导入：多选 txt 逐本提交，逐本显示状态；取消只影响还没开始的书 */
-@Composable
-internal fun BatchImportDialog(
-    queue: BatchQueue,
-    running: Boolean,
-    onCancelRest: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = { if (!running) onDismiss() },
-        title = { BatchImportTitle() },
-        text = { BatchImportBody(queue) },
-        confirmButton = { BatchImportActions(running, onCancelRest, onDismiss) },
-    )
-}
-
-/**
- * 对话框槽位拆出来：Roborazzi 在 Robolectric 下截不到 Dialog 自带窗口
- * （透明 Activity 根节点是空的），截图用例走 [DialogFrame] 复用同一套槽位，
- * 线上继续走 AlertDialog。
- */
-@Composable
-internal fun BatchImportTitle() {
-    Text("批量导入")
-}
-
-@Composable
-internal fun BatchImportBody(queue: BatchQueue) {
-    if (queue.items.isEmpty()) {
-        Text("没有文件。")
-    } else {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-            itemsIndexed(queue.items, key = { _, it -> it.key }) { _, item ->
-                val statusText = when (item.status) {
-                    BatchQueue.Status.IDLE -> "等待中"
-                    BatchQueue.Status.GENERATING ->
-                        if (item.total > 0) "导入中 ${item.done}/${item.total} 章" else "准备中…"
-                    BatchQueue.Status.DONE -> "完成（${item.chapters} 章）"
-                    BatchQueue.Status.FAILED -> "失败：${item.error ?: "未知错误"}"
-                    BatchQueue.Status.SKIPPED -> "已跳过"
-                }
-                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Text(
-                        item.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        statusText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun BatchImportActions(
-    running: Boolean,
-    onCancelRest: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    if (running) {
-        TextButton(onClick = onCancelRest) { Text("取消剩余") }
-    } else {
-        TextButton(onClick = onDismiss) { Text("关闭") }
-    }
 }
 
 // =====================================================================

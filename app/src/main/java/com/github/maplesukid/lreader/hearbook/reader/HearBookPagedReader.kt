@@ -182,11 +182,16 @@ fun PagedReader(
                 fontFamily, widthPx.toInt(), heightPx.toInt(), chapterTitle,
             )
         }
-        var pages by remember(paginateKey) {
-            mutableStateOf(PagerCache.peek(paginateKey) ?: emptyList())
-        }
+        // 不在 key 变化时清空 pages：捏合字号/旋转会让 paginateKey 每帧都变，
+        // 一清空整章就闪"排版中…"。这里保留上一次排好的页面顶着，新结果算完自动替换。
+        // 换章不会串：AnimatedContent 按章快照建新的 PagedReader 组合。
+        var pages by remember { mutableStateOf(PagerCache.peek(paginateKey) ?: emptyList()) }
         LaunchedEffect(paginateKey) {
-            if (pages.isNotEmpty()) return@LaunchedEffect
+            val cached = PagerCache.peek(paginateKey)
+            if (cached != null) {
+                pages = cached
+                return@LaunchedEffect
+            }
             pages = withContext(Dispatchers.Default) {
                 PagerCache.getOrPut(paginateKey) {
                     paginate(

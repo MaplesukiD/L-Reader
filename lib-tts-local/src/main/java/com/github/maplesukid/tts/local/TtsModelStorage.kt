@@ -2,20 +2,29 @@ package com.github.maplesukid.tts.local
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -28,6 +37,40 @@ object TtsModelStorage {
 
     private const val DIR_ROOT = "tts"
     private const val READY_MARKER = ".ready"
+
+    /** 同一目标文件只允许一个写入者：取消后旧 writer 还没退出时又点续传，会抢同一个 .part */
+    private val fileLocks = ConcurrentHashMap<String, Mutex>()
+
+    /** 应用级下载作用域：离开语音包页面/转屏不再把 140MB 的下载连带取消 */
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
+
+    /** 启动（或复用）某音色包的下载；返回的 Job 只用于页面观察，取消请调 [cancelDownload] */
+    fun startDownload(context: Context, modelId: String, mirrorBase: String = MIRROR_MODELSCOPE): Job {
+        val pack = TtsModels.sharedPackId(modelId)
+        val alive = downloadJobs[pack]
+        if (alive != null && alive.isActive) return alive
+        val job = downloadScope.launch {
+            runCatching { downloadModel(context.applicationContext, pack, mirrorBase) }
+        }
+        downloadJobs[pack] = job
+        job.invokeOnCompletion {
+            if (downloadJobs[pack] === job) downloadJobs.remove(pack)
+        }
+        return job
+    }
+
+    /** 取消下载：进度立刻退出"下载中"，半截 .part 留着可续传 */
+    fun cancelDownload(modelId: String) {
+        val pack = TtsModels.sharedPackId(modelId)
+        downloadJobs.remove(pack)?.cancel()
+        _progress.value = _progress.value + (
+            pack to DownloadProgress(pack, downloading = false, currentFile = "已取消")
+            )
+    }
+
+    fun isDownloading(modelId: String): Boolean =
+        downloadJobs[TtsModels.sharedPackId(modelId)]?.isActive == true
 
     const val MIRROR_MODELSCOPE = "https://modelscope.cn"
     const val MIRROR_HF = "https://hf-mirror.com"
@@ -358,31 +401,34 @@ object TtsModelStorage {
         return ordered.distinct()
     }
 
-    private fun downloadOneWithRetry(
+    private suspend fun downloadOneWithRetry(
         spec: ModelFile,
         dest: File,
         mirrorBase: String,
         onDelta: (Long) -> Unit,
     ) {
         dest.parentFile?.mkdirs()
-        val urls = candidateUrls(spec, mirrorBase)
-        var lastErr: Throwable? = null
-        for (url in urls) {
-            repeat(2) {
-                try {
-                    downloadResumable(url, dest, spec.minBytes, onDelta)
-                    return
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    lastErr = e
+        val lock = synchronized(fileLocks) { fileLocks.getOrPut(dest.absolutePath) { Mutex() } }
+        lock.withLock {
+            val urls = candidateUrls(spec, mirrorBase)
+            var lastErr: Throwable? = null
+            for (url in urls) {
+                repeat(2) {
+                    try {
+                        downloadResumable(url, dest, spec.minBytes, onDelta)
+                        return
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastErr = e
+                    }
                 }
             }
+            throw lastErr ?: IllegalStateException("下载 ${spec.relPath} 失败")
         }
-        throw lastErr ?: IllegalStateException("下载 ${spec.relPath} 失败")
     }
 
-    private fun downloadResumable(
+    private suspend fun downloadResumable(
         urlStr: String,
         dest: File,
         minBytes: Long,
@@ -415,6 +461,9 @@ object TtsModelStorage {
             conn.inputStream.use { ins ->
                 FileOutputStream(part, append).use { out ->
                     while (true) {
+                        // 阻塞 read 循环必须自己查取消：否则点"取消"后写盘还在跑，
+                        // 再点"断点续传"就会有两个 writer 写同一个 .part
+                        currentCoroutineContext().ensureActive()
                         val n = ins.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
