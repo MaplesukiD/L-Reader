@@ -358,6 +358,79 @@ class HearBookRepository(
         bumpAudioGeneration()
     }
 
+    private fun modelBucketPrefixes(modelId: String): List<String> {
+        val norm = TtsModels.normalizeId(modelId)
+        val ids = when (norm) {
+            TtsModels.FEMALE_YOUNG -> listOf(
+                TtsModels.FEMALE_YOUNG,
+                "melo", "xiaoya_female", "matcha_female", "kokoro_female", "kokoro_v1_1", "kokoro"
+            )
+            TtsModels.MALE_YOUNG -> listOf(
+                TtsModels.MALE_YOUNG,
+                "wnj_male", "kokoro_male"
+            )
+            else -> listOf(norm)
+        }
+        return ids.map { "Mp${it}_" }
+    }
+
+    private fun isModelBucket(bucketName: String, prefixes: List<String>): Boolean =
+        prefixes.any { bucketName.startsWith(it) }
+
+    /** 统计某个音色（modelId）在所有书下已生成的章节音频总字节数 */
+    fun modelAudioBytes(modelId: String): Long {
+        val norm = TtsModels.normalizeId(modelId)
+        if (norm == TtsModels.SYSTEM) return 0L
+        val prefixes = modelBucketPrefixes(norm)
+        var sum = 0L
+        for (book in root().listFiles().orEmpty()) {
+            for (d in book.listFiles().orEmpty()) {
+                if (!d.isDirectory || !d.name.startsWith("a")) continue
+                for (bucket in d.listFiles().orEmpty()) {
+                    if (bucket.isDirectory && isModelBucket(bucket.name, prefixes)) {
+                        sum += dirBytes(bucket)
+                    }
+                }
+            }
+        }
+        return sum
+    }
+
+    /** 删除某个音色（modelId）在所有书下已生成的章节音频与对应 DB 记录 */
+    suspend fun clearModelAudio(modelId: String) {
+        val norm = TtsModels.normalizeId(modelId)
+        if (norm == TtsModels.SYSTEM) return
+        if (TtsModels.normalizeId(HearBookProgress(ctx).ttsModel()) == norm) {
+            runCatching { GenerateAllWorker.cancelAll(ctx) }
+        }
+        val prefixes = modelBucketPrefixes(norm)
+        for (book in root().listFiles().orEmpty()) {
+            val bookId = book.name
+            for (d in book.listFiles().orEmpty()) {
+                if (!d.isDirectory || !d.name.startsWith("a")) continue
+                val ch = d.name.removePrefix("a").toIntOrNull() ?: continue
+                var removedAny = false
+                for (bucket in d.listFiles().orEmpty()) {
+                    if (bucket.isDirectory && isModelBucket(bucket.name, prefixes)) {
+                        deleteTree(bucket)
+                        removedAny = true
+                    }
+                }
+                if (removedAny) {
+                    val sig = audioSig(bookId, ch)
+                    val sigModel = sig?.substringBefore('|')?.let { TtsModels.normalizeId(it) }
+                    if (sigModel == norm) {
+                        resetChapterAudioRows(bookId, ch)
+                    }
+                    if (d.listFiles().isNullOrEmpty()) {
+                        deleteTree(d)
+                    }
+                }
+            }
+        }
+        bumpAudioGeneration()
+    }
+
     // ---------------- 书 ----------------
 
     /** 书架页用：Room 的 Flow，book 变动会自动推新列表（轻量，不带章节索引） */

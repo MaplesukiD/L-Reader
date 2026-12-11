@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -42,11 +43,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 离线语音包下载与朗读音色选择（二级页面）：
@@ -57,6 +61,7 @@ import kotlinx.coroutines.launch
 fun HearBookVoicePacksScreen() {
     val context = LocalContext.current
     val vm: HearBookViewModel = viewModel()
+    val repo = remember(context) { HearBookRepository(context) }
     val scope = rememberCoroutineScope()
     val voice by vm.voice.collectAsState()
     val progressMap by TtsModelStorage.progress.collectAsState()
@@ -64,6 +69,18 @@ fun HearBookVoicePacksScreen() {
     var mirrorBase by remember { mutableStateOf(TtsModelStorage.MIRROR_MODELSCOPE) }
     val jobs = remember { mutableStateMapOf<String, Job>() }
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
+    var modelAudioBytes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+
+    fun refreshAudioBytes() {
+        scope.launch {
+            val map = withContext(Dispatchers.IO) {
+                TtsModels.all.associate { it.id to repo.modelAudioBytes(it.id) }
+            }
+            modelAudioBytes = map
+        }
+    }
+
+    LaunchedEffect(Unit, gen) { refreshAudioBytes() }
 
     val currentModelId = TtsModels.normalizeId(voice.modelId)
 
@@ -134,6 +151,7 @@ fun HearBookVoicePacksScreen() {
             val bytes = remember(gen, m.id) {
                 if (isSystem) 0L else TtsModelStorage.modelBytes(context, m.id)
             }
+            val audioBytes = if (isSystem) 0L else (modelAudioBytes[m.id] ?: 0L)
             val dl = if (isSystem) null else TtsModelStorage.progressFor(progressMap, m.id)
             val isCurrent = currentModelId == m.id
 
@@ -159,11 +177,15 @@ fun HearBookVoicePacksScreen() {
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            val audioSuffix = if (audioBytes > 0L) {
+                                " · 音频 %.1f MB".format(audioBytes / 1024f / 1024f)
+                            } else ""
                             val tag = when {
                                 isCurrent && isSystem -> "当前使用中 · 免下载"
-                                isCurrent -> "当前使用中 · %.1f MB".format(bytes / 1024f / 1024f)
+                                isCurrent -> "当前使用中 · %.1f MB$audioSuffix".format(bytes / 1024f / 1024f)
                                 isSystem -> "系统自带 · 0 MB"
-                                ready -> "已下载 · %.1f MB".format(bytes / 1024f / 1024f)
+                                ready -> "已下载 · %.1f MB$audioSuffix".format(bytes / 1024f / 1024f)
+                                audioBytes > 0L -> "未下载 · 约 ${m.sizeMb} MB · 残留音频 %.1f MB".format(audioBytes / 1024f / 1024f)
                                 else -> "未下载 · 约 ${m.sizeMb} MB"
                             }
                             Text(
@@ -239,7 +261,7 @@ fun HearBookVoicePacksScreen() {
                                             tint = MaterialTheme.colorScheme.error,
                                         )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("移除", color = MaterialTheme.colorScheme.error)
+                                        Text("删除音色", color = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }
@@ -249,9 +271,19 @@ fun HearBookVoicePacksScreen() {
                                     Spacer(Modifier.width(6.dp))
                                     Text(if (dl?.error != null) "断点续传" else "下载音色")
                                 }
-                                if (bytes > 0L) {
+                                if (bytes > 0L || audioBytes > 0L) {
                                     TextButton(onClick = { pendingDeleteId = m.id }) {
-                                        Text("清理残留", color = MaterialTheme.colorScheme.error)
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            if (bytes > 0L) "清理残留" else "清理音频",
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
                                     }
                                 }
                             }
@@ -265,16 +297,32 @@ fun HearBookVoicePacksScreen() {
     val delId = pendingDeleteId
     if (delId != null) {
         val info = TtsModels.byId(delId)
+        val delAudioBytes = modelAudioBytes[delId] ?: 0L
+        val msg = if (delAudioBytes > 0L) {
+            "将从软件私有缓存删除该音色语音包及已生成的 %.1f MB 章节音频，若当前正在使用则自动切回系统语音兜底。".format(
+                delAudioBytes / 1024f / 1024f
+            )
+        } else {
+            "将从软件私有缓存删除该音色语音包文件（含该音色关联的章节音频），若当前正在使用则自动切回系统语音兜底。"
+        }
         HearConfirmDialog(
-            title = "移除「${info.name.substringBefore(" ·")}」？",
-            message = "将从软件私有缓存删除该语音包文件，若当前正在使用则自动切回系统语音兜底。",
-            confirmText = "移除",
+            title = "删除「${info.name.substringBefore(" ·")}」？",
+            message = msg,
+            confirmText = "删除",
             onConfirm = {
                 pendingDeleteId = null
                 jobs.remove(delId)?.cancel()
-                TtsModelStorage.deleteModel(context, delId)
-                if (currentModelId == delId) {
-                    vm.setVoice(TtsModels.SYSTEM, 0, -1)
+                scope.launch {
+                    vm.quiesceAudioTasks()
+                    withContext(Dispatchers.IO) {
+                        TtsModelStorage.deleteModel(context, delId)
+                        repo.clearModelAudio(delId)
+                    }
+                    if (currentModelId == delId) {
+                        vm.setVoice(TtsModels.SYSTEM, 0, -1)
+                    }
+                    vm.clearAudioState()
+                    refreshAudioBytes()
                 }
             },
             onDismiss = { pendingDeleteId = null },
