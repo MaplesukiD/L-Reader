@@ -31,9 +31,6 @@
   - **统一悬浮窗 & 系统媒体控制**: 离开正文切换至目录、书架或设置页时自动浮现底部药丸播控条，回到正文自动隐身且播放不断;锁屏与系统通知栏集成 Media3 `MediaSessionService` 持续播控。
 - **M4A 高压缩音频缓存**: 合成 PCM 经软限幅峰值归一化消除削波杂音后编码为 `96kbps` AAC-LC (`.m4a`)，兼顾清亮语音频响与小体积存储，并支持按章导出分享。
 
-### 4. 应用更新与辅助工具
-- **应用内自更新**: 每次冷启动若检测到网络可用，将静默检查 GitHub Release 最新版本(优先通过 `ghfast.top` / `gh-proxy.com` 国内镜像拉取 `update.json`，兜底 GitHub Releases API)，支持设置页手动 **「检查更新」**、断点续传、SHA-256 校验与一键拉起系统安装。
-- **正文净化与运行日志**: 支持正文替换规则管理;运行日志支持普通 `INFO` 跨日自动清理且长期保留历史 `ERROR` 排查记录。
 
 ---
 
@@ -68,10 +65,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1
 
 ## 致谢
 
-- [sherpa-onnx](https: //github.com/k2-fsa/sherpa-onnx) —— 端侧离线语音合成推理运行时
-- [Matcha-icefall-zh-baker](https: //huggingface.co/csukuangfj/matcha-icefall-zh-baker) & [vits-piper-zh_CN-chaowen-medium](https: //huggingface.co/csukuangfj2/vits-piper-zh_CN-chaowen-medium) —— 中文女青与男青离线语音模型
-- [AndroidX Media3](https: //github.com/androidx/media) & [Jetpack Compose](https: //developer.android.com/jetpack/compose) —— 音频播放控制与声明式界面框架
-- [Legado](https: //github.com/gedoor/legado) —— 默认 TXT 目录分章规则设计参考
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) —— 端侧离线语音合成推理运行时
+- [Matcha-icefall-zh-baker](https://huggingface.co/csukuangfj/matcha-icefall-zh-baker) & [vits-piper-zh_CN-chaowen-medium](https://huggingface.co/csukuangfj2/vits-piper-zh_CN-chaowen-medium) —— 中文女青与男青离线语音模型
+- [AndroidX Media3](https://github.com/androidx/media) & [Jetpack Compose](https://developer.android.com/jetpack/compose) —— 音频播放控制与声明式界面框架
+- [Legado](https://github.com/gedoor/legado) —— 默认 TXT 目录分章规则设计参考
 
 ---
 
