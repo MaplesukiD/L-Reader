@@ -605,7 +605,8 @@ private fun PagedPageSlot(
                             continue
                         }
                         pinchDist = 0f
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: run {
+                        val ch = ev.changes.firstOrNull { it.id == down.id }
+                        if (ch == null) {
                             if (dragCurlDir != 0) {
                                 curlCtrl.finishDrag(complete = false, targetPage = pagerState.currentPage)
                                 dragCurlDir = 0
