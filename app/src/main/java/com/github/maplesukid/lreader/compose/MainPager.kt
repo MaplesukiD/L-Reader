@@ -75,6 +75,8 @@ import com.github.maplesukid.lreader.hearbook.ui.UnifiedListeningPill
 import com.github.maplesukid.lreader.hearbook.ui.cycleSleepTimer
 import com.github.maplesukid.lreader.hearbook.ui.sleepLabelOf
 import com.github.maplesukid.lreader.conf.AppConfig
+import com.github.maplesukid.lreader.update.AppUpdateDialogHost
+import com.github.maplesukid.lreader.update.AppUpdateManager
 import kotlinx.coroutines.launch
 
 
@@ -99,6 +101,10 @@ fun MainPager() {
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        AppUpdateManager.checkOnStartup(context)
+    }
 
     // 设置页的二级入口：0 无，2 日志，4 生成队列，5 章节音频。
     // rememberSaveable：旋转/进程重建后二级页还在，不会把用户踢回列表
@@ -313,6 +319,9 @@ fun MainPager() {
                     )
                 }
             }
+
+            // 应用内自更新弹窗（进首页自动检查 / 设置页手动触发）
+            AppUpdateDialogHost()
     }
 }
 

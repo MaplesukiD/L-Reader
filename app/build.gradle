@@ -73,7 +73,7 @@ android {
 
     signingConfigs {
         release {
-            // 自用：如果没有 local.properties 就跳过，debug 不受影响
+            // 无 local.properties 时跳过 release 签名配置，不影响 debug 构建
             def propsFile = project.rootProject.file("local.properties")
             if (propsFile.exists()) {
                 Properties pro = new Properties()
@@ -110,7 +110,7 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {
-            // 自用：用默认 debug 签名，避免缺 local.properties 编不过
+            // 使用默认 debug 签名，无需配置 local.properties
             applicationIdSuffix ".debug"
             versionNameSuffix "_debug"
         }

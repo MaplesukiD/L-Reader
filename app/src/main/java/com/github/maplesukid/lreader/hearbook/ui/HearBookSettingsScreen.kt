@@ -86,6 +86,7 @@ import com.github.maplesukid.lreader.hearbook.reader.HearBookFonts
 import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
 import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
+import com.github.maplesukid.lreader.update.AppUpdateManager
 
 private val DEFAULT_SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
 private val PREFETCH_OPTIONS = listOf(3, 5, 8, 10)
@@ -339,28 +340,60 @@ fun HearBookSettingsPane(
                 chevron = true,
             ) { onOpenSub(SettingsSubPage.APP) }
             GroupDivider()
+            val updateState by AppUpdateManager.state.collectAsState()
+            val newInfo = updateState.info
+            val updateSubtitle = when (updateState.phase) {
+                AppUpdateManager.Phase.Checking -> "正在检查新版本…"
+                AppUpdateManager.Phase.Downloading -> "正在下载 ${newInfo?.tagName.orEmpty()}…"
+                AppUpdateManager.Phase.ReadyToInstall -> "${newInfo?.tagName.orEmpty()} 已下载就绪，点击安装"
+                AppUpdateManager.Phase.Available -> if (newInfo != null) "发现新版本 ${newInfo.tagName}，点击更新" else "当前 L-Reader v${BuildConfig.VERSION_NAME}"
+                else -> "当前版本 L-Reader v${BuildConfig.VERSION_NAME}"
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .clickable(enabled = updateState.phase != AppUpdateManager.Phase.Checking) {
+                        when (updateState.phase) {
+                            AppUpdateManager.Phase.Available,
+                            AppUpdateManager.Phase.Downloading,
+                            AppUpdateManager.Phase.ReadyToInstall -> AppUpdateManager.openDialog()
+                            else -> AppUpdateManager.checkManually(context) { phase, _, err ->
+                                when (phase) {
+                                    AppUpdateManager.Phase.UpToDate ->
+                                        tip = "当前已是最新版本（v${BuildConfig.VERSION_NAME}）"
+                                    AppUpdateManager.Phase.Error ->
+                                        tip = err ?: "检查更新失败，请稍后重试"
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    Icons.AutoMirrored.Rounded.MenuBook,
+                    Icons.Rounded.Downloading,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (newInfo != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(14.dp))
-                Text(
-                    "版本",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "L-Reader v${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "检查更新",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        updateSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (newInfo != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

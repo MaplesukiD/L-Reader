@@ -90,8 +90,49 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleAppRelease --build-cache --parallel --daemon --warning-mode all
 
-      - name: APK 列表
-        run: ls -l "${{ env.outputs_dir }}/apk/app/release/"
+      - name: APK 列表与生成 update.json
+        run: |
+          set -e
+          out_dir="${{ env.outputs_dir }}/apk/app/release"
+          ls -l "$out_dir"
+          apk_file=$(ls "$out_dir"/*.apk | head -n 1)
+          apk_name=$(basename "$apk_file")
+          ver_name="${GITHUB_REF_NAME#v}"
+          ver_code=$(python3 -c '
+          import json, os, time
+          meta = os.path.join(os.environ["outputs_dir"], "apk/app/release/output-metadata.json")
+          vc = int(time.time() // 60)
+          if os.path.isfile(meta):
+              data = json.load(open(meta, encoding="utf-8"))
+              els = data.get("elements") or []
+              if els and els[0].get("versionCode"):
+                  vc = int(els[0]["versionCode"])
+          print(vc)
+          ')
+          sha=$(sha256sum "$apk_file" | awk '{print $1}')
+          sz=$(stat -c%s "$apk_file")
+          prev_tag=$(git tag --sort=-v:refname | grep -v "^${GITHUB_REF_NAME}$" | head -n 1 || true)
+          if [ -n "$prev_tag" ]; then
+            notes=$(git log "${prev_tag}..${GITHUB_REF_NAME}" --pretty=format:"• %s" --no-merges | head -n 12 || true)
+          else
+            notes=$(git log -n 8 --pretty=format:"• %s" --no-merges || true)
+          fi
+          python3 - "$ver_name" "$ver_code" "${GITHUB_REF_NAME}" "$apk_name" "$sz" "$sha" "$notes" "$out_dir/update.json" <<'PY'
+          import json, sys
+          ver_name, ver_code, tag, apk_name, sz, sha, notes, dst = sys.argv[1:9]
+          obj = {
+              "versionName": ver_name,
+              "versionCode": int(ver_code),
+              "tagName": tag,
+              "apkName": apk_name,
+              "sizeBytes": int(sz),
+              "sha256": sha,
+              "changelog": notes.strip(),
+          }
+          with open(dst, "w", encoding="utf-8") as f:
+              json.dump(obj, f, ensure_ascii=False, indent=2)
+          PY
+          cat "$out_dir/update.json"
 
       - name: 发布到 GitHub Release
         uses: softprops/action-gh-release@v2
@@ -103,5 +144,6 @@ jobs:
           prerelease: false
           files: |
             ${{ env.outputs_dir }}/apk/app/release/*.apk
+            ${{ env.outputs_dir }}/apk/app/release/update.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
