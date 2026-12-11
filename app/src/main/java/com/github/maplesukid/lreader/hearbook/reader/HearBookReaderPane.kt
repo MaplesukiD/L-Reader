@@ -196,6 +196,8 @@ private data class ReaderPlaySnap(
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+// 章节过渡的 AnimatedContent 内容 key 在外层 reader 状态上，不直接消费 targetState
+@Suppress("UnusedContentLambdaTargetStateParameter")
 @Composable
 internal fun ReaderPane(
     reader: HearBookSession.ReaderState,

@@ -249,10 +249,14 @@ object AudioCodec {
                         if (sampleSize < 0) break
                         val flags = extractor.sampleFlags
                         val samplePtsUs = extractor.sampleTime.coerceAtLeast(0L)
-                        if ((flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && sampleSize > 0) {
+                        // MediaExtractor 与 MediaCodec 的标志位数值含义不同，按位翻译后再交给 muxer
+                        val codecFlags =
+                            (if (flags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_SYNC_FRAME else 0) or
+                                (if (flags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME != 0) MediaCodec.BUFFER_FLAG_PARTIAL_FRAME else 0)
+                        if (sampleSize > 0) {
                             buf.position(0)
                             buf.limit(sampleSize)
-                            info.set(0, sampleSize, offsetUs + samplePtsUs, flags)
+                            info.set(0, sampleSize, offsetUs + samplePtsUs, codecFlags)
                             muxer.writeSampleData(muxTrack, buf, info)
                             if (samplePtsUs > fileMaxPtsUs) fileMaxPtsUs = samplePtsUs
                         }
