@@ -81,6 +81,12 @@ data class ProgressTextRow(
     val sentenceIndex: Int,
 )
 
+/** 书架聚合：一次查出当前在读章节标题，展示真实章名不按数组下标硬拼 */
+data class ProgressTitleRow(
+    val bookId: String,
+    val title: String,
+)
+
 @Entity(tableName = "progress")
 data class ProgressEntity(
     @PrimaryKey val bookId: String,

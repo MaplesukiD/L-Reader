@@ -118,7 +118,7 @@ fun HearBookVoicePacksScreen() {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "各语音包彼此独立下载与保存（均在软件私有缓存内，不建手机外部文件夹），可在「清理缓存」中统一清空。",
+                        "各语音包彼此独立下载与保存（均在软件私有缓存内，不建手机外部文件夹），可在此单独删除某个音色，或在「清理缓存」中统一清空。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -231,7 +231,7 @@ fun HearBookVoicePacksScreen() {
                                     OutlinedButton(onClick = {}, enabled = false) { Text("正在使用") }
                                 }
                                 if (!isSystem) {
-                                    TextButton(onClick = { pendingDeleteId = m.id }) {
+                                    OutlinedButton(onClick = { pendingDeleteId = m.id }) {
                                         Icon(
                                             Icons.Rounded.Delete,
                                             contentDescription = null,
@@ -239,7 +239,7 @@ fun HearBookVoicePacksScreen() {
                                             tint = MaterialTheme.colorScheme.error,
                                         )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("移除", color = MaterialTheme.colorScheme.error)
+                                        Text("删除音色", color = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }
@@ -250,7 +250,14 @@ fun HearBookVoicePacksScreen() {
                                     Text(if (dl?.error != null) "断点续传" else "下载音色")
                                 }
                                 if (bytes > 0L) {
-                                    TextButton(onClick = { pendingDeleteId = m.id }) {
+                                    OutlinedButton(onClick = { pendingDeleteId = m.id }) {
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                        Spacer(Modifier.width(4.dp))
                                         Text("清理残留", color = MaterialTheme.colorScheme.error)
                                     }
                                 }
@@ -266,15 +273,20 @@ fun HearBookVoicePacksScreen() {
     if (delId != null) {
         val info = TtsModels.byId(delId)
         HearConfirmDialog(
-            title = "移除「${info.name.substringBefore(" ·")}」？",
-            message = "将从软件私有缓存删除该语音包文件，若当前正在使用则自动切回系统语音兜底。",
-            confirmText = "移除",
+            title = "删除「${info.name.substringBefore(" ·")}」？",
+            message = "仅删除该语音包的模型文件，不影响其他已下载音色；若当前正在使用则自动切回系统语音兜底。",
+            confirmText = "删除",
             onConfirm = {
                 pendingDeleteId = null
                 jobs.remove(delId)?.cancel()
-                TtsModelStorage.deleteModel(context, delId)
-                if (currentModelId == delId) {
-                    vm.setVoice(TtsModels.SYSTEM, 0, -1)
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    vm.quiesceAudioTasks()
+                    TtsModelStorage.deleteModel(context, delId)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        if (currentModelId == delId) {
+                            vm.setVoice(TtsModels.SYSTEM, 0, -1)
+                        }
+                    }
                 }
             },
             onDismiss = { pendingDeleteId = null },

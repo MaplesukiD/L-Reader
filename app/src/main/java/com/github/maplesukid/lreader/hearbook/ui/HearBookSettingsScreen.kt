@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Downloading
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -207,7 +209,7 @@ fun HearBookSettingsPane(
             GroupDivider()
             NavRow(
                 title = "离线语音包下载管理",
-                subtitle = if (modelBytes > 0) "已占用 ${fmtBytes(modelBytes)} · 女青/男青/多角色自选下载" else "从国内镜像按需下载女青 / 男青 / 多角色模型",
+                subtitle = if (modelBytes > 0) "已占用 ${fmtBytes(modelBytes)} · 标贝女青 / 超文男声按需管理" else "从国内镜像按需下载标贝女青 / 超文男声模型",
                 icon = Icons.Rounded.Download,
                 chevron = true,
             ) { onOpenSub(SettingsSubPage.VOICES) }
@@ -465,14 +467,28 @@ fun HearBookSettingsPane(
         )
     }
     if (showEngine) {
+        val currentVoiceId by vm.voice.collectAsState()
         EnginePickDialog(
-            current = vm.voiceState().first,
+            current = currentVoiceId.modelId,
             onPick = { id ->
                 scope.launch {
-                    val firstVoice = if (id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
-                    else com.github.maplesukid.tts.local.TtsModels.byId(id).voices.firstOrNull()?.id ?: 0
+                    val firstVoice = if (id == TtsModels.SYSTEM) 0
+                    else TtsModels.byId(id).voices.firstOrNull()?.id ?: 0
                     vm.setVoice(id, firstVoice, -1)
                     showEngine = false
+                }
+            },
+            onDeleteModel = { id ->
+                scope.launch(Dispatchers.IO) {
+                    vm.quiesceAudioTasks()
+                    TtsModelStorage.deleteModel(context, id)
+                    withContext(Dispatchers.Main) {
+                        if (TtsModels.normalizeId(vm.voiceState().first) == id) {
+                            vm.setVoice(TtsModels.SYSTEM, 0, -1)
+                        }
+                        refreshSize()
+                        tip = "已删除「${TtsModels.byId(id).name.substringBefore(" ·")}」"
+                    }
                 }
             },
             onManagePacks = {
@@ -782,31 +798,41 @@ private fun NavRow(
     }
 }
 
-/** 朗读语音选择：展示系统兜底 / 女青全文 / 男青全文 / 多角色自动配音，未下载项可直跳去下载 */
+/** 朗读语音选择：展示系统兜底 / 女青全文 / 男青全文，已下载项支持单独删除，未下载项可直跳去下载 */
 @Composable
 private fun EnginePickDialog(
     current: String,
     onPick: (String) -> Unit,
+    onDeleteModel: (String) -> Unit,
     onManagePacks: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val curNorm = TtsModels.normalizeId(current)
+    val gen by TtsModelStorage.generation.collectAsState()
+    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("选择朗读语音") },
         text = {
             Column {
                 TtsModels.all.forEach { m ->
+                    val isSystem = m.id == TtsModels.SYSTEM
                     val on = m.id == curNorm
-                    val ready = m.id == TtsModels.SYSTEM || TtsModelStorage.isModelReady(ctx, m.id)
+                    val ready = remember(gen, m.id) {
+                        isSystem || TtsModelStorage.isModelReady(ctx, m.id)
+                    }
+                    val bytes = remember(gen, m.id) {
+                        if (isSystem) 0L else TtsModelStorage.modelBytes(ctx, m.id)
+                    }
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clickable {
                                 if (ready) onPick(m.id) else onManagePacks()
                             }
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
@@ -814,16 +840,30 @@ private fun EnginePickDialog(
                             enabled = ready,
                             onClick = { if (ready) onPick(m.id) else onManagePacks() },
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         Column(Modifier.weight(1f)) {
                             Text(m.name, style = MaterialTheme.typography.bodyLarge)
-                            val desc = if (ready) m.summary else "未下载（约 ${m.sizeMb} MB）· 点我去语音包下载"
+                            val desc = when {
+                                isSystem -> m.summary
+                                ready -> "已下载（${fmtBytes(bytes)}）· ${m.summary}"
+                                bytes > 0L -> "未完成残留（${fmtBytes(bytes)}）· 点我去语音包下载"
+                                else -> "未下载（约 ${m.sizeMb} MB）· 点我去语音包下载"
+                            }
                             Text(
                                 desc,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (ready) MaterialTheme.colorScheme.onSurfaceVariant
                                 else MaterialTheme.colorScheme.primary,
                             )
+                        }
+                        if (!isSystem && (ready || bytes > 0L)) {
+                            IconButton(onClick = { pendingDeleteId = m.id }) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "删除该音色",
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
                     }
                 }
@@ -833,9 +873,24 @@ private fun EnginePickDialog(
             TextButton(onClick = onManagePacks) { Text("管理语音包") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text("关闭") }
         },
     )
+
+    val delId = pendingDeleteId
+    if (delId != null) {
+        val info = TtsModels.byId(delId)
+        HearConfirmDialog(
+            title = "删除「${info.name.substringBefore(" ·")}」？",
+            message = "仅删除该语音包的模型文件，不影响其他音色；若当前正在使用则自动切回系统语音。",
+            confirmText = "删除",
+            onConfirm = {
+                pendingDeleteId = null
+                onDeleteModel(delId)
+            },
+            onDismiss = { pendingDeleteId = null },
+        )
+    }
 }
 
 /** 导入字体：SAF 选文件 → filesDir/fonts/；删除正在用的会自动回退内置 */

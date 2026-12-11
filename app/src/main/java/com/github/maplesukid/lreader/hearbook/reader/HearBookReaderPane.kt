@@ -1655,11 +1655,20 @@ internal fun ReaderPane(
                 focusChapter == reader.chapter -> savedSentence
                 else -> 0
             }
+            val focusBodyNos = remember(bookMeta?.chapters) {
+                TxtParser.bodyChapterNumbers(bookMeta?.chapters?.map { it.title }.orEmpty())
+            }
+            val focusBodyTotal = remember(focusBodyNos) { focusBodyNos.count { it > 0 } }
+            val focusBodyNo = focusBodyNos.getOrElse(focusChapter) { focusChapter + 1 }
+            val focusSpecialTag = if (focusBodyNo == 0) TxtParser.specialKindLabel(focusTitle) else ""
             FocusListeningOverlay(
                 bookName = bookMeta?.name.orEmpty(),
                 chapterTitle = focusTitle,
                 chapterIndex = focusChapter,
                 totalChapters = totalChapters,
+                bodyChapterNo = focusBodyNo,
+                bodyTotalChapters = focusBodyTotal.coerceAtLeast(if (focusBodyNo > 0) focusBodyNo else 0),
+                specialChapterTag = focusSpecialTag,
                 sentences = focusSentences,
                 activeSentence = activeFocusSent,
                 palette = palette,

@@ -42,6 +42,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import com.github.maplesukid.lreader.hearbook.audio.AudioCodec
 import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.hearbook.reader.splitChapterTitle
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 
@@ -53,6 +54,7 @@ import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 fun HearBookQueueScreen() {
     val vm: HearBookViewModel = viewModel()
     val tasks by vm.tasks.collectAsState()
+    val bookMeta by vm.book.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
         if (tasks.isEmpty()) {
@@ -61,12 +63,15 @@ fun HearBookQueueScreen() {
             LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp)) {
                 items(tasks.entries.sortedBy { it.key }.toList(), key = { it.key }) { e ->
                     val t = e.value
+                    val qTitle = bookMeta?.chapters?.getOrNull(e.key)?.title
+                        ?.let(::splitChapterTitle)?.ifBlank { null }
+                        ?: "第 ${e.key + 1} 章"
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "第 ${e.key + 1} 章",
+                            qTitle,
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.weight(1f)
                         )
@@ -250,8 +255,9 @@ fun HearBookAudioScreen() {
                         )
                         Spacer(Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            val displayTitle = splitChapterTitle(item.title)
                             Text(
-                                "第 ${item.chapter + 1} 章 · ${item.title}",
+                                displayTitle,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f),
                                 maxLines = 1,
@@ -270,7 +276,7 @@ fun HearBookAudioScreen() {
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.clickable {
                                     vm.playBookChapter(item.bookId, item.chapter)
-                                    tip = "开始播放《${item.bookName}》第 ${item.chapter + 1} 章"
+                                    tip = "开始播放《${item.bookName}》${splitChapterTitle(item.title)}"
                                 }
                             )
                             Text(
@@ -291,7 +297,7 @@ fun HearBookAudioScreen() {
                                         val r = withContext(Dispatchers.IO) {
                                             exportChapterAudio(
                                                 context, repo, item.bookId, item.chapter,
-                                                "${item.bookName}_第${item.chapter + 1}章_${item.title}"
+                                                "${item.bookName}_${splitChapterTitle(item.title)}"
                                             )
                                         }
                                         busyChapter = -1
@@ -321,9 +327,10 @@ fun HearBookAudioScreen() {
 
         val del = pendingDelete
         if (del != null) {
+            val delTitle = splitChapterTitle(del.title)
             HearConfirmDialog(
                 title = "删除这一章音频？",
-                message = "《${del.bookName}》第 ${del.chapter + 1} 章（${fmtSize(del.bytes)}）将被删除，下次听会重新生成。",
+                message = "《${del.bookName}》$delTitle（${fmtSize(del.bytes)}）将被删除，下次听会重新生成。",
                 confirmText = "删除",
                 onConfirm = {
                     pendingDelete = null
@@ -334,7 +341,7 @@ fun HearBookAudioScreen() {
                         }
                         vm.clearAudioState()
                         reload()
-                        tip = "已删除《${del.bookName}》第 ${del.chapter + 1} 章音频"
+                        tip = "已删除《${del.bookName}》$delTitle 音频"
                     }
                 },
                 onDismiss = { pendingDelete = null }

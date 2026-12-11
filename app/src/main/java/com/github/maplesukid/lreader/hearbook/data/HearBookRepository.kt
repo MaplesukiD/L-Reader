@@ -516,6 +516,7 @@ class HearBookRepository(
         }
         try {
             var title = "未命名"
+            var hasSeenHeading = false
             var curVolume = ""
             val buf = StringBuilder()
 
@@ -537,6 +538,7 @@ class HearBookRepository(
                     // "第X卷 第Y章"按章开；rest 不是章节（如"第一卷 星尘"）整行当章节标题
                     val vol = if (inAccepted) TxtParser.parseVolume(line) else null
                     if (vol != null) {
+                        hasSeenHeading = true
                         if (buf.isNotEmpty()) {
                             assembler.accept(title, buf.toString(), curVolume)
                             buf.setLength(0)
@@ -547,12 +549,16 @@ class HearBookRepository(
                         continue
                     }
                     if (inAccepted && (acceptedLines != null || TxtParser.isChapterTitle(line, group))) {
+                        hasSeenHeading = true
                         if (buf.isNotEmpty()) {
                             assembler.accept(title, buf.toString(), curVolume)
                             buf.setLength(0)
                         }
                         title = line
                     } else if (line.isNotEmpty()) {
+                        if (!hasSeenHeading && buf.isEmpty()) {
+                            title = TxtParser.preambleTitleFor(line)
+                        }
                         if (buf.isNotEmpty()) buf.append('\n')
                         buf.append(line)
                     }

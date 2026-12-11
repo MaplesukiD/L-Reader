@@ -64,6 +64,10 @@ class HearBookProgress(context: Context) {
     suspend fun allTextProgress(): Map<String, Pair<Int, Int>> =
         dao.allTextProgress().associate { it.bookId to (it.chapterIndex to it.sentenceIndex) }
 
+    /** 书架聚合：一次查出所有书当前阅读章节的真实标题 */
+    suspend fun allReadChapterTitles(): Map<String, String> =
+        dao.allReadChapterTitles().associate { it.bookId to it.title }
+
     /** 每章读到百分之多少（目录里显示「已读 x%」） */
     suspend fun saveChapterPercent(bookId: String, chapter: Int, pct: Int) {
         val v = pct.coerceIn(0, 100)

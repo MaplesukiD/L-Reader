@@ -347,10 +347,15 @@ internal fun ChapterPane(
                                         }
                                     }
                             ) {
+                                val anChTitle = book.chapters.getOrNull(an.chapter)?.title
+                                    ?.let(::splitChapterTitle)?.ifBlank { null }
+                                    ?: "第 ${an.chapter + 1} 章"
                                 Text(
-                                    "第 ${an.chapter + 1} 章 · 第${an.startParagraph + 1}段",
+                                    "$anChTitle · 第${an.startParagraph + 1}段",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
@@ -465,10 +470,15 @@ internal fun ChapterPane(
                                     }
                                     .padding(vertical = 2.dp),
                             ) {
+                                val bmChTitle = book.chapters.getOrNull(bm.chapter)?.title
+                                    ?.let(::splitChapterTitle)?.ifBlank { null }
+                                    ?: "第 ${bm.chapter + 1} 章"
                                 Text(
-                                    "第 ${bm.chapter + 1} 章",
+                                    bmChTitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(

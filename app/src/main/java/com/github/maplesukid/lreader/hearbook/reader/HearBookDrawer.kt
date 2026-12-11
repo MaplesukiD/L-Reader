@@ -834,8 +834,8 @@ internal fun ReaderProgressBar(
     val scrubLabel = localScrub?.let { f ->
         if (chapterChars.isNotEmpty()) {
             val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, f)
-            val t = chapterTitles.getOrNull(ch)?.let(::splitChapterTitle)?.take(10).orEmpty()
-            "第${ch + 1}章 $t"
+            val t = chapterTitles.getOrNull(ch)?.let(::splitChapterTitle).orEmpty()
+            t.ifBlank { "第 ${ch + 1} 章" }
         } else {
             "全书 ${(f * 100f).roundToInt()}%"
         }

@@ -119,8 +119,9 @@ fun HearBookScreen(
     // 必须 remember：在组合里直接调 booksFlow() 每次重组都是新 Flow，订阅重启会重查整张表
     val booksFlow = remember(repo) { repo.booksFlow() }
     val books by booksFlow.collectAsState(initial = emptyList())
-    /** 书架「继续第 X 章」：reloadBooks 时一次性预取，别在 item 里查库 */
+    /** 书架「继续阅读」：reloadBooks 时一次性预取，别在 item 里查库 */
     var lastReadMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
+    var lastReadTitleMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     /** 书架分组过滤：空 = 全部；长按书卡可改分组 */
     var selectedGroup by rememberSaveable { mutableStateOf("") }
     val allGroups = remember(books) {
@@ -160,7 +161,11 @@ fun HearBookScreen(
     fun reloadReads() {
         scope.launch(Dispatchers.IO) {
             val reads = progress.allTextProgress()
-            withContext(Dispatchers.Main) { lastReadMap = reads }
+            val titles = progress.allReadChapterTitles()
+            withContext(Dispatchers.Main) {
+                lastReadMap = reads
+                lastReadTitleMap = titles
+            }
         }
     }
 
@@ -466,6 +471,7 @@ fun HearBookScreen(
                     }
                 },
                 lastReadOf = { id -> lastReadMap[id] },
+                lastReadTitleOf = { id -> lastReadTitleMap[id] },
                 coverPathOf = { id -> coverPaths[id] },
                 onPickCover = { b ->
                     pendingCover = b

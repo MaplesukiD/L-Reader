@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.github.maplesukid.lreader.hearbook.data.ImportPlanChapter
 import com.github.maplesukid.lreader.hearbook.data.ImportPreview
+import com.github.maplesukid.lreader.hearbook.data.TxtParser
 
 /**
  * 导入预览：自动分章，只允许改书名、给章节改名或排除，确认后才真正写库。
@@ -94,6 +95,24 @@ internal fun ImportPreviewBody(
     }
 
     val keptCount = preview.chapters.count { !it.drop }
+    val bodyNos = remember(revision, preview.chapters.size) {
+        TxtParser.bodyChapterNumbers(preview.chapters.map { it.title })
+    }
+    val hasSpecialMatter = remember(bodyNos) { bodyNos.any { it == 0 } }
+    val keptBodyCount = remember(revision, bodyNos) {
+        preview.chapters.indices.count { !preview.chapters[it].drop && bodyNos[it] > 0 }
+    }
+    val keptBodyNos = remember(revision, bodyNos) {
+        val out = IntArray(preview.chapters.size)
+        var n = 0
+        for (i in preview.chapters.indices) {
+            if (!preview.chapters[i].drop && bodyNos[i] > 0) {
+                n++
+                out[i] = n
+            }
+        }
+        out
+    }
 
     Column(Modifier.fillMaxWidth()) {
         OutlinedTextField(
@@ -106,7 +125,11 @@ internal fun ImportPreviewBody(
         Spacer(Modifier.height(10.dp))
         Text(
             buildString {
-                append("自动识别 $keptCount/${preview.chapters.size} 章（点标题可改名）")
+                if (hasSpecialMatter && keptBodyCount > 0) {
+                    append("正文 $keptBodyCount 章 + 序/简介等 ${keptCount - keptBodyCount} 篇（点标题可改名）")
+                } else {
+                    append("自动识别 $keptCount/${preview.chapters.size} 章（点标题可改名）")
+                }
                 if (!preview.encodingConfident) append(" · 编码 ${preview.encodingLabel}")
             },
             style = MaterialTheme.typography.bodySmall,
@@ -123,8 +146,17 @@ internal fun ImportPreviewBody(
                 preview.chapters,
                 key = { index, _ -> index }
             ) { index, plan ->
+                val prefix = if (!hasSpecialMatter) {
+                    "${index + 1}."
+                } else if (plan.drop) {
+                    "—"
+                } else if (keptBodyNos[index] > 0) {
+                    "${keptBodyNos[index]}."
+                } else {
+                    "[${TxtParser.specialKindLabel(plan.title).ifEmpty { "序" }}]"
+                }
                 ImportChapterRow(
-                    index = index,
+                    prefix = prefix,
                     plan = plan,
                     renaming = renaming == index,
                     onRename = { renaming = if (renaming == index) null else index },
@@ -142,7 +174,7 @@ internal fun ImportPreviewBody(
 
 @Composable
 private fun ImportChapterRow(
-    index: Int,
+    prefix: String,
     plan: ImportPlanChapter,
     renaming: Boolean,
     onRename: () -> Unit,
@@ -160,7 +192,7 @@ private fun ImportChapterRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "${index + 1}. ${plan.title}",
+                "$prefix ${plan.title}",
                 style = MaterialTheme.typography.bodySmall,
                 textDecoration = if (plan.drop) TextDecoration.LineThrough else TextDecoration.None,
                 maxLines = 2,

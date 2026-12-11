@@ -671,6 +671,9 @@ internal fun FocusListeningOverlay(
     chapterTitle: String,
     chapterIndex: Int,
     totalChapters: Int,
+    bodyChapterNo: Int = chapterIndex + 1,
+    bodyTotalChapters: Int = totalChapters,
+    specialChapterTag: String = "",
     sentences: List<String>,
     activeSentence: Int,
     palette: ReadPalette,
@@ -774,8 +777,15 @@ internal fun FocusListeningOverlay(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val subLine = when {
+                        bodyChapterNo > 0 && bodyTotalChapters > 0 ->
+                            "第 $bodyChapterNo/$bodyTotalChapters 章"
+                        specialChapterTag.isNotEmpty() && bodyTotalChapters > 0 ->
+                            "$specialChapterTag · 共 $bodyTotalChapters 章"
+                        else -> "第 ${chapterIndex + 1}/${totalChapters.coerceAtLeast(1)} 章"
+                    }
                     Text(
-                        "第 ${chapterIndex + 1}/${totalChapters.coerceAtLeast(1)} 章",
+                        subLine,
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.sub,
                     )

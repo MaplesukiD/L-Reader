@@ -40,6 +40,7 @@ import kotlin.coroutines.coroutineContext
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
 import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
+import com.github.maplesukid.lreader.hearbook.reader.splitChapterTitle
 
 private data class SearchHit(
     val chapter: Int,
@@ -204,7 +205,7 @@ fun HearBookSearchDialog(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "第 ${h.chapter + 1} 章 · ${h.chapterTitle}",
+                                    splitChapterTitle(h.chapterTitle),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,

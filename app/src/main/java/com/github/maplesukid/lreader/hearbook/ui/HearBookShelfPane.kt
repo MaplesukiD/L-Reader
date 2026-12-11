@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.debounce
 import com.github.maplesukid.lreader.hearbook.data.BatchQueue
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
+import com.github.maplesukid.lreader.hearbook.reader.splitChapterTitle
 
 @Composable
 internal fun ReadingEmptyHint() {
@@ -112,6 +113,7 @@ internal fun ShelfPane(
     onCancelImport: () -> Unit = {},
     footer: @Composable () -> Unit = {},
     lastReadOf: (String) -> Pair<Int, Int>? = { null },
+    lastReadTitleOf: (String) -> String? = { null },
     coverPathOf: (String) -> String? = { null },
     onOpen: (BookMeta) -> Unit,
     onContinue: (BookMeta) -> Unit,
@@ -299,6 +301,7 @@ internal fun ShelfPane(
                         BookCard(
                             book = b,
                             lastRead = lastReadOf(b.id),
+                            lastReadTitle = lastReadTitleOf(b.id),
                             coverPath = coverPathOf(b.id),
                             groups = groups,
                             selectMode = selectMode,
@@ -343,6 +346,7 @@ internal fun ShelfPane(
 internal fun BookCard(
     book: BookMeta,
     lastRead: Pair<Int, Int>?,
+    lastReadTitle: String? = null,
     coverPath: String?,
     onOpen: () -> Unit,
     onContinue: () -> Unit,
@@ -446,8 +450,10 @@ internal fun BookCard(
                 Spacer(Modifier.height(4.dp))
                 val totalCh = book.chapterCount.coerceAtLeast(1)
                 val pct = if (lastRead != null) (((lastRead.first + 1) * 100f) / totalCh).toInt().coerceIn(1, 100) else 0
+                val readTitle = lastReadTitle?.let(::splitChapterTitle).orEmpty()
                 val progressText = if (lastRead != null) {
-                    "已读 $pct% · 第 ${lastRead.first + 1}/${book.chapterCount} 章"
+                    if (readTitle.isNotEmpty()) "已读 $pct% · $readTitle"
+                    else "已读 $pct% · 共 ${book.chapterCount} 章"
                 } else {
                     "共 ${book.chapterCount} 章 · 未开始"
                 }

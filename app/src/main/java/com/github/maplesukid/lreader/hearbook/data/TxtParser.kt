@@ -87,7 +87,7 @@ object TxtParser {
                     """^[【《\[［\(（]*第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}(?:[章卷]|集(?![合和])|部(?![分赛游门队长])|篇).*""",
                     """^[【《\[［\(（]*第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)""",
                     """^[【《\[［\(（]*Chapter\s+\d+.*""",
-                    """^[【《\[［\(（]*(序章|楔子|引子|番外|终章|后记|前言|序言).*""",
+                    """^[【《\[［\(（]*(?:序章|序言|序幕|楔子|引子|番外|终章|尾声|后记|前言|内容简介|作品简介|作品相关|内容提要|简介|序(?=[】》\]］\)）\s：:]|$)).*""",
                     """^[【《\[［\(（]*(Prologue|Epilogue).*""",
                     """^No\.\s*\d{1,4}[.\s、:：].{1,40}""",
                     """^\d{1,4}[.\s、:：].{1,40}""",
@@ -192,11 +192,81 @@ object TxtParser {
     )
 
     private val reExplicitHeading = Regex(
-        """^[【《\[［\(（]*(?:第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}(?:[章卷回节]|集(?![合和])|部(?![分赛游门队长])|篇)|Chapter\s+\d+|No\.\s*\d+|序章|楔子|引子|番外|终章|后记|前言|序言|Prologue|Epilogue).*""",
+        """^[【《\[［\(（]*(?:第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}(?:[章卷回节]|集(?![合和])|部(?![分赛游门队长])|篇)|Chapter\s+\d+|No\.\s*\d+|序章|序言|序幕|楔子|引子|番外|终章|尾声|后记|前言|内容简介|作品简介|作品相关|内容提要|简介|序(?=[】》\]］\)）\s：:]|$)|Prologue|Epilogue).*""",
         RegexOption.IGNORE_CASE,
     )
     private val reBareArabicHeading = Regex("""^(\d{1,4})([.\s、:：]+)(.+)$""")
     private val reBareCnHeading = Regex("""^([一二三四五六七八九十百千万零〇两]{1,4})([、\s]+)(.+)$""")
+
+    /** 章节归类：前置附属（简介/序言/楔子等）、正文章节、后置附属（番外/后记/终章等） */
+    enum class ChapterKind { FRONT_MATTER, BODY, BACK_MATTER }
+
+    private val reIntroPreamble = Regex(
+        """^(?:内容简介|作品简介|书籍简介|内容提要|内容梗概|简介|作者|书名|文案|导语|出版|版权)(?:[\s：:].*|$)"""
+    )
+    private val reFrontMatterTitle = Regex(
+        """^(?:未命名|全文|内容简介|作品简介|书籍简介|作品相关|内容提要|内容梗概|作者简介|人物介绍|人物设定|设定集|简介|前言|序章|序言|序幕|楔子|引子|开篇|作者的话|新书感言|上架感言|致读者|Prologue|序(?=$|[\s：:·\-—、]))(?:$|[\s：:·\-—、0-9一二三四五六七八九十].*)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val reBackMatterTitle = Regex(
+        """^(?:番外|后记|终章|尾声|完本感言|新书预告|Epilogue)(?:$|[\s：:·\-—、0-9一二三四五六七八九十].*)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** 开篇无标题前导段落命名：含简介/书名/作者特征归为「简介」，其余保持「未命名」 */
+    fun preambleTitleFor(firstNonEmptyLine: String): String {
+        val t = firstNonEmptyLine.trim()
+        return if (reIntroPreamble.matches(t)) "简介" else "未命名"
+    }
+
+    /** 剥除书名号/方括号等外层修饰后判断章节角色：简介、序言、楔子、番外不占正文章号 */
+    fun classifyChapterKind(title: String): ChapterKind {
+        val stripped = title.trim()
+            .trimStart('【', '《', '[', '［', '(', '（', ' ')
+            .trimEnd('】', '》', ']', '］', ')', '）', ' ')
+            .trim()
+        if (stripped.isEmpty()) return ChapterKind.FRONT_MATTER
+        return when {
+            reFrontMatterTitle.matches(stripped) -> ChapterKind.FRONT_MATTER
+            reBackMatterTitle.matches(stripped) -> ChapterKind.BACK_MATTER
+            else -> ChapterKind.BODY
+        }
+    }
+
+    /** 短标签（导入预览/听书副标题用）：正文返回空串，附属篇返回「简介 / 序 / 外 / 后记」 */
+    fun specialKindLabel(title: String): String {
+        val stripped = title.trim()
+            .trimStart('【', '《', '[', '［', '(', '（', ' ')
+            .trimEnd('】', '》', ']', '］', ')', '）', ' ')
+            .trim()
+        return when {
+            stripped == "未命名" || stripped == "全文" || stripped.contains("简介") ||
+                stripped.contains("提要") || stripped.contains("梗概") || stripped.startsWith("作品相关") -> "简介"
+            stripped.startsWith("番外") -> "外"
+            stripped.startsWith("后记") || stripped.startsWith("终章") ||
+                stripped.startsWith("尾声") || stripped.startsWith("完本") ||
+                stripped.equals("Epilogue", ignoreCase = true) -> "后记"
+            classifyChapterKind(stripped) == ChapterKind.FRONT_MATTER -> "序"
+            else -> ""
+        }
+    }
+
+    /**
+     * 计算每章对应的正文章序：
+     * 简介/序言/楔子/番外记为 0（不参与正文编号），第一篇正文章固定从 1 开始递增，
+     * 避免前面有简介/序章/楔子导致正文「第一章」在 UI 中错位成「第 3 章」。
+     */
+    fun bodyChapterNumbers(titles: List<String>): IntArray {
+        val out = IntArray(titles.size)
+        var bodyNo = 0
+        for (i in titles.indices) {
+            if (classifyChapterKind(titles[i]) == ChapterKind.BODY) {
+                bodyNo++
+                out[i] = bodyNo
+            }
+        }
+        return out
+    }
 
     private fun parseCnNumeral(raw: String): Int? {
         if (raw.isEmpty()) return null
@@ -277,6 +347,8 @@ object TxtParser {
     ): TocScanResult {
         val candidates = ArrayList<ChapterCandidate>(256)
         var totalBodyChars = 0
+        var preambleChars = 0
+        var preambleFirstLine = ""
         lines.forEachIndexed { idx, raw ->
             val trimmed = (if (idx == 0) raw.trimStart('\uFEFF') else raw).trim()
             if (trimmed.isEmpty()) return@forEachIndexed
@@ -291,12 +363,22 @@ object TxtParser {
                 return@forEachIndexed
             }
             totalBodyChars += trimmed.length
-            candidates.lastOrNull()?.let { prev ->
-                prev.hasBodyAfter = true
-                prev.bodyChars += trimmed.length
+            val last = candidates.lastOrNull()
+            if (last != null) {
+                last.hasBodyAfter = true
+                last.bodyChars += trimmed.length
+            } else {
+                if (preambleFirstLine.isEmpty()) preambleFirstLine = trimmed
+                preambleChars += trimmed.length
             }
         }
-        if (candidates.isEmpty()) return TocScanResult(emptyList(), emptySet())
+        if (candidates.isEmpty()) {
+            return if (preambleChars > 0) {
+                TocScanResult(listOf(preambleTitleFor(preambleFirstLine)), emptySet())
+            } else {
+                TocScanResult(emptyList(), emptySet())
+            }
+        }
 
         val dropIndices = HashSet<Int>()
         val explicitCount = candidates.count { !it.isVolume && it.kind == CandidateKind.STRONG }
@@ -389,7 +471,10 @@ object TxtParser {
 
         val accepted = candidates.filter { it.lineIdx !in dropIndices }
         val lineSet = HashSet<Int>(accepted.size)
-        val titles = ArrayList<String>(accepted.size)
+        val titles = ArrayList<String>(accepted.size + 1)
+        if (preambleChars > 0) {
+            titles += preambleTitleFor(preambleFirstLine)
+        }
         for (c in accepted) {
             lineSet += c.lineIdx
             if (!c.isVolume || c.hasBodyAfter) {
@@ -467,6 +552,7 @@ object TxtParser {
         val accepted = scanChapters(text.lineSequence(), group).acceptedLineIndices
         val result = mutableListOf<HearChapter>()
         var title = "未命名"
+        var hasSeenHeading = false
         var volume = ""
         val buf = mutableListOf<String>()
         fun flush() {
@@ -478,6 +564,7 @@ object TxtParser {
             val line = (if (lineIdx == 0) raw.trimStart('\uFEFF') else raw).trim()
             if (line.isEmpty()) return@forEachIndexed
             if (lineIdx in accepted) {
+                hasSeenHeading = true
                 val vol = parseVolume(line)
                 if (vol != null) {
                     // 卷名一定记下来；纯卷行只记卷，"第X卷 第Y章"按章开，
@@ -489,6 +576,9 @@ object TxtParser {
                 }
                 flush(); title = line
             } else {
+                if (!hasSeenHeading && buf.isEmpty()) {
+                    title = preambleTitleFor(line)
+                }
                 buf.add(line)
             }
         }

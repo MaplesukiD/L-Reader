@@ -173,4 +173,25 @@ class TocRuleTest {
         assertEquals(6, explicitChapters.size)
         assertTrue(explicitChapters.first().content.contains("1. 无标点条目甲"))
     }
+
+    @Test
+    fun frontMatterDoesNotShiftBodyChapterNumbers() {
+        assertTrue(TxtParser.isChapterTitle("内容简介", web))
+        assertTrue(TxtParser.isChapterTitle("简介", web))
+        assertTrue(TxtParser.isChapterTitle("序", web))
+        assertFalse(TxtParser.isChapterTitle("序曲响起，众人纷纷停下脚步。", web))
+
+        val withPreamble = "书名：山海志异\n作者：某人\n第一章 起风了\n正文。\n第二章 星海\n正文二。"
+        val scan = TxtParser.scanChapters(withPreamble.lineSequence(), web)
+        val split = TxtParser.splitChapters(withPreamble, web)
+        assertEquals(split.map { it.title }, scan.titles)
+        assertEquals("简介", scan.titles.first())
+
+        val titles = listOf("简介", "序言", "楔子", "第一章 启程", "第二章 归来", "番外 雪夜")
+        assertEquals(listOf(0, 0, 0, 1, 2, 0), TxtParser.bodyChapterNumbers(titles).toList())
+        assertEquals("简介", TxtParser.specialKindLabel("简介"))
+        assertEquals("序", TxtParser.specialKindLabel("楔子"))
+        assertEquals("外", TxtParser.specialKindLabel("番外 雪夜"))
+        assertEquals("", TxtParser.specialKindLabel("第一章 启程"))
+    }
 }
