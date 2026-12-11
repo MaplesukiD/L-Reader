@@ -111,6 +111,8 @@ internal data class ReaderDrawerState(
     val skipBrackets: Boolean,
     val chapter: Int,
     val chapterTitles: List<String>,
+    /** 与阅读页/目录共用的规范目录（含简繁转换），null 时退回原始标题 */
+    val chapterCatalog: ChapterCatalog? = null,
     val chapterChars: List<Int>,
     val bookFraction: Float,
     val brightness: Float?,
@@ -172,6 +174,7 @@ internal fun ReaderDrawerContent(
                 chapter = state.chapter,
                 chapterTitles = state.chapterTitles,
                 chapterChars = state.chapterChars,
+                catalog = state.chapterCatalog,
                 bookFraction = state.bookFraction,
                 onBookScrubEnd = actions.onBookScrubEnd,
                 onPrevChapter = { if (state.chapter > 0) actions.onSeekChapter(state.chapter - 1) },
@@ -822,6 +825,8 @@ internal fun ReaderProgressBar(
     chapter: Int = 0,
     chapterTitles: List<String> = emptyList(),
     chapterChars: List<Int> = emptyList(),
+    /** 调用方传进来的规范目录；不传则按原始标题兜底 */
+    catalog: ChapterCatalog? = null,
     bookFraction: Float,
     onBookScrubEnd: (Float) -> Unit,
     onPrevChapter: () -> Unit = {},
@@ -830,9 +835,6 @@ internal fun ReaderProgressBar(
 ) {
     var localScrub by remember { mutableStateOf<Float?>(null) }
     val frac = (localScrub ?: bookFraction).coerceIn(0f, 1f)
-    val catalog = remember(chapterTitles.size, chapterTitles.firstOrNull(), chapterTitles.lastOrNull()) {
-        if (chapterTitles.isEmpty()) null else ChapterCatalog.build(chapterTitles)
-    }
     val curTitle = catalog?.displayTitle(chapter)
         ?: chapterTitles.getOrNull(chapter)?.let(::splitChapterTitle)
         ?: "第 ${chapter + 1} 章"

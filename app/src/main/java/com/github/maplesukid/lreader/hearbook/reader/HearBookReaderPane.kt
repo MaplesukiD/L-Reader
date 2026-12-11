@@ -1966,6 +1966,7 @@ internal fun ReaderPane(
                         skipBrackets = skipBrackets,
                         chapter = progressChapter,
                         chapterTitles = chapterTitles,
+                        chapterCatalog = catalog,
                         chapterChars = chapterChars,
                         bookFraction = bookFrac,
                         brightness = brightness,

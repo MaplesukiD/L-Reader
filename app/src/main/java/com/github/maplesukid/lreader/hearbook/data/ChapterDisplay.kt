@@ -6,16 +6,23 @@ package com.github.maplesukid.lreader.hearbook.data
  * 规则：
  * 1) 每章只属于 FRONT / BODY / BACK 之一：
  *    - 终章永远是 BODY；
- *    - 命中后置词（番外/后记/尾声/感言/完本感言/新书预告/请假条）→ BACK（全书任意位置）；
- *    - 第一章正文出现之前命中前置词（简介/内容简介/作品简介/书名/作者/文案/序言/序/前言/引子/引言/导语/楔子/楔/序章/序幕）→ FRONT；
+ *    - 命中后置词（番外/后记/尾声/感言/新书预告/请假条）→ BACK（全书任意位置）；
+ *    - 第一章正文出现之前命中前置词（简介/书名/作者/文案/序言/序/前言/引子/引言/导语/楔子/序章/序幕）→ FRONT；
+ *    - 第一章正文之前的其他卷首杂项（版权声明/公告/作者的话/作品相关……）→ FRONT 但不并进固定词，
+ *      标题原样显示，同样不占正文编号；
  *    - 其余全部 → BODY（正文开始后出现的前置词也按 BODY 处理）；
  *    - 若整本书没有一个 BODY，全部回退为 BODY。
- * 2) 章号只按 BODY 顺序从 1 自编号；BACK 同标签单独从 1 编号；FRONT 同词多个才加序号。
- * 3) cleanTitle：去空白压空格 → 剥外层成对括号 → 剥开头编号前缀 → 超 24 字截断加 …。
+ * 2) 章号只按 BODY 顺序从 1 自编号（不采信作者自己的"第X章"，作者跳号/补章一律重排）；
+ *    BACK 同标签单独从 1 编号；FRONT 同词多个才加序号。
+ * 3) cleanTitle：去空白压空格 → 拆开"【第一章】/《序章》"式的前导括号 → 剥外层成对括号
+ *    → 剥开头编号前缀 → 超 24 字截断加 …。
+ *    空白按 [SP] 处理（Java/Android 的 \s 不认全角空格 U+3000），否则中文标题里最常见的
+ *    "第一章　标题" 会剥不掉编号、番外也认不出来。
  * 4) 目录仅三种句式：
  *    - BODY  -> 第{bodyNo}章 {cleanTitle}（cleanTitle 为空时只显示 第{bodyNo}章）
- *    - FRONT -> 固定词：简介 / 序言 / 楔子
+ *    - FRONT -> 固定词：简介 / 序言 / 楔子；杂项标题原样
  *    - BACK  -> 固定词：番外一 / 番外二 / 后记 / 尾声 / 感言 / 新书预告 / 请假条
+ * 5) 分类词表同时收简繁（簡介/後記/尾聲/新書預告/請假條），繁体原书或切繁体显示都能认。
  */
 enum class ChapterKind { FRONT, BODY, BACK }
 
@@ -101,53 +108,104 @@ class ChapterCatalog private constructor(
             '(' to ')',
         )
 
-        private val RE_MULTI_SPACE = Regex("""\s+""")
+        // Java/Android 的 \s 只认 ASCII 空白（Pattern 里走 ASCII_SPACE），
+        // 中文标题里全角空格 U+3000、不换行空格 U+00A0 极常见，所以空白一律用这个显式集合。
+        private const val SP = """\s\u3000\u00A0"""
+
+        /** 章号之后允许出现的分隔符（一个或多个） */
+        private val SEP_RUN = """[$SP:：、.．·—\-]+"""
+
+        /** 同上，单个 */
+        private val SEP_ONE = """[$SP:：、.．·—\-]"""
+
+        private val RE_MULTI_SPACE = Regex("""[$SP]+""")
 
         // 显式正文章号前缀：用于区分 "第一章 序幕"（BODY）与 "序幕"（FRONT）
         private val RE_EXPLICIT_BODY_PREFIX = Regex(
-            """^(?:第\s*[0-9一二三四五六七八九十百千万零〇两]+\s*[章回节卷集部篇]|(?:Chapter|Ch\.?)\s*\d+|No\.?\s*\d+)""",
+            """^(?:第[$SP]*[0-9一二三四五六七八九十百千万零〇两]+[$SP]*[章回节卷集部篇]|(?:Chapter|Ch\.?)[$SP]*\d+|No\.?[$SP]*\d+)""",
             RegexOption.IGNORE_CASE,
         )
 
         // 剥离开头编号前缀（按顺序匹配）
         private val LEADING_PREFIX_REGEXES = listOf(
-            Regex("""^第\s*[0-9一二三四五六七八九十百千万零〇两]+\s*[章回节卷集部篇](?:[\s:：、.．·—\-]+|$)"""),
-            Regex("""^(?:Chapter|Ch\.?)\s*\d+(?:[\s:：、.．·—\-]+|$)""", RegexOption.IGNORE_CASE),
-            Regex("""^No\.?\s*\d+(?:[\s:：、.．·—\-]+|$)""", RegexOption.IGNORE_CASE),
-            Regex("""^\d{1,4}[\s:：、.．·—\-]+"""),
+            Regex("""^第[$SP]*[0-9一二三四五六七八九十百千万零〇两]+[$SP]*[章回节卷集部篇](?:$SEP_RUN|$)"""),
+            Regex("""^(?:Chapter|Ch\.?)[$SP]*\d+(?:$SEP_RUN|$)""", RegexOption.IGNORE_CASE),
+            Regex("""^No\.?[$SP]*\d+(?:$SEP_RUN|$)""", RegexOption.IGNORE_CASE),
+            Regex("""^\d{1,4}$SEP_RUN"""),
             Regex("""^[一二三四五六七八九十]{1,3}[、:：.．·—\-]+"""),
+            // 章号后面不带分隔符的连写："第909章第九场" -> "第九场"（部/篇 容易吃进词里，这里不剥）
+            Regex("""^第[$SP]*[0-9一二三四五六七八九十百千万零〇两]+[$SP]*[章回节卷集](?=[^0-9０-９])"""),
         )
 
-        private val RE_LEADING_SEP = Regex("""^[\s:：、.．·—\-]+""")
+        private val RE_LEADING_SEP = Regex("""^[$SP:：、.．·—\-]+""")
 
         private data class KeywordRule(val pattern: Regex, val fixedLabel: String)
 
-        private val RE_FINAL_CHAPTER = Regex("""^(?:终章|大结局)(?:[\s:：、.．·—\-]|$)""")
+        private val RE_FINAL_CHAPTER = Regex("""^(?:终章|終章|大结局|大結局)(?:$SEP_ONE|$)""")
 
+        /** 后置词：命中即 BACK，全书任意位置生效 */
         private val BACK_RULES = listOf(
-            KeywordRule(Regex("""^(?:番外)(?:[\s:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "番外"),
-            KeywordRule(Regex("""^(?:完本感言|作者感言|感言)(?:[\s:：、.．·—\-]|$)"""), "感言"),
-            KeywordRule(Regex("""^(?:后记)(?:[\s:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "后记"),
-            KeywordRule(Regex("""^(?:尾声)(?:[\s:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "尾声"),
-            KeywordRule(Regex("""^(?:新书预告)(?:[\s:：、.．·—\-]|$)"""), "新书预告"),
-            KeywordRule(Regex("""^(?:请假条)(?:[\s:：、.．·—\-]|$)"""), "请假条"),
+            KeywordRule(Regex("""^(?:番外)(?:[$SP:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "番外"),
+            KeywordRule(Regex("""^(?:完本感言|作者感言|上架感言|感言)(?:$SEP_ONE|$)"""), "感言"),
+            KeywordRule(Regex("""^(?:后记|後記)(?:[$SP:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "后记"),
+            KeywordRule(Regex("""^(?:尾声|尾聲)(?:[$SP:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "尾声"),
+            KeywordRule(Regex("""^(?:新书预告|新書預告)(?:$SEP_ONE|$)"""), "新书预告"),
+            KeywordRule(Regex("""^(?:请假条|請假條)(?:$SEP_ONE|$)"""), "请假条"),
         )
 
+        /**
+         * 前置词：只在第一章正文出现之前生效。
+         * 固定词为空 = "杂项"：保留自己的标题，不并进简介/序言，也不占正文编号。
+         */
         private val FRONT_RULES = listOf(
-            KeywordRule(Regex("""^(?:内容简介|作品简介|简介|书名|作者|文案)(?:[\s:：、.．·—\-]|$)"""), "简介"),
-            KeywordRule(Regex("""^(?:序言|前言|引子|引言|导语|序)(?:[\s:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "序言"),
-            KeywordRule(Regex("""^(?:楔子|序章|序幕|楔)(?:[\s:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "楔子"),
+            KeywordRule(Regex("""^(?:内容简介|內容簡介|作品简介|作品簡介|简介|簡介|书名|書名|作者|文案)(?:$SEP_ONE|$)"""), "简介"),
+            KeywordRule(Regex("""^(?:序言|前言|引子|引言|导语|導語|序)(?:[$SP:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "序言"),
+            KeywordRule(Regex("""^(?:楔子|序章|序幕|楔)(?:[$SP:：、.．·—\-0-9一二三四五六七八九十]|$)"""), "楔子"),
+            KeywordRule(
+                Regex(
+                    """^(?:版权声明|版權聲明|免责声明|免責聲明|版权|版權|免责|免責|公告|通知|更新说明|更新說明|""" +
+                        """作者的话|作者的話|关于本书|關於本書|作品相关|作品相關|内容提要|內容提要|导读|導讀)(?:$SEP_ONE|$)""",
+                ),
+                "",
+            ),
         )
 
         /** 第一步 + 第二步：去空白、压空格、剥外层成对括号 */
         private fun normalizeOuter(raw: String): String {
             var s = RE_MULTI_SPACE.replace(raw.trim(), " ").trim()
+            // 【第一章】风起 / 《序章》世界线：括号只包住章号或前置词时，先拆成 "第一章 风起"
+            s = unwrapLeadingMarker(s)
             while (s.length >= 2) {
                 val first = s.first()
                 val last = s.last()
                 val matched = BRACKET_PAIRS.any { (l, r) -> l == first && r == last }
                 if (!matched) break
                 s = s.substring(1, s.length - 1).trim()
+            }
+            return s
+        }
+
+        /** 开头括号里是不是"章号/序章/番外"这类标记（是才拆，避免把【正文】这种误伤） */
+        private fun looksLikeMarker(s: String): Boolean {
+            if (s.isEmpty()) return false
+            if (RE_EXPLICIT_BODY_PREFIX.containsMatchIn(s)) return true
+            if (RE_FINAL_CHAPTER.containsMatchIn(s)) return true
+            if (BACK_RULES.any { it.pattern.containsMatchIn(s) }) return true
+            return FRONT_RULES.any { it.pattern.containsMatchIn(s) }
+        }
+
+        /** 【第一章】风起青萍 -> 第一章 风起青萍；《序章》世界线 -> 序章 世界线 */
+        private fun unwrapLeadingMarker(raw: String): String {
+            var s = raw
+            repeat(2) {
+                val open = s.firstOrNull() ?: return s
+                val close = BRACKET_PAIRS.firstOrNull { it.first == open }?.second ?: return s
+                val end = s.indexOf(close)
+                if (end <= 1) return s
+                val inner = s.substring(1, end).trim()
+                if (!looksLikeMarker(inner)) return s
+                val rest = s.substring(end + 1).trim()
+                s = if (rest.isEmpty()) inner else "$inner $rest"
             }
             return s
         }
@@ -259,7 +317,9 @@ class ChapterCatalog private constructor(
             val backTotals = HashMap<String, Int>()
             for (r in effective) {
                 when (r.kind) {
-                    ChapterKind.FRONT -> frontTotals[r.fixedLabel] = (frontTotals[r.fixedLabel] ?: 0) + 1
+                    ChapterKind.FRONT -> if (r.fixedLabel.isNotEmpty()) {
+                        frontTotals[r.fixedLabel] = (frontTotals[r.fixedLabel] ?: 0) + 1
+                    }
                     ChapterKind.BACK -> backTotals[r.fixedLabel] = (backTotals[r.fixedLabel] ?: 0) + 1
                     ChapterKind.BODY -> Unit
                 }
@@ -285,18 +345,31 @@ class ChapterCatalog private constructor(
                         )
                     }
                     ChapterKind.FRONT -> {
-                        val no = (frontCounters[r.fixedLabel] ?: 0) + 1
-                        frontCounters[r.fixedLabel] = no
-                        val total = frontTotals[r.fixedLabel] ?: 1
-                        val disp = if (total > 1) "${r.fixedLabel}${toChineseNumeral(no)}" else r.fixedLabel
-                        items += ChapterDisplayItem(
-                            index = r.index,
-                            kind = ChapterKind.FRONT,
-                            bodyNo = 0,
-                            auxNo = no,
-                            cleanTitle = r.clean,
-                            displayTitle = disp,
-                        )
+                        val label = r.fixedLabel
+                        if (label.isEmpty()) {
+                            // 杂项（版权声明/公告……）：显示自己的标题，不编号
+                            items += ChapterDisplayItem(
+                                index = r.index,
+                                kind = ChapterKind.FRONT,
+                                bodyNo = 0,
+                                auxNo = 0,
+                                cleanTitle = r.clean,
+                                displayTitle = r.clean.ifEmpty { "开篇" },
+                            )
+                        } else {
+                            val no = (frontCounters[label] ?: 0) + 1
+                            frontCounters[label] = no
+                            val total = frontTotals[label] ?: 1
+                            val disp = if (total > 1) "$label${toChineseNumeral(no)}" else label
+                            items += ChapterDisplayItem(
+                                index = r.index,
+                                kind = ChapterKind.FRONT,
+                                bodyNo = 0,
+                                auxNo = no,
+                                cleanTitle = r.clean,
+                                displayTitle = disp,
+                            )
+                        }
                     }
                     ChapterKind.BACK -> {
                         val no = (backCounters[r.fixedLabel] ?: 0) + 1

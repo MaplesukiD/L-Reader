@@ -307,7 +307,7 @@ fun HearBookAudioScreen() {
                                         val r = withContext(Dispatchers.IO) {
                                             exportChapterAudio(
                                                 context, repo, item.bookId, item.chapter,
-                                                "${item.bookName}_第${item.chapter + 1}章_${item.title}"
+                                                "${item.bookName}_${item.title}"
                                             )
                                         }
                                         busyChapter = -1

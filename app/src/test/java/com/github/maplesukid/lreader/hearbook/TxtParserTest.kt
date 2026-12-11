@@ -66,10 +66,10 @@ class TxtParserTest {
     }
 
     @Test
-    fun splitChaptersKeepsPreambleAsUnnamedChapter() {
+    fun splitChaptersKeepsPreambleAsPreface() {
         val chapters = TxtParser.splitChapters("开头没有标题的一段。\n第一章 正文\n内容。")
         assertEquals(2, chapters.size)
-        assertEquals("未命名", chapters[0].title)
+        assertEquals("前言", chapters[0].title)
     }
 
     @Test

@@ -466,7 +466,7 @@ object TxtParser {
     ): List<HearChapter> {
         val accepted = scanChapters(text.lineSequence(), group).acceptedLineIndices
         val result = mutableListOf<HearChapter>()
-        var title = "未命名"
+        var title = "前言"
         var volume = ""
         val buf = mutableListOf<String>()
         fun flush() {
