@@ -3,38 +3,11 @@ package com.github.maplesukid.lreader.conf
 import com.funny.data_saver.core.DataSaverConverter.registerTypeConverters
 import com.funny.data_saver.core.DataSaverPreferences
 import com.funny.data_saver.core.mutableDataSaverStateOf
-import com.github.maplesukid.lreader.R
 import com.github.maplesukid.lreader.app
 import com.github.maplesukid.lreader.compose.theme.AppTheme
-import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 
 object AppConfig {
-    @OptIn(ExperimentalSerializationApi::class)
-    private val json by lazy {
-        Json {
-            ignoreUnknownKeys = true
-            explicitNulls = false
-            allowStructuredMapKeys = true
-        }
-    }
-
     init {
-        registerTypeConverters<List<Pair<String, String>>>(
-            save = {
-                json.encodeToString(it)
-            },
-            restore = {
-                val list: List<Pair<String, String>> = try {
-                    json.decodeFromString(it)
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                list
-            }
-        )
-
         registerTypeConverters(
             save = { it.id },
             restore = { value ->
@@ -50,50 +23,4 @@ object AppConfig {
         key = "theme",
         initialValue = AppTheme.DEFAULT
     )
-
-    val limitTagLength = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "limitTagLength",
-        initialValue = 0
-    )
-
-    val limitNameLength = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "limitNameLength",
-        initialValue = 0
-    )
-
-    val isSwapListenAndEditButton = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "isSwapListenAndEditButton",
-        initialValue = false
-    )
-
-    val isExcludeFromRecent = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "isExcludeFromRecent",
-        initialValue = false
-    )
-
-
-    val testSampleText = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "testSampleText",
-        initialValue = "这是一段测试文本，用来试听当前音色。"
-    )
-
-    val fragmentIndex = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "fragmentIndex",
-        initialValue = 0
-    )
-
-
-    val spinnerMaxDropDownCount = mutableDataSaverStateOf(
-        dataSaverInterface = dataSaverPref,
-        key = "spinnerMaxDropDownCount",
-        initialValue = 20
-    )
-
-
 }

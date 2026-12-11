@@ -1,7 +1,6 @@
 package com.github.maplesukid.lreader.hearbook.reader
 
 import java.util.concurrent.ConcurrentHashMap
-import com.github.maplesukid.lreader.hearbook.data.ChapterMeta
 
 /**
  * 章页数表：流式扩充的「已读 / 全书页数」。
@@ -26,36 +25,5 @@ object ChapterPages {
 
     fun clear(bookId: String) {
         tables.remove(bookId)
-    }
-
-    /**
-     * 章区间 [from, to] 的页数：入表的章用精确值，未入表的按平均每页字数估算。
-     * 一本书都还没读过时退化为"每章 1 页"的粗估，读几章后自动变准。
-     */
-    fun pagesBetween(bookId: String, chapters: List<ChapterMeta>, from: Int, to: Int): Int {
-        if (from > to || chapters.isEmpty()) return 0
-        val table = tables[bookId]
-        var exactPages = 0
-        var exactChars = 0L
-        if (table != null) {
-            for ((ch, p) in table) {
-                val meta = chapters.getOrNull(ch) ?: continue
-                exactPages += p
-                exactChars += meta.chars
-            }
-        }
-        val avgCharsPerPage =
-            if (exactPages > 0) (exactChars.toDouble() / exactPages).coerceAtLeast(1.0) else 0.0
-        var sum = 0
-        for (i in from..to) {
-            val meta = chapters.getOrNull(i) ?: continue
-            val exact = table?.get(i)
-            sum += when {
-                exact != null -> exact
-                avgCharsPerPage > 0 -> Math.ceil(meta.chars / avgCharsPerPage).toInt().coerceAtLeast(1)
-                else -> 1
-            }
-        }
-        return sum
     }
 }

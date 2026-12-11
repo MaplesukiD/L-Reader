@@ -44,7 +44,6 @@ private val MIGRATED_SETTINGS_KEYS = setOf(
     "pool_chapters",
     "shelf_scroll",
     "orientation",
-    "toc_group",
 )
 
 private val Context.appSettingsStore by preferencesDataStore(
@@ -81,7 +80,6 @@ private val KEY_PREFETCH_AHEAD = intPreferencesKey("prefetch_ahead")
 private val KEY_POOL_CHAPTERS = intPreferencesKey("pool_chapters")
 private val KEY_SHELF_SCROLL = intPreferencesKey("shelf_scroll")
 private val KEY_ORIENTATION = intPreferencesKey("orientation")
-private val KEY_TOC_GROUP = stringPreferencesKey("toc_group")
 
 /**
  * 界面设置：StateFlow 单一来源，UI 只 collectAsState，不再各页面镜像 remember。
@@ -112,11 +110,6 @@ class AppSettings private constructor(context: Context) {
 
         fun get(context: Context): AppSettings = instance ?: synchronized(this) {
             instance ?: AppSettings(context.applicationContext).also { instance = it }
-        }
-
-        /** 仅单测用：清掉进程单例，避免用例间互相污染 */
-        internal fun resetForTest() {
-            synchronized(this) { instance = null }
         }
     }
 
@@ -206,10 +199,6 @@ class AppSettings private constructor(context: Context) {
     /** 书架滚动位置 */
     val shelfScroll = MutableStateFlow(initial[KEY_SHELF_SCROLL] ?: 0)
     fun setShelfScroll(v: Int) = setInt(KEY_SHELF_SCROLL, v.coerceAtLeast(0), shelfScroll)
-
-    /** 默认分章规则组 id（设置/导入预览共用，默认网络小说组） */
-    val tocGroup = MutableStateFlow(initial[KEY_TOC_GROUP] ?: "web")
-    fun setTocGroup(v: String) = setString(KEY_TOC_GROUP, v, tocGroup)
 
     /**
      * 屏幕方向：0 跟随系统，1 竖屏，2 横屏。

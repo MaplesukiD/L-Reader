@@ -2,7 +2,6 @@ package com.github.maplesukid.lreader.hearbook.session
 
 import androidx.media3.common.MediaMetadata
 import java.io.File
-import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -432,46 +431,6 @@ class BookOpener(
             if (allReady) scheduler.prefetchFrom(chapter)
             scheduler.enforcePoolLater(chapter)
             return true
-    }
-
-    /** 整章合并文件的内存表示：文件 + 各组起始毫秒前缀和 */
-    private data class MergedAudio(val file: File, val prefix: List<Int>)
-
-    /**
-     * 整章合并播放入口：全部组有效 + 合并文件校验通过才用。
-     * 校验三件套：组元信息齐（durMs 全 >0）+ 磁盘组文件全在 +
-     * 合并时长 ≈ 组时长和（容差只盖毫秒舍入，组被重写过的差得远，直接判过期删掉）。
-     * 老章（整章早就齐了但没合并文件）：后台补拼一个，这次打开仍用分组播。
-     */
-    private fun useMergedChapter(
-        bid: String,
-        chapter: Int,
-        bucket: String,
-        groupCount: Int,
-        info: HearBookRepository.ChapterAudioInfo,
-    ): MergedAudio? {
-        val r = deps.repo ?: return null
-        val metas = info.metas
-        if (metas.size != groupCount || metas.any { it.durMs <= 0 }) return null
-        if (metas.indices.any { !info.existing.contains(it) }) return null
-        val mergedFile = r.mergedChapterFile(bid, chapter, bucket)
-        if (!mergedFile.isFile) {
-            scope.launch { runCatching { r.tryMergeChapter(bid, chapter, bucket, groupCount, sig) } }
-            return null
-        }
-        val total = metas.sumOf { it.durMs.toLong() }
-        val ms = WavUtils.durationMsOf(mergedFile).toLong()
-        if (ms <= 0 || abs(ms - total) > maxOf(500L, groupCount * 2L)) {
-            runCatching { mergedFile.delete() }
-            return null
-        }
-        val prefix = ArrayList<Int>(groupCount)
-        var acc = 0
-        for (m in metas) {
-            prefix.add(acc)
-            acc += m.durMs
-        }
-        return MergedAudio(mergedFile, prefix)
     }
 
     /**

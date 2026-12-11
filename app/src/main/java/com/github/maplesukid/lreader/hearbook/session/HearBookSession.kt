@@ -399,8 +399,6 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
         // 默认阅读模式：每次冷启动先进入阅读模式，听书作为用户主动切换的独立模式
         pr.setHearMode(false)
-        pr.setDefaultsMigrated()
-        pr.setDefaultsMigratedV2()
         hearOn = false
         _bgPlay.value = pr.bgPlay()
         _hearMode.value = hearOn

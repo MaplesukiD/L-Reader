@@ -344,16 +344,6 @@ fun HearBookAudioScreen() {
 }
 
 @Composable
-private fun PageTitle(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.headlineSmall,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp)
-    )
-}
-
-@Composable
 private fun EmptyLine(text: String) {
     Text(
         text,

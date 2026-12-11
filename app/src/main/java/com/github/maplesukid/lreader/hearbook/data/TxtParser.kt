@@ -152,9 +152,6 @@ object TxtParser {
     fun defaultTocGroup(): TocRuleGroup =
         builtinTocGroups.first { it.id == "web" }
 
-    fun groupById(groups: List<TocRuleGroup>, id: String): TocRuleGroup =
-        groups.firstOrNull { it.id == id } ?: defaultTocGroup()
-
     /** 卷标记：name 是卷名，rest 是同一行跟在卷后面的章节标题（可空） */
     data class VolumeMark(val name: String, val rest: String)
 

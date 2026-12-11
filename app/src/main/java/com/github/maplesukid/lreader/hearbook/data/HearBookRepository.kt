@@ -293,41 +293,6 @@ class HearBookRepository(
         return out.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }
     }
 
-    /**
-     * 整章合并文件：同桶组 wav 按顺序拼成的单个 wav。
-     * 通知栏/锁屏进度条按"条目"走：单条目播整章，进度条 natural 就是章粒度；
-     * 分组条目时进度条只能看到当前组（几分钟），章还剩多少得自己算。
-     * 文件约定和组文件一样（先写 .tmp 再 rename），读到坏的就当不存在。
-     */
-    fun mergedChapterFile(bookId: String, chapter: Int, bucket: String): File =
-        File(bucketDir(bookId, chapter, bucket), "chapter.wav")
-
-    /** 某组被重写（损坏重合成/换规则）→ 同章合并作废，下次整章齐了再拼 */
-    fun deleteMergedChapter(bookId: String, chapter: Int, bucket: String) {
-        runCatching { mergedChapterFile(bookId, chapter, bucket).delete() }
-    }
-
-    /**
-     * 整章合并：groupCount 个组文件全部有效且格式一致才拼。
-     * 跑在生成线程（调用方已在 IO）：失败返回 0，不抛，调用方继续用分组播放。
-     * 同一章并发只拼一次（开章懒合并 + 生成完成合并可能撞上）：锁内二次检查，
-     * 已存在就直接返回，不重复写、不留 .tmp。
-     * 合完复验一次章节完成标记：中途被清缓存/换签名作废的，拼出来的文件直接删掉，
-     * 不能留一个"库里没登记"的孤儿被播放器捡到。
-     * @return 合并后时长 ms，失败返回 0
-     */
-    /**
-     * 不再额外在磁盘保存整章合并双份文件（避免空间翻倍与合并过期导致 FILE_NOT_FOUND）；
-     * ExoPlayer 原生支持组文件无缝连续播放。保留方法签名以兼容调用点。
-     */
-    suspend fun tryMergeChapter(
-        bookId: String,
-        chapter: Int,
-        bucket: String,
-        groupCount: Int,
-        sig: String,
-    ): Int = 0
-
     /** 该章最近用过的桶（按目录修改时间）；导出/管理页用它定位"当前"音色 */
     fun newestBucket(bookId: String, chapter: Int): String? {
         val root = audioDir(bookId, chapter)
@@ -441,33 +406,6 @@ class HearBookRepository(
         )
     }
 
-    /**
-     * 只写书级元数据（书名/组大小）。章节正文与索引由 [importTxt] 一次性落库，
-     * 不通过这里改。
-     */
-    suspend fun writeMeta(meta: BookMeta) {
-        val old = dao.book(meta.id)
-        val now = System.currentTimeMillis()
-        val entity = old?.copy(
-            title = meta.name,
-            groupSize = meta.groupSize,
-            firstGroupSize = meta.firstGroupSize,
-            lastReadAt = now,
-        ) ?: BookEntity(
-            id = meta.id,
-            title = meta.name,
-            author = "",
-            coverPath = null,
-            totalChars = meta.chapters.sumOf { it.chars },
-            chapterCount = meta.chapters.size,
-            importedAt = now,
-            lastReadAt = now,
-            groupSize = meta.groupSize,
-            firstGroupSize = meta.firstGroupSize,
-        )
-        dao.upsertBook(entity)
-    }
-
     suspend fun renameBook(bookId: String, newName: String) {
         dao.renameBook(bookId, newName)
     }
@@ -509,25 +447,6 @@ class HearBookRepository(
      * 导入预览：只做编码自动探测 + 第一遍标题收集，不写库。
      * [group] 为空 = 默认规则；手动换规则就按指定的重跑一遍。
      */
-    @Volatile
-    private var tocCache: List<TxtParser.TocRuleGroup>? = null
-
-    /**
-     * 分章规则组（设置/导入预览二选一用）：读 assets/toc_rules.json，
-     * 读坏了回退内置（和 json 同源，单测锁死两者一致）。
-     */
-    fun tocGroups(): List<TxtParser.TocRuleGroup> {
-        tocCache?.let { return it }
-        val loaded = runCatching {
-            ctx.assets.open("toc_rules.json").use { ins ->
-                TxtParser.parseTocGroups(ins.readBytes().toString(Charsets.UTF_8))
-            }
-        }.getOrDefault(emptyList())
-        val groups = if (loaded.isNotEmpty()) loaded else TxtParser.builtinTocGroups
-        tocCache = groups
-        return groups
-    }
-
     suspend fun previewImport(
         src: File,
         group: TxtParser.TocRuleGroup = TxtParser.defaultTocGroup(),
@@ -842,9 +761,6 @@ class HearBookRepository(
     suspend fun setBookGroup(bookId: String, group: String) {
         dao.updateBookGroup(bookId, group)
     }
-
-    suspend fun bookFtsRulesVersion(bookId: String): String =
-        dao.book(bookId)?.ftsRulesV ?: ""
 
     /** 只取章节标题：扫盘/列表用，不读正文 */
     suspend fun chapterTitle(bookId: String, index: Int): String? =

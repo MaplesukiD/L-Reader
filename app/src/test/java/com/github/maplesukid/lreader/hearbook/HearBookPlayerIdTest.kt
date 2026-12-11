@@ -36,22 +36,4 @@ class HearBookPlayerIdTest {
         assertNull(HearBookPlayer.parseMediaId("BabcC3")) // 缺组号
         assertNull(HearBookPlayer.parseMediaId("xyz"))
     }
-
-    @Test
-    fun mergedIdSharesChapterPrefix() {
-        val key = HearBookPlayer.keyOf("abc", 3)
-        val merged = HearBookPlayer.mergedIdFor("abc", 3)
-        // 按章查找/删除走前缀匹配，合并条目同样命中
-        assert(merged.startsWith(key))
-        assertEquals(Triple("abc", 3, HearBookPlayer.GROUP_MERGED), HearBookPlayer.parseMediaId(merged))
-    }
-
-    @Test
-    fun mergedIdDoesNotCollideWithGroups() {
-        // 章号 3 的合并条目不能被误判成第 30 章的组
-        val key30 = HearBookPlayer.keyOf("abc", 30)
-        assert(!HearBookPlayer.mergedIdFor("abc", 3).startsWith(key30))
-        // 普通组 id 照旧解出数字组号，不受 M 分支影响
-        assertEquals(Triple("abc", 3, 7), HearBookPlayer.parseMediaId("BabcC3G7"))
-    }
 }

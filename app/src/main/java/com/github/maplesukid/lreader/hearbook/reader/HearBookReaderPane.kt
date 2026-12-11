@@ -1129,8 +1129,6 @@ internal fun ReaderPane(
     fun paraOfSentence(s: Int): Int =
         TxtParser.paragraphIndexOf(paras, s).let { if (it < 0) 0 else it }
 
-    fun firstSentenceOfPara(p: Int): Int = paras.getOrNull(p)?.first ?: 0
-
     /** 本章内跳句（进度条松手/搜索框同章跳转共用）：分页重建到该句，滚动滚到该句所在段 */
     fun seekToSentence(sent: Int) {
         val s = sent.coerceIn(0, maxOf(0, reader.sentences.size - 1))

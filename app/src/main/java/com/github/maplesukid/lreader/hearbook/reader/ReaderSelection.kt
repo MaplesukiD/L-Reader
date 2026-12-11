@@ -339,13 +339,6 @@ internal fun endAnchorOf(
     )
 }.getOrNull()
 
-internal fun anchorOf(
-    pos: TextPos,
-    layouts: Map<Int, BlockLayout>,
-    paras: List<IntRange>,
-    sentences: List<String>,
-): Offset? = startAnchorOf(pos, layouts, paras)?.let { Offset(it.x, it.top) }
-
 /**
  * 画波浪线（划线）。[segments] 每项是（起, 止, 重叠层数）：
  * 层数决定颜色（色环）和垂直位置——与别的线重叠的那条**整条换色、整条下移**几像素，

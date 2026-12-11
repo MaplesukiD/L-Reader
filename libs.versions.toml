@@ -8,7 +8,6 @@ appcompat = "1.7.0"
 activityKtx = "1.10.1"
 room = '2.6.1'
 agp = "8.8.1"
-androidTools = "31.8.2"
 kotlin = "2.1.10"
 ksp = "2.1.10-1.0.29"
 about = "10.9.2"
@@ -17,7 +16,6 @@ coroutines = "1.10.1"
 serializationJson = "1.7.3"
 material3 = "1.4.0-alpha09"
 
-accompanist = "0.33.0-alpha"
 composeBom = "2025.02.00"
 lifecyle = "2.8.7"
 navigationCompose = "2.8.8"
@@ -56,8 +54,6 @@ roomTesting = { module = "androidx.room:room-testing", version.ref = "room" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
-accompanist-systemuicontroller = { module = "com.google.accompanist:accompanist-systemuicontroller", version.ref = "accompanist" }
-accompanist-permissions = { module = "com.google.accompanist:accompanist-permissions", version.ref = "accompanist" }
 
 markwon-core = { module = "io.noties.markwon:core", version.ref = "markwon" }
 markwon-image = { module = "io.noties.markwon:image", version.ref = "markwon" }
@@ -69,11 +65,9 @@ android-svg = { module = "com.caverock:androidsvg", version.ref = "androidsgv" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-foundation = { module = "androidx.compose.foundation:foundation" }
 compose-ui = { module = "androidx.compose.ui:ui" }
-compose-ui-android = { module = "androidx.compose.ui:ui-android" }
 compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
 
 compose-material3-core = { module = "androidx.compose.material3:material3", version.ref = "material3" }
-compose-material3-winsize = { module = "androidx.compose.material3:material3-window-size-class" }
 compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
 compose-material-icons-core = { module = "androidx.compose.material:material-icons-core" }
 
@@ -81,7 +75,6 @@ lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-com
 lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecyle" }
 lifecycle-viewmodel-ktx = { module = "androidx.lifecycle:lifecycle-viewmodel-ktx", version.ref = "lifecyle" }
 lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecyle" }
-lifecycle-livedata-ktx = { module = "androidx.lifecycle:lifecycle-livedata-ktx", version.ref = "lifecyle" }
 
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityKtx" }
 navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigationCompose" }
@@ -113,17 +106,11 @@ roborazzi = { module = "io.github.takahirom.roborazzi:roborazzi", version.ref = 
 roborazzi-compose = { module = "io.github.takahirom.roborazzi:roborazzi-compose", version.ref = "roborazzi" }
 juniversalchardet = { module = "com.github.albfernandez:juniversalchardet", version = "2.5.0" }
 opencc4j = { module = "com.github.houbb:opencc4j", version = "1.14.0" }
-
-# logic-build
-android-gradlePlugin = { group = "com.android.tools.build", name = "gradle", version.ref = "agp" }
-android-tools-common = { group = "com.android.tools", name = "common", version.ref = "androidTools" }
-kotlin-gradlePlugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
 kotlin-result = { group = "com.michael-bull.kotlin-result", name = "kotlin-result", version.ref = "kotlin-result" }
 
 [bundles]
 andorid-base = ["coreKtx", "appcompat"]
 room = ["roomRuntime", "roomKtx"]
-accompanist = ["accompanist-systemuicontroller", "accompanist-permissions"]
 lifecycle = ["lifecycle-runtime-compose", "lifecycle-viewmodel-ktx", "lifecycle-viewmodel-compose", "lifecycle-process"]
 compose = [
     "compose-foundation", "compose-ui",
@@ -145,6 +132,5 @@ kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", versi
 kotlin-parcelize = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 about = { id = "com.mikepenz.aboutlibraries.plugin", version.ref = "about" }
-androidApplication = { id = "com.github.jing332.android.application", version = "unspecified" }
 baselineprofile = { id = "androidx.baselineprofile", version.ref = "benchmark" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

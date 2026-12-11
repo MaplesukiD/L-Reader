@@ -350,8 +350,6 @@ class HearBookTts(context: Context) {
 
     suspend fun systemVoices(): List<SystemTtsEngine.SysVoice> = system.voices()
 
-    fun systemVoiceName(id: Int): String = system.voiceName(id)
-
     fun isCurrentModelMissing(): Boolean = isModelMissing(modelId)
 
     fun isModelMissing(model: String): Boolean {

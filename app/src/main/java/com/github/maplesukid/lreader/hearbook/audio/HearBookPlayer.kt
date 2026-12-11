@@ -45,25 +45,15 @@ class HearBookPlayer(context: Context) {
 
         fun keyOf(bookId: String, chapter: Int) = "B${bookId}C${chapter}G"
 
-        /** 整章合并条目 id：和同章组条目共享前缀，按章查找/删除同样命中 */
-        fun mergedIdFor(bookId: String, chapter: Int) = keyOf(bookId, chapter) + "M"
-
-        /** 整章合并条目的组号：不是真组号，位置按前缀和翻译 */
-        const val GROUP_MERGED = -1
-
-        private val MEDIA_ID_RE = Regex("^B(.*)C(\\d+)G(M|\\d+)([LT]\\d*)?$")
+        private val MEDIA_ID_RE = Regex("^B(.*)C(\\d+)G(\\d+)([LT]\\d*)?$")
 
         fun parseMediaIdWithTag(mediaId: String): MediaIdInfo? {
             val m = MEDIA_ID_RE.matchEntire(mediaId) ?: return null
-            val rawG = m.groupValues[3]
-            val g = if (rawG == "M") GROUP_MERGED else rawG.toInt()
-            val tag = if (rawG == "M") "" else m.groupValues[4]
-            return MediaIdInfo(m.groupValues[1], m.groupValues[2].toInt(), g, tag)
+            return MediaIdInfo(m.groupValues[1], m.groupValues[2].toInt(), m.groupValues[3].toInt(), m.groupValues[4])
         }
 
         /**
          * 从条目 id 反解出 (bookId, chapter, group)，格式不对返回 null。
-         * 整章合并条目解出 group = [GROUP_MERGED]。
          */
         fun parseMediaId(mediaId: String): Triple<String, Int, Int>? =
             parseMediaIdWithTag(mediaId)?.let { Triple(it.bookId, it.chapter, it.group) }
@@ -83,18 +73,6 @@ class HearBookPlayer(context: Context) {
 
     /** 当前章 key（mediaId 前缀）；切入别的章的条目时触发 onChapterBoundary */
     private var currentKey: String? = null
-
-    /**
-     * 整章合并模式：当前章是单个条目播整章（通知栏进度条 natural 章粒度）。
-     * [mergedPrefix] 是各组起始毫秒前缀和（长度 = 组数），位置翻译全走它；
-     * 为空表示分组模式。chapterBase 在合并模式下恒指向这个单条目的下标。
-     */
-    private var mergedKey: String? = null
-    private var mergedPrefix: IntArray = IntArray(0)
-    /** 合并模式下的起始组号（对应 playBase），对外 _curGroup 仍保持相对组号语义 */
-    private var mergedBase = 0
-    /** 合并模式下上次发出的相对组号（轮询翻译位置，跨组才调 onGroupChanged 存收听进度） */
-    private var lastMergedGroup = 0
 
     /**
      * 当前章总组数（Session 在开章时通过 setter 传进来）。
@@ -272,7 +250,7 @@ class HearBookPlayer(context: Context) {
                         p.seekTo(addedAt.coerceIn(0, p.mediaItemCount - 1), 0L)
                         val info = parseMediaIdWithTag(id)
                         _curTag.value = info?.tag.orEmpty()
-                        info?.takeIf { it.group != GROUP_MERGED }?.let {
+                        info?.let {
                             _curGroup.value = (it.group - chapterStartGroup).coerceAtLeast(0)
                         }
                         _positionMs.value = 0
@@ -290,79 +268,6 @@ class HearBookPlayer(context: Context) {
      * 和以前 seek/play 分开发帖的时序一致，避免 ENDED 状态竞态）。
      * 调用方传的 groups 是 playBase 起的连续组（文件已在磁盘），不需要等合成。
      */
-    /** 整章合并位置翻译：章内毫秒 → (相对组号, 组内毫秒) */
-    private fun mergedGroupAt(positionMs: Long): Pair<Int, Int> {
-        val prefix = mergedPrefix
-        if (prefix.isEmpty()) return 0 to positionMs.toInt().coerceAtLeast(0)
-        var g = prefix.size - 1
-        // 组数不多（一般几十），线性从后找比二分好写且足够快
-        for (i in prefix.indices) {
-            if (positionMs < prefix[i]) {
-                g = (i - 1).coerceAtLeast(0)
-                break
-            }
-        }
-        return g to (positionMs - prefix[g]).toInt().coerceAtLeast(0)
-    }
-
-    private fun clearMerged() {
-        mergedKey = null
-        mergedPrefix = IntArray(0)
-        mergedBase = 0
-        lastMergedGroup = 0
-    }
-
-    /**
-     * 整章合并模式开章：单条目播整章文件。
-     * @param prefix 各组起始毫秒前缀和（长度 = 组数），seek/轮询/回调翻译全走它
-     * @param startMs 章内起始毫秒（pendingSeek/续播点已由调用方按同一前缀和换算好）
-     */
-    fun openChapterMerged(
-        key: String,
-        file: File,
-        metadata: MediaMetadata?,
-        prefix: List<Int>,
-        startMs: Long,
-        playBase: Int = 0,
-    ) {
-        main.launch {
-            val p = ensurePlayer()
-            runCatching {
-                internalPause = true
-                p.pause()
-                internalPause = false
-                // key 本身就是 "B{bid}C{ch}G" 前缀，合并条目 id 直接加 "M"
-                val id = key + "M"
-                val existing = keyIndices(p, key)
-                val start = if (existing.size == 1 &&
-                    runCatching { p.getMediaItemAt(existing[0]).mediaId }.getOrNull() == id
-                ) {
-                    existing.first()
-                } else {
-                    if (existing.isNotEmpty()) removeIndices(p, existing)
-                    val at = p.mediaItemCount
-                    p.addMediaItem(buildItem(file, metadata, id))
-                    at
-                }
-                chapterBase = start
-                currentKey = key
-                mergedKey = key
-                mergedPrefix = prefix.toIntArray()
-                mergedBase = playBase.coerceAtLeast(0)
-                if (p.mediaItemCount > 0 && needPrepare) {
-                    p.prepare()
-                    needPrepare = false
-                }
-                val target = start.coerceIn(0, (p.mediaItemCount - 1).coerceAtLeast(0))
-                p.seekTo(target, startMs.coerceAtLeast(0L))
-                val (g, rel) = mergedGroupAt(startMs)
-                lastMergedGroup = g
-                _curGroup.value = (g - mergedBase).coerceAtLeast(0)
-                _positionMs.value = rel
-            }
-        }
-    }
-
     fun openChapter(
         key: String,
         groups: List<Pair<Int, File>>,
@@ -375,7 +280,6 @@ class HearBookPlayer(context: Context) {
         main.launch {
             val p = ensurePlayer()
             runCatching {
-                clearMerged()
                 previewMediaIds.removeAll { it.startsWith(key) }
                 jumpPendingGroup = -1
                 if (!autoPlay || groups.isEmpty()) {
@@ -449,7 +353,6 @@ class HearBookPlayer(context: Context) {
                 if (key == currentKey) {
                     currentKey = null
                     chapterBase = 0
-                    clearMerged()
                     chapterTotalGroups = 0
                     _curGroup.value = 0
                 } else {
@@ -488,7 +391,6 @@ class HearBookPlayer(context: Context) {
                     if (k == currentKey) {
                         currentKey = null
                         chapterBase = 0
-                        clearMerged()
                         chapterTotalGroups = 0
                         _curGroup.value = 0
                     }
@@ -517,7 +419,6 @@ class HearBookPlayer(context: Context) {
                 p.clearMediaItems()
                 previewMediaIds.clear()
                 needPrepare = true
-                clearMerged()
                 chapterBase = 0
                 chapterStartGroup = baseGroup
                 currentKey = key
@@ -621,17 +522,6 @@ class HearBookPlayer(context: Context) {
             val p = player ?: return@launch
             runCatching {
                 if (p.mediaItemCount <= 0) return@runCatching
-                val prefix = mergedPrefix
-                val absGroup = mergedBase + group
-                if (mergedKey != null && prefix.isNotEmpty() && absGroup in prefix.indices) {
-                    // 合并模式：章内绝对位置一次 seek 到位
-                    p.seekTo(chapterBase, prefix[absGroup].toLong())
-                    lastMergedGroup = absGroup
-                    _curGroup.value = group
-                    _curTag.value = ""
-                    _positionMs.value = 0
-                    return@runCatching
-                }
                 val target = resolveItemIndex(p, group)
                 p.seekTo(target, 0L)
                 _curGroup.value = group
@@ -647,15 +537,6 @@ class HearBookPlayer(context: Context) {
             val p = player ?: return@launch
             runCatching {
                 if (p.mediaItemCount <= 0) return@runCatching
-                val prefix = mergedPrefix
-                val absGroup = mergedBase + group
-                if (mergedKey != null && prefix.isNotEmpty() && absGroup in prefix.indices) {
-                    p.seekTo(chapterBase, (prefix[absGroup] + offsetMs).coerceAtLeast(0L))
-                    lastMergedGroup = absGroup
-                    _curGroup.value = group
-                    _curTag.value = ""
-                    return@runCatching
-                }
                 val target = resolveItemIndex(p, group)
                 p.seekTo(target, offsetMs.coerceAtLeast(0L))
                 if (p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE || needPrepare) {
@@ -693,7 +574,6 @@ class HearBookPlayer(context: Context) {
             chapterBase = 0
             chapterStartGroup = 0
             currentKey = null
-            clearMerged()
             chapterTotalGroups = 0
             jumpPendingGroup = -1
             _curGroup.value = 0
@@ -731,38 +611,6 @@ class HearBookPlayer(context: Context) {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                // 合并模式：单条目内没有"组切换"回调，位置全靠轮询翻译；
-                // 这里只处理播进别的章的情况（和分组模式同一语义）
-                if (mergedKey != null) {
-                    val idx = p.currentMediaItemIndex
-                    val id = mediaItem?.mediaId
-                        ?: runCatching { p.getMediaItemAt(idx).mediaId }.getOrNull().orEmpty()
-                    val parsed = parseMediaId(id)
-                    val key = parsed?.let { keyOf(it.first, it.second) }
-                    if (key != null && key != mergedKey) {
-                        // 播进了别的章：暂停并退回合并条目上次位置，等 Session 按章末语义接管
-                        //（和分组模式"退回源条目开头"同一作用；Session 的 openChapter 会重新定位）
-                        internalPause = true
-                        p.pause()
-                        internalPause = false
-                        val prefix = mergedPrefix
-                        if (prefix.isNotEmpty()) {
-                            p.seekTo(chapterBase, prefix[lastMergedGroup.coerceIn(prefix.indices)].toLong())
-                        }
-                        onChapterBoundary?.invoke(parsed.first, parsed.second)
-                        return
-                    }
-                    // 同章内条目变化（正常只有一个条目）：按当前位置刷新一次
-                    val (g, rel) = mergedGroupAt(p.currentPosition.coerceAtLeast(0L))
-                    val relGroup = (g - mergedBase).coerceAtLeast(0)
-                    if (g != lastMergedGroup) {
-                        lastMergedGroup = g
-                        _curGroup.value = relGroup
-                        onGroupChanged?.invoke(relGroup)
-                    }
-                    _positionMs.value = rel
-                    return
-                }
                 val idx = p.currentMediaItemIndex
                 val id = mediaItem?.mediaId
                     ?: runCatching { p.getMediaItemAt(idx).mediaId }.getOrNull().orEmpty()
@@ -783,8 +631,7 @@ class HearBookPlayer(context: Context) {
                     onChapterBoundary?.invoke(info.bookId, info.chapter)
                     return
                 }
-                val rel = info?.takeIf { it.group != GROUP_MERGED }
-                    ?.let { (it.group - chapterStartGroup).coerceAtLeast(0) }
+                val rel = info?.let { (it.group - chapterStartGroup).coerceAtLeast(0) }
                     ?: (idx - chapterBase).coerceAtLeast(0)
                 val prevRel = _curGroup.value
                 _curTag.value = info?.tag.orEmpty()
@@ -801,18 +648,15 @@ class HearBookPlayer(context: Context) {
                 if (state == Player.STATE_ENDED) {
                     // 章末按组粒度判定：当前章最后一组播完即章末，
                     // 不再依赖播放列表顺序（列表是按章持久保留的，尾部可能还有别的章）
-                    val atLastGroup = if (mergedKey != null && mergedPrefix.isNotEmpty()) {
-                        mergedGroupAt(p.currentPosition.coerceAtLeast(0L)).first + 1 >= mergedPrefix.size
-                    } else {
-                        val id = runCatching { p.currentMediaItem?.mediaId }.getOrNull().orEmpty()
-                        val info = parseMediaIdWithTag(id)
-                        val absGroup = info?.takeIf { it.group != GROUP_MERGED }?.group
-                            ?: (chapterStartGroup + (p.currentMediaItemIndex - chapterBase).coerceAtLeast(0))
-                        // 若停在极速跳播首包(L)或仍在流式生成中的跳播尾包(T*)或首段预览条目上，后续段还在合成，不算章末
-                        val stillStreamingJump = info?.tag == "L" ||
-                            (jumpPendingGroup == absGroup && info?.tag?.startsWith("T") == true)
-                        !stillStreamingJump && id !in previewMediaIds && absGroup + 1 >= chapterTotalGroups.coerceAtLeast(1)
-                    }
+                    val id = runCatching { p.currentMediaItem?.mediaId }.getOrNull().orEmpty()
+                    val info = parseMediaIdWithTag(id)
+                    val absGroup = info?.group
+                        ?: (chapterStartGroup + (p.currentMediaItemIndex - chapterBase).coerceAtLeast(0))
+                    // 若停在极速跳播首包(L)或仍在流式生成中的跳播尾包(T*)或首段预览条目上，后续段还在合成，不算章末
+                    val stillStreamingJump = info?.tag == "L" ||
+                        (jumpPendingGroup == absGroup && info?.tag?.startsWith("T") == true)
+                    val atLastGroup = !stillStreamingJump && id !in previewMediaIds &&
+                        absGroup + 1 >= chapterTotalGroups.coerceAtLeast(1)
                     if (atLastGroup) {
                         _playing.value = false
                         onEnded?.invoke()
@@ -842,26 +686,12 @@ class HearBookPlayer(context: Context) {
         pollJob = main.launch {
             while (p.isPlaying) {
                 runCatching {
-                    if (mergedKey != null && mergedPrefix.isNotEmpty()) {
-                        // 合并模式：章内绝对位置翻译成（组，组内毫秒）再发射；
-                        // 跨组才调 onGroupChanged，收听进度才跟着落盘
-                        val (g, rel) = mergedGroupAt(p.currentPosition.coerceAtLeast(0L))
-                        val relGroup = (g - mergedBase).coerceAtLeast(0)
-                        if (g != lastMergedGroup) {
-                            lastMergedGroup = g
-                            _curGroup.value = relGroup
-                            onGroupChanged?.invoke(relGroup)
-                        }
-                        _positionMs.value = rel
-                    } else {
-                        val id = runCatching { p.currentMediaItem?.mediaId }.getOrNull().orEmpty()
-                        val info = parseMediaIdWithTag(id)
-                        _curTag.value = info?.tag.orEmpty()
-                        _curGroup.value = info?.takeIf { it.group != GROUP_MERGED }
-                            ?.let { (it.group - chapterStartGroup).coerceAtLeast(0) }
-                            ?: (p.currentMediaItemIndex - chapterBase).coerceAtLeast(0)
-                        _positionMs.value = p.currentPosition.coerceAtLeast(0L).toInt()
-                    }
+                    val id = runCatching { p.currentMediaItem?.mediaId }.getOrNull().orEmpty()
+                    val info = parseMediaIdWithTag(id)
+                    _curTag.value = info?.tag.orEmpty()
+                    _curGroup.value = info?.let { (it.group - chapterStartGroup).coerceAtLeast(0) }
+                        ?: (p.currentMediaItemIndex - chapterBase).coerceAtLeast(0)
+                    _positionMs.value = p.currentPosition.coerceAtLeast(0L).toInt()
                 }
                 delay(250)
             }

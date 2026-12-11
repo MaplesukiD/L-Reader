@@ -220,14 +220,9 @@ implementation(libs.media3.session)
 
 
     implementation(libs.bundles.about)
-
-    implementation libs.bundles.accompanist
-
-
     implementation(libs.bundles.lifecycle)
 
     def composeBom = platform(libs.compose.bom)
-//    def composeBom = platform("dev.chrisbanes.compose:compose-bom:2024.01.00-alpha01")
     implementation composeBom
     androidTestImplementation composeBom
 
@@ -238,9 +233,6 @@ implementation(libs.media3.session)
     debugImplementation 'androidx.compose.ui:ui-test-manifest'
     implementation 'androidx.compose.ui:ui-tooling-preview'
     debugImplementation 'androidx.compose.ui:ui-tooling'
-
-    // Logcat (Debug)
-//    debugImplementation 'com.github.getActivity:Logcat:11.2'
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

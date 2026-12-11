@@ -44,7 +44,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,7 +73,6 @@ import com.github.maplesukid.lreader.hearbook.ui.ReplaceRuleScreen
 import com.github.maplesukid.lreader.hearbook.ui.UnifiedListeningPill
 import com.github.maplesukid.lreader.hearbook.ui.cycleSleepTimer
 import com.github.maplesukid.lreader.hearbook.ui.sleepLabelOf
-import com.github.maplesukid.lreader.conf.AppConfig
 import com.github.maplesukid.lreader.update.AppUpdateDialogHost
 import com.github.maplesukid.lreader.update.AppUpdateManager
 import kotlinx.coroutines.launch
@@ -93,11 +91,6 @@ fun MainPager() {
     val pagerState =
         rememberPagerState(initialPage = savedTab) { PagerDestination.routes.size }
     LaunchedEffect(pagerState.currentPage) { savedTab = pagerState.currentPage }
-    DisposableEffect(pagerState) {
-        onDispose {
-            AppConfig.fragmentIndex.value = pagerState.currentPage
-        }
-    }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

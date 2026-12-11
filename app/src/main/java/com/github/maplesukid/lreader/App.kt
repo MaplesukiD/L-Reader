@@ -11,7 +11,6 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
 import coil3.request.crossfade
-import com.github.maplesukid.compose.widgets.AsyncCircleImageSettings
 import com.github.maplesukid.database.hearbook.HearBookDatabase
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -71,8 +70,6 @@ class App : Application() {
                 HearBookSession.onAppBackgrounded()
             }
         })
-
-        AsyncCircleImageSettings.interceptor = AsyncImageInterceptor
 
         SingletonImageLoader.setUnsafe(
             ImageLoader

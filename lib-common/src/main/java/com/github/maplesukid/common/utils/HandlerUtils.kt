@@ -2,10 +2,6 @@ package com.github.maplesukid.common.utils
 
 import android.os.Handler
 import android.os.Looper
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers.IO
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 private val mainLooper: Looper
     get() = Looper.getMainLooper()
@@ -22,15 +18,5 @@ fun runOnUI(function: () -> Unit) {
         function()
     } else {
         mainHandler.post(function)
-    }
-}
-
-fun CoroutineScope.runOnIO(function: suspend () -> Unit) {
-    if (isMainThread) {
-        launch(IO) {
-            function()
-        }
-    } else {
-        runBlocking { function() }
     }
 }

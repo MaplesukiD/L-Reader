@@ -171,13 +171,6 @@ class SystemTtsEngine(
         }
     }
 
-    fun voiceName(id: Int): String = runCatching {
-        tts?.voices.orEmpty()
-            .filter { !it.isNetworkConnectionRequired }
-            .sortedBy { it.name }
-            .getOrNull(id)?.name ?: "默认"
-    }.getOrDefault("默认")
-
     override suspend fun prepare(modelId: String): Boolean = mutex.withLock {
         tts?.let { return true }
         _state.value = EngineState.Loading

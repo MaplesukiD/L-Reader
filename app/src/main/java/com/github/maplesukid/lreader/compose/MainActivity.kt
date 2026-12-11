@@ -1,52 +1,28 @@
-@file:Suppress("DEPRECATION")
-
 package com.github.maplesukid.lreader.compose
 
 import android.Manifest
-import android.app.Activity
-import android.app.ActivityManager
-import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
-import androidx.activity.viewModels
 import android.view.KeyEvent
-import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
-import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
-import kotlinx.coroutines.launch
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import com.github.maplesukid.common.utils.toast
 import com.github.maplesukid.lreader.R
 import com.github.maplesukid.lreader.compose.theme.AppTheme
-import com.github.maplesukid.lreader.conf.AppConfig
-import com.google.accompanist.permissions.ExperimentalPermissionsApi
-import com.google.accompanist.permissions.isGranted
-import com.google.accompanist.permissions.rememberPermissionState
-
-
-
-fun Context.asAppCompatActivity(): AppCompatActivity {
-    return this as? AppCompatActivity ?: error("Context is not an AppCompatActivity")
-}
-
-fun Context.asActivity(): Activity {
-    return this as? Activity ?: error("Context is not an Activity")
-}
-
+import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 
 class MainActivity : ComposeActivity() {
     private val vm: HearBookViewModel by viewModels()
@@ -69,27 +45,22 @@ class MainActivity : ComposeActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    @OptIn(ExperimentalPermissionsApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         setContent {
             AppTheme {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) { // A13
-                    val notificationPermission =
-                        rememberPermissionState(permission = Manifest.permission.POST_NOTIFICATIONS)
-                    if (!notificationPermission.status.isGranted) {
-                        LaunchedEffect(notificationPermission) {
-                            notificationPermission.launchPermissionRequest()
-                        }
-                    }
-                }
-
-                val excludeFromRecent by AppConfig.isExcludeFromRecent
-                LaunchedEffect(excludeFromRecent) {
-                    (application.getSystemService(ACTIVITY_SERVICE) as ActivityManager).let { manager ->
-                        manager.appTasks.forEach { task ->
-                            task?.setExcludeFromRecents(excludeFromRecent)
+                    val notificationLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestPermission(),
+                    ) {}
+                    LaunchedEffect(Unit) {
+                        if (ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
                 }

@@ -107,13 +107,6 @@ class HearBookProgress(context: Context) {
     suspend fun audioProgress(bookId: String): Pair<Int, Int>? =
         dao.audioProgress(bookId)?.let { it.chapter to it.group }
 
-    /** 清空一本书的进度（不是删书，删书走 HearBookRepository.deleteBook 的级联） */
-    suspend fun clearBook(bookId: String) {
-        dao.deleteProgress(bookId)
-        dao.deleteAudioProgressOfBook(bookId)
-        dao.deleteChapterReadsOfBook(bookId)
-    }
-
     /** 最近一次打开这本书的时间，用于书架「最近阅读」排序 */
     suspend fun touchBook(bookId: String) {
         dao.touchBook(bookId, System.currentTimeMillis())
@@ -203,20 +196,6 @@ class HearBookProgress(context: Context) {
 
     fun setHearMode(on: Boolean) {
         sp.edit().putBoolean("hear_mode", on).apply()
-    }
-
-    /** 一次性默认值迁移标记：老版本默认听书开，新版默认纯阅读 */
-    fun defaultsMigrated(): Boolean = sp.getBoolean("defaults_migrated_v1", false)
-
-    fun setDefaultsMigrated() {
-        sp.edit().putBoolean("defaults_migrated_v1", true).apply()
-    }
-
-    /** v2 迁移：确保旧设备升级后默认进入阅读模式而非听书模式 */
-    fun defaultsMigratedV2(): Boolean = sp.getBoolean("defaults_migrated_v2", false)
-
-    fun setDefaultsMigratedV2() {
-        sp.edit().putBoolean("defaults_migrated_v2", true).apply()
     }
 
     /** v3 迁移：方案 A 下若旧设置选了未下载的内置模型，安全回退到系统语音兜底 */
