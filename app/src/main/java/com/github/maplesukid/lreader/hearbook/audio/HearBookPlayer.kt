@@ -51,7 +51,7 @@ class HearBookPlayer(context: Context) {
         /** 整章合并条目的组号：不是真组号，位置按前缀和翻译 */
         const val GROUP_MERGED = -1
 
-        private val MEDIA_ID_RE = Regex("^B(.*)C(\\d+)G(M|\\d+)([LT]?)$")
+        private val MEDIA_ID_RE = Regex("^B(.*)C(\\d+)G(M|\\d+)([LT]\\d*)?$")
 
         fun parseMediaIdWithTag(mediaId: String): MediaIdInfo? {
             val m = MEDIA_ID_RE.matchEntire(mediaId) ?: return null
@@ -103,8 +103,20 @@ class HearBookPlayer(context: Context) {
     @Volatile
     private var chapterTotalGroups: Int = 0
 
+    @Volatile
+    private var jumpPendingGroup: Int = -1
+
     fun setChapterTotalGroups(n: Int) {
         chapterTotalGroups = n.coerceAtLeast(0)
+    }
+
+    /** 标记某组正在流式追加跳播尾包（T0/T1…），未收尾前播完 L/中间 T 不算章末 */
+    fun setJumpGroupPending(group: Int) {
+        jumpPendingGroup = group
+    }
+
+    fun clearJumpGroupPending(group: Int) {
+        if (jumpPendingGroup == group) jumpPendingGroup = -1
     }
 
     private val _playing = MutableStateFlow(false)
@@ -365,6 +377,7 @@ class HearBookPlayer(context: Context) {
             runCatching {
                 clearMerged()
                 previewMediaIds.removeAll { it.startsWith(key) }
+                jumpPendingGroup = -1
                 if (!autoPlay || groups.isEmpty()) {
                     internalPause = true
                     p.pause()
@@ -383,12 +396,15 @@ class HearBookPlayer(context: Context) {
                 val start = if (contiguous) {
                     existing.first()
                 } else {
-                    if (existing.isNotEmpty()) removeIndices(p, existing)
-                    val at = p.mediaItemCount
+                    // 非复用场景（跳段/换章）：彻底清掉旧条目与残留章节，防止跳转后接续到旧章/旧段音频
+                    if (p.mediaItemCount > 0) {
+                        p.clearMediaItems()
+                        needPrepare = true
+                    }
                     if (groups.isNotEmpty()) {
                         p.addMediaItems(groups.map { (g, f) -> buildItem(f, metadata, "$key$g") })
                     }
-                    at
+                    0
                 }
                 chapterBase = start
                 currentKey = key
@@ -483,6 +499,37 @@ class HearBookPlayer(context: Context) {
         }
     }
 
+    /**
+     * 句级跳播专用原子重置：在单条主线程消息内暂停、清空全部旧条目、对齐基址并保留 [totalGroups]，
+     * 彻底避免旧段残留及 chapterTotalGroups 被清零导致读完一句 L 后误触发章末跳转。
+     */
+    fun resetChapterForJump(
+        key: String,
+        baseGroup: Int,
+        totalGroups: Int,
+    ) {
+        main.launch {
+            val p = ensurePlayer()
+            runCatching {
+                internalPause = true
+                p.pause()
+                internalPause = false
+                p.clearMediaItems()
+                previewMediaIds.clear()
+                needPrepare = true
+                clearMerged()
+                chapterBase = 0
+                chapterStartGroup = baseGroup
+                currentKey = key
+                chapterTotalGroups = totalGroups.coerceAtLeast(0)
+                jumpPendingGroup = -1
+                _curGroup.value = 0
+                _curTag.value = ""
+                _positionMs.value = 0
+            }
+        }
+    }
+
     fun play() {
         main.launch {
             val p = ensurePlayer()
@@ -490,7 +537,11 @@ class HearBookPlayer(context: Context) {
                 if (p.mediaItemCount <= 0) return@runCatching
                 if (p.playbackState == Player.STATE_ENDED) {
                     val idx = p.currentMediaItemIndex.coerceIn(0, p.mediaItemCount - 1)
-                    p.seekTo(idx, 0L)
+                    val dur = p.duration
+                    // 仅在真正停在最后一条末尾时才从头重放；避免抹掉 seekInGroup 刚设置的组内偏移
+                    if (idx >= p.mediaItemCount - 1 && (dur <= 0L || p.currentPosition >= dur - 50L)) {
+                        p.seekTo(idx, 0L)
+                    }
                     p.prepare()
                 }
                 p.play()
@@ -607,8 +658,13 @@ class HearBookPlayer(context: Context) {
                 }
                 val target = resolveItemIndex(p, group)
                 p.seekTo(target, offsetMs.coerceAtLeast(0L))
+                if (p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE || needPrepare) {
+                    p.prepare()
+                    needPrepare = false
+                }
                 _curGroup.value = group
                 _curTag.value = parseMediaIdWithTag(runCatching { p.getMediaItemAt(target).mediaId }.getOrNull().orEmpty())?.tag.orEmpty()
+                _positionMs.value = offsetMs.coerceAtLeast(0L).toInt()
             }
         }
     }
@@ -639,6 +695,7 @@ class HearBookPlayer(context: Context) {
             currentKey = null
             clearMerged()
             chapterTotalGroups = 0
+            jumpPendingGroup = -1
             _curGroup.value = 0
             _curTag.value = ""
             _positionMs.value = 0
@@ -732,6 +789,7 @@ class HearBookPlayer(context: Context) {
                 val prevRel = _curGroup.value
                 _curTag.value = info?.tag.orEmpty()
                 _curGroup.value = rel
+                _positionMs.value = 0
                 if (rel != prevRel) onGroupChanged?.invoke(rel)
             }
 
@@ -750,8 +808,10 @@ class HearBookPlayer(context: Context) {
                         val info = parseMediaIdWithTag(id)
                         val absGroup = info?.takeIf { it.group != GROUP_MERGED }?.group
                             ?: (chapterStartGroup + (p.currentMediaItemIndex - chapterBase).coerceAtLeast(0))
-                        // 若停在极速跳播首包(L)或首段预览条目上，后续段还在合成，不算章末
-                        info?.tag != "L" && id !in previewMediaIds && absGroup + 1 >= chapterTotalGroups.coerceAtLeast(1)
+                        // 若停在极速跳播首包(L)或仍在流式生成中的跳播尾包(T*)或首段预览条目上，后续段还在合成，不算章末
+                        val stillStreamingJump = info?.tag == "L" ||
+                            (jumpPendingGroup == absGroup && info?.tag?.startsWith("T") == true)
+                        !stillStreamingJump && id !in previewMediaIds && absGroup + 1 >= chapterTotalGroups.coerceAtLeast(1)
                     }
                     if (atLastGroup) {
                         _playing.value = false

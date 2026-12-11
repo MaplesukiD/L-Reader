@@ -42,8 +42,7 @@ object ChapterLoader {
 
     /**
      * 唯一的"分句 + 分组"入口。
-     * 分组后再按旁白/对白切细：同一组内音色一致，合成时不用中途换音色，
-     * 各角色的文本各归各的音色文件。
+     * 按标点句子自适应合并成均匀短组，避免在引号/短对白处强行切碎。
      */
     fun parse(
         title: String = "",
@@ -56,9 +55,7 @@ object ChapterLoader {
         val rt = ReplaceRules.apply(title, ReplaceRules.SCOPE_DISPLAY, rules)
         val rc = ReplaceRules.apply(content, ReplaceRules.SCOPE_DISPLAY, rules)
         val (sents, paras) = TxtParser.splitByParagraph(rc)
-        val ranges = TxtParser.splitRangesBySpeaker(
-            TxtParser.groupSentencesAdaptive(sents, firstMax, restMax), sents
-        )
+        val ranges = TxtParser.groupSentencesAdaptive(sents, firstMax, restMax)
         // 句首偏移：逐句在规则后的正文里向后找，找不到就停在上一句末尾（与旧 charOffsetOf 同算法）
         val starts = IntArray(sents.size)
         var pos = 0

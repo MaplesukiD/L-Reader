@@ -2,6 +2,8 @@ package com.github.maplesukid.lreader.hearbook.audio
 
 import android.content.Context
 import android.os.SystemClock
+import com.github.maplesukid.lreader.hearbook.data.HearBookLog
+import com.github.maplesukid.lreader.hearbook.data.TxtParser
 import com.github.maplesukid.tts.local.EngineState
 import com.github.maplesukid.tts.local.LocalTts
 import com.github.maplesukid.tts.local.SherpaTtsEngine
@@ -11,12 +13,10 @@ import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
 import com.github.maplesukid.tts.local.VoiceRef
 import com.github.michaelbull.result.onFailure
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
-import java.io.File
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
 
 /**
  * 合成失败：带上 [TtsError]，[HearBookSession] 据此提示具体原因。
@@ -24,19 +24,20 @@ import com.github.maplesukid.lreader.hearbook.data.TxtParser
 class HearBookTtsException(val error: TtsError) : Exception("本地合成失败：$error")
 
 /**
- * 听书专用合成器：系统兜底 / 女青全文 / 男青全文 / 自动识别多角色多声线。
+ * 听书专用合成器：系统兜底 / 女青全文 / 男青全文。
  *
  * - 语速恒 1.0，倍速在播放端调，缓存不会因变速失效
- * - 合成结果经过软限幅防削波归一化后优先编码为 M4A(AAC) 压缩保存（体积仅为 WAV 的 1/10）
+ * - 合成前做网文标点清洗（规范破折号/省略号/装饰符号），减少词典错断与吞字
+ * - 合成结果经过软限幅防削波归一化后按后缀写入 M4A(96kbps) 或直出 WAV
  */
 class HearBookTts(context: Context) {
 
     companion object {
-        /** 完整句子上限：控制单次 ONNX 推理字数（~80 字兼顾语调自然与秒级出声，避免超时卡死） */
-        internal const val MAX_SEGMENT_CHARS = 80
+        /** 单次 ONNX 推理字数上限（放宽至 110 字，正常单句不再被腰斩重启语气） */
+        internal const val MAX_SEGMENT_CHARS = 110
 
-        /** 首组默认上限：与单次推理上限保持一致，保证首组 1 次推理直出 */
-        internal const val DEFAULT_FIRST_GROUP_SIZE = MAX_SEGMENT_CHARS
+        /** 首组默认上限：保持 50 字轻量化起播包，保证首句 1 次推理秒出声 */
+        internal const val DEFAULT_FIRST_GROUP_SIZE = 50
 
         /** 系统引擎单次上限 */
         private const val MAX_SYSTEM_SEGMENT_CHARS = 500
@@ -44,8 +45,61 @@ class HearBookTts(context: Context) {
         /** 第一优先级：句末强标点，保证语气和节奏完整 */
         private const val STRONG_CUTS = "。！？；…!?;.\n"
 
-        /** 兜底分句标点：仅超长句才在逗号处断开 */
-        private const val SOFT_CUTS = "，、,"
+        /** 兜底分句标点：超长句退到逗号/顿号/冒号断开 */
+        private const val SOFT_CUTS = "，、,：:"
+
+        private val reDash = Regex("[—─━]{2,}|--+")
+        private val reEllipsis = Regex("\\.{3,}|…+")
+        private val reDecorSymbols = Regex("[*#=★☆◆◇■□●○▲△▼▽※→←↑↓]+")
+        private val reSpace = Regex("[ \\t]{2,}")
+        private val reCjkInnerSpace = Regex("""(?<=[\u4e00-\u9fff，。！？；：、“”‘’「」『』（）]) +(?=[\u4e00-\u9fff，。！？；：、“”‘’「」『』（）])""")
+
+        /**
+         * 规范化小说朗读文本：
+         * - 破折号统一转成逗号停顿，避免前端当成未知符号吞字或卡顿；
+         * - 多重省略号收敛为单 `…`；
+         * - 清理章节分割线/装饰字符与中文字符间的多余空格（避免被当成停顿 token 误喘气）。
+         */
+        fun cleanForTts(raw: String): String {
+            if (raw.isBlank()) return ""
+            return raw
+                .replace(reDash, "，")
+                .replace(reEllipsis, "…")
+                .replace(reDecorSymbols, " ")
+                .replace(reSpace, " ")
+                .replace(reCjkInnerSpace, "")
+                .trim()
+        }
+
+        /** 对分片首尾做 5ms 平滑淡入 / 淡出，消除与换气静音衔接时的爆音/咔哒杂音 */
+        private fun smoothFadeIn(pcm: FloatArray, sampleRate: Int) {
+            if (pcm.isEmpty()) return
+            val fade = minOf((sampleRate * 5 / 1000).coerceAtLeast(16), pcm.size / 4)
+            for (i in 0 until fade) pcm[i] *= (i + 1).toFloat() / fade
+        }
+
+        private fun smoothFadeOut(pcm: FloatArray, sampleRate: Int) {
+            if (pcm.isEmpty()) return
+            val fade = minOf((sampleRate * 5 / 1000).coerceAtLeast(16), pcm.size / 4)
+            for (i in 0 until fade) pcm[pcm.lastIndex - i] *= (i + 1).toFloat() / fade
+        }
+
+        /** 按片段末尾标点补足轻量句间换气静默（模型自带尾音停顿，只补少量避免双重停顿叠加） */
+        internal fun breathingPauseMs(segment: String): Int {
+            val s = segment.trimEnd()
+            if (s.isEmpty()) return 0
+            // 跳过句尾反引号/反括号再看真实停顿标点（如 "好吧。”"）
+            var i = s.lastIndex
+            while (i >= 0 && s[i] in "”’」』\"'）)】") i--
+            if (i < 0) return 60
+            val c = s[i]
+            return when {
+                c == '；' || c == ';' -> 85
+                c in STRONG_CUTS -> 115
+                c in SOFT_CUTS -> 0
+                else -> 0
+            }
+        }
     }
 
     private val appContext = context.applicationContext
@@ -60,10 +114,6 @@ class HearBookTts(context: Context) {
     @Volatile
     private var voiceId: Int = 0
 
-    /** 对白音色；-1 = 多角色模式默认按上下文自动选声线 */
-    @Volatile
-    private var dialogVoiceId: Int = -1
-
     @Volatile
     private var skipBrackets: Boolean = true
 
@@ -71,12 +121,11 @@ class HearBookTts(context: Context) {
     private var loadFailedLogged = false
 
     /** 由 [HearBookSession] 在每次合成前同步当前设置 */
-    fun configure(model: String, voice: Int, dialogVoice: Int, skip: Boolean) {
+    fun configure(model: String, voice: Int, skip: Boolean) {
         val norm = TtsModels.normalizeId(model)
         if (modelId != norm) loadFailedLogged = false
         modelId = norm
         voiceId = voice
-        dialogVoiceId = dialogVoice
         skipBrackets = skip
     }
 
@@ -107,33 +156,8 @@ class HearBookTts(context: Context) {
         return false
     }
 
-    /** 根据识别到的角色映射当前模型内的真实声线 ID */
-    private fun voiceForRole(
-        model: String,
-        narratorId: Int,
-        explicitDialogId: Int,
-        role: TxtParser.SpeakerRole,
-    ): Int {
-        if (role == TxtParser.SpeakerRole.NARRATOR || model != TtsModels.MULTI_ROLE) {
-            return narratorId
-        }
-        if (explicitDialogId >= 0) return explicitDialogId
-        val females = TtsModels.multiRoleFemaleIds.filter { it != narratorId }
-            .ifEmpty { TtsModels.multiRoleFemaleIds }
-        val males = TtsModels.multiRoleMaleIds.filter { it != narratorId }
-            .ifEmpty { TtsModels.multiRoleMaleIds }
-        return when (role) {
-            TxtParser.SpeakerRole.MALE_A -> males[0]
-            TxtParser.SpeakerRole.MALE_B -> males.getOrElse(1) { males[0] }
-            TxtParser.SpeakerRole.FEMALE_A -> females[0]
-            TxtParser.SpeakerRole.FEMALE_B -> females.getOrElse(1) { females[0] }
-            TxtParser.SpeakerRole.DIALOG -> if (narratorId in TtsModels.multiRoleMaleIds) females[0] else males[0]
-            TxtParser.SpeakerRole.NARRATOR -> narratorId
-        }
-    }
-
     /**
-     * 合成一段文本并写入磁盘（优先 M4A 压缩，不支持编码器时回退 WAV），返回时长(ms)。
+     * 合成一段文本并写入磁盘（按 [outFile] 扩展名写 M4A 或直出 WAV），返回时长(ms)。
      *
      * 若提供了 [previewFile] 且分段数 >= 2，第 0 段合成完立即直出 WAV 到 [previewFile] 并回调 [onPreviewReady]，
      * 播放器立刻出声，剩余分段继续合成并复用第 0 段 PCM 共同归一化写入 [outFile]，绝不重复推理。
@@ -148,58 +172,99 @@ class HearBookTts(context: Context) {
             val err = if (isCurrentModelMissing()) TtsError.ModelMissing else TtsError.Load()
             throw HearBookTtsException(err)
         }
-
-        val tStart = SystemClock.elapsedRealtime()
         val model = modelId
-        val voice = voiceId
-        val dialogVoice = dialogVoiceId
         val skip = skipBrackets
-        val e = if (model == TtsModels.SYSTEM) system else sherpa
-
-        val speakText = if (skip) {
+        val stripped = if (skip) {
             TxtParser.stripBrackets(text).ifEmpty { text }
         } else {
             text
         }
+        val speakText = cleanForTts(stripped).ifEmpty { stripped }
         val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
-        val rawRoleChunks = if (model == TtsModels.MULTI_ROLE) {
-            TxtParser.splitSmartRoleSegments(speakText).map { rs ->
-                rs.text to voiceForRole(model, voice, dialogVoice, rs.role)
+        val pieces = splitSegments(speakText, maxSeg)
+        return synthesizePieces(pieces, outFile, previewFile, onPreviewReady)
+    }
+
+    /**
+     * 按句边界逐句合成一整组音频并精准记录每句起播毫秒 [onSentenceStarts]，
+     * 确保点击任意句与播放高亮 100% 严丝合缝。
+     */
+    suspend fun synthesizeGroup(
+        groupSentences: List<String>,
+        outFile: File,
+        previewFile: File? = null,
+        onPreviewReady: ((file: File, durMs: Int) -> Unit)? = null,
+        onSentenceStarts: ((IntArray) -> Unit)? = null,
+    ): Int {
+        if (!ensure()) {
+            val err = if (isCurrentModelMissing()) TtsError.ModelMissing else TtsError.Load()
+            throw HearBookTtsException(err)
+        }
+        val model = modelId
+        val skip = skipBrackets
+        val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
+        val pieces = ArrayList<String>(groupSentences.size)
+        val pieceSentIdx = ArrayList<Int>(groupSentences.size)
+        for ((si, raw) in groupSentences.withIndex()) {
+            val stripped = if (skip) TxtParser.stripBrackets(raw).ifEmpty { raw } else raw
+            val cleaned = cleanForTts(stripped).ifEmpty { stripped }
+            if (cleaned.isBlank()) continue
+            val segs = splitSegments(cleaned, maxSeg)
+            for (seg in segs) {
+                pieces.add(seg)
+                pieceSentIdx.add(si)
             }
-        } else {
-            // 单音色（女青全文 / 男青全文 / 系统兜底）绝不在引号处切碎，保留整句天然语调
-            listOf(speakText to voice)
         }
-        // 相邻同一声线合并后再按整句标点切分，消除引号边界生硬断气感
-        val mergedByVoice = ArrayList<Pair<String, Int>>(rawRoleChunks.size)
-        for ((txt, vid) in rawRoleChunks) {
-            if (txt.isBlank()) continue
-            val prev = mergedByVoice.lastOrNull()
-            if (prev != null && prev.second == vid) {
-                mergedByVoice[mergedByVoice.lastIndex] = (prev.first + txt) to vid
-            } else {
-                mergedByVoice.add(txt to vid)
-            }
-        }
-        val pieces = ArrayList<Pair<String, Int>>()
-        for ((txt, vid) in mergedByVoice) {
-            for (seg in splitSegments(txt, maxSeg)) pieces.add(seg to vid)
-        }
+        var capturedStarts: IntArray? = null
+        val dur = synthesizePieces(
+            pieces = pieces,
+            outFile = outFile,
+            previewFile = previewFile,
+            onPreviewReady = onPreviewReady,
+            sentenceCount = groupSentences.size,
+            pieceSentenceIndices = pieceSentIdx,
+            onSentenceStarts = { capturedStarts = it },
+        )
+        capturedStarts?.let { onSentenceStarts?.invoke(it) }
+        return dur
+    }
+
+    private suspend fun synthesizePieces(
+        pieces: List<String>,
+        outFile: File,
+        previewFile: File? = null,
+        onPreviewReady: ((file: File, durMs: Int) -> Unit)? = null,
+        sentenceCount: Int = 0,
+        pieceSentenceIndices: List<Int> = emptyList(),
+        onSentenceStarts: ((IntArray) -> Unit)? = null,
+    ): Int {
+        val tStart = SystemClock.elapsedRealtime()
+        val model = modelId
+        val voice = voiceId
+        val e = if (model == TtsModels.SYSTEM) system else sherpa
+
         if (pieces.isEmpty()) {
-            val wavFallback = File(outFile.parentFile, "${outFile.nameWithoutExtension}.wav")
+            val wavFallback = if (outFile.extension.equals("wav", true)) outFile
+            else File(outFile.parentFile, "${outFile.nameWithoutExtension}.wav")
             WavUtils.writeSilence(wavFallback, sampleRate, 250)
+            if (sentenceCount > 0) onSentenceStarts?.invoke(IntArray(sentenceCount))
             return 250
         }
-        val chunks = ArrayList<FloatArray>(pieces.size)
+        val chunks = ArrayList<FloatArray>(pieces.size * 2)
         var samples = 0
         var previewPublished = false
-        HearBookLog.info("合成", "开始 ${pieces.size} 段，共 ${speakText.length} 字，model=$model voice=$voice")
-        for ((idx, pair) in pieces.withIndex()) {
-            val (seg, vid) = pair
+        val rateHint = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
+        val sentStartSamples = if (sentenceCount > 0) IntArray(sentenceCount) { -1 } else null
+        HearBookLog.info("合成", "开始 ${pieces.size} 段，model=$model voice=$voice")
+        for ((idx, seg) in pieces.withIndex()) {
+            val si = pieceSentenceIndices.getOrNull(idx) ?: -1
+            if (sentStartSamples != null && si in sentStartSamples.indices && sentStartSamples[si] < 0) {
+                sentStartSamples[si] = samples
+            }
+            val segChunks = ArrayList<FloatArray>(2)
             try {
-                e.speak(seg, VoiceRef(model, vid)) { pcm ->
-                    chunks.add(pcm)
-                    samples += pcm.size
+                e.speak(seg, VoiceRef(model, voice)) { pcm ->
+                    if (pcm.isNotEmpty()) segChunks.add(pcm)
                 }.onFailure { err ->
                     if (err == TtsError.Cancelled) throw CancellationException("合成已取消")
                     HearBookLog.error("合成", "speak 失败：$err")
@@ -208,22 +273,51 @@ class HearBookTts(context: Context) {
             } catch (ce: CancellationException) {
                 throw ce
             }
+            if (segChunks.isNotEmpty()) {
+                val rNow = e.sampleRate.takeIf { it > 0 } ?: rateHint
+                smoothFadeIn(segChunks.first(), rNow)
+                smoothFadeOut(segChunks.last(), rNow)
+                for (c in segChunks) {
+                    chunks.add(c)
+                    samples += c.size
+                }
+            }
             if (!previewPublished && idx == 0 && pieces.size > 1 && previewFile != null && onPreviewReady != null && samples > 0) {
                 previewPublished = true
-                val rateNow = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
+                val rateNow = e.sampleRate.takeIf { it > 0 } ?: rateHint
                 val prevPcm = AudioCodec.pcm16Normalized(chunks, samples)
                 val prevMs = (samples * 1000L / rateNow.toLong()).toInt()
                 WavUtils.writeWav(previewFile, prevPcm, rateNow)
                 onPreviewReady(previewFile, prevMs)
             }
+            // 分段之间按结尾标点插入自然换气静默，避免连续朗读不喘气
+            if (idx < pieces.lastIndex && e !== system && samples > 0) {
+                val pauseMs = breathingPauseMs(seg)
+                if (pauseMs > 0) {
+                    val rNow = e.sampleRate.takeIf { it > 0 } ?: rateHint
+                    val padCount = (rNow * pauseMs / 1000).coerceAtLeast(1)
+                    chunks.add(FloatArray(padCount))
+                    samples += padCount
+                }
+            }
         }
         val tInfer = SystemClock.elapsedRealtime()
         if (samples <= 0) {
-            val wavFallback = File(outFile.parentFile, "${outFile.nameWithoutExtension}.wav")
+            val wavFallback = if (outFile.extension.equals("wav", true)) outFile
+            else File(outFile.parentFile, "${outFile.nameWithoutExtension}.wav")
             WavUtils.writeSilence(wavFallback, sampleRate, 250)
+            if (sentenceCount > 0) onSentenceStarts?.invoke(IntArray(sentenceCount))
             return 250
         }
         val rate = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
+        if (sentStartSamples != null && onSentenceStarts != null) {
+            var last = 0
+            val startsMs = IntArray(sentStartSamples.size) { k ->
+                val smp = if (sentStartSamples[k] >= 0) sentStartSamples[k].also { last = it } else last
+                (smp * 1000L / rate.toLong()).toInt()
+            }
+            onSentenceStarts(startsMs)
+        }
         val pcmBytes = AudioCodec.pcm16Normalized(chunks, samples)
         val durMs = (samples * 1000L / rate.toLong()).toInt()
         val ctx = currentCoroutineContext()
@@ -236,7 +330,7 @@ class HearBookTts(context: Context) {
             WavUtils.writeWav(outFile, pcmBytes, rate)
         }
         val tEnc = SystemClock.elapsedRealtime()
-        HearBookLog.info("合成", "完成 ${pieces.size} 段，推理 ${tInfer - tStart}ms，编码落盘 ${tEnc - tInfer}ms")
+        HearBookLog.info("合成", "完成 ${pieces.size} 段，推理 ${tInfer - tStart}ms，落盘 ${tEnc - tInfer}ms")
         return durMs
     }
 
@@ -266,8 +360,8 @@ class HearBookTts(context: Context) {
         return !TtsModelStorage.isModelReady(appContext, norm)
     }
 
-    /** 优先在句末强标点断句（保持模型自然韵律），单句超长时才退到逗号 */
-    private fun splitSegments(text: String, maxLen: Int = MAX_SEGMENT_CHARS): List<String> {
+    /** 优先在句末强标点断句（保持模型自然韵律），单句超长时退到逗号/冒号 */
+    fun splitSegments(text: String, maxLen: Int = MAX_SEGMENT_CHARS): List<String> {
         val out = ArrayList<String>()
         var start = 0
         while (start < text.length) {

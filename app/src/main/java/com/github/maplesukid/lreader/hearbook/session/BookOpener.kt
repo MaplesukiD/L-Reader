@@ -425,8 +425,8 @@ class BookOpener(
                     } else it
                 }
             }
-            // 跳转播放时立即抢占正在执行的慢速整段合成；普通开章只打断其他章
-            if (playback.jumpTargetSentence != null) scheduler.invalidate()
+            // 显式指定起播组或句级跳播时立即抢占同章旧合成，避免旧任务继续推流或吞掉新起点
+            if (playback.jumpTargetSentence != null || playback.pendingSeek != null) scheduler.invalidate()
             else scheduler.invalidateIfRunningOther(chapter)
             scheduler.request(chapter, AudioTaskManager.Prio.HIGH, playback.base)
             if (allReady) scheduler.prefetchFrom(chapter)

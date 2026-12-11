@@ -122,12 +122,11 @@ class GenerateAllWorker(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val repo = HearBookRepository(applicationContext)
         val progress = HearBookProgress(applicationContext)
-        // 前台引擎已就绪且配置一致就复用：同进程不加载两份模型（Kokoro 约 181MB）。
+        // 前台引擎已就绪且配置一致就复用：同进程不加载两份模型。
         // 拿不到（没初始化/配置不同）才自己建，用完即弃。
         val needModel = progress.ttsModel()
         val needVoice = progress.ttsVoice()
-        val needDialog = progress.dialogVoice()
-        val sharedEngine = HearBookSession.sharedTtsFor(needModel, needVoice, needDialog)
+        val sharedEngine = HearBookSession.sharedTtsFor(needModel, needVoice)
         val tts: HearBookTts = sharedEngine ?: HearBookTts(applicationContext)
         try {
             val meta = repo.readMeta(bookId) ?: return Result.failure()
@@ -135,7 +134,7 @@ class GenerateAllWorker(
             if (total <= 0) return Result.failure()
 
             // 必须先 configure + ensure 让引擎学到真实采样率（如系统 TTS 24kHz），再算签名
-            tts.configure(needModel, needVoice, needDialog, progress.skipBrackets())
+            tts.configure(needModel, needVoice, progress.skipBrackets())
             if (!tts.ensure()) {
                 HearBookLog.error("批量", "引擎不可用，整本生成中止")
                 return Result.failure()
@@ -145,7 +144,7 @@ class GenerateAllWorker(
             val sig = HearBookRepository.signature(
                 modelId = needModel,
                 voiceId = needVoice,
-                dialogVoiceId = needDialog,
+                dialogVoiceId = -1,
                 sampleRate = tts.sampleRate.takeIf { it > 0 }
                     ?: TtsModels.byId(needModel).sampleRate,
                 firstSize = meta.firstGroupSize,

@@ -17,6 +17,7 @@ import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
 import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.data.ReplaceRule
+import com.github.maplesukid.lreader.hearbook.data.TxtParser
 
 /**
  * 音频生成调度器：排队 / 抢占 / 合成 / 落盘 / 预取 / 池淘汰，全部收敛在这里。
@@ -248,9 +249,9 @@ class GenerationScheduler(
         if (taskQueue.generation() != expectGen) return
         if (deps.bookId != expectBook || deps.sig != expectSig) return
         val previewKey = "$expectBook/$ch/$group"
-        if (tag == "T") {
+        if (tag.startsWith("T")) {
             val key = HearBookPlayer.keyOf(expectBook, ch)
-            deps.player?.appendGenerated(key, group, file, playback.mediaMeta, tag = "T")
+            deps.player?.appendGenerated(key, group, file, playback.mediaMeta, tag = tag)
         } else if (isPreview) {
             if (group == playback.base + playback.loaded) {
                 previewGroups.add(previewKey)
@@ -274,7 +275,7 @@ class GenerationScheduler(
         }
         val durations = playback.durations.toMutableList()
         if (group < durations.size) {
-            durations[group] = if (tag == "T") (durations[group] + durMs) else durMs
+            durations[group] = if (tag.startsWith("T")) (durations[group] + durMs) else durMs
             playback.durations = durations
         }
         playback.update { st ->
@@ -292,7 +293,7 @@ class GenerationScheduler(
             deps.ensurePlaybackService()
             playback.update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
             deps.reportStatus("正在播放")
-        } else if (playback.waitingNext && tag != "T") {
+        } else if (playback.waitingNext && !tag.startsWith("T")) {
             playback.waitingNext = false
             deps.player?.seekToGroup(playback.loaded - 1)
             deps.player?.play()
@@ -307,20 +308,53 @@ class GenerationScheduler(
         }
     }
 
-    /** 跳转起点未缓存时，优先切出 14–26 字起头完整子句秒级开播，为后续尾包预留足够合成时间 */
-    private fun cutJumpLead(text: String): Pair<String, String> {
-        if (text.length <= 28) return text to ""
+    /**
+     * 跳转起点未缓存时，切成「极速首包 L（10–28 字） + 流式小尾包 T0, T1, ...（每包 ≤ 42 字）」，
+     * L 播着的同时 T0/T1/T2 边合成边直出 WAV 追加给播放器，消除"说完一句卡几秒"。
+     */
+    private fun cutJumpParts(text: String): List<String> {
+        if (text.length <= 28) return listOf(text)
         val cuts = "。！？；，、,.!?;："
-        for (idx in 9 until minOf(28, text.length)) {
+        var leadEnd = -1
+        for (idx in 9 until minOf(34, text.length)) {
             if (text[idx] in cuts) {
-                val lead = text.substring(0, idx + 1)
-                val tail = text.substring(idx + 1)
-                return if (tail.length <= 6) text to "" else lead to tail
+                leadEnd = idx + 1
+                break
             }
         }
-        val lead = text.substring(0, 22)
-        val tail = text.substring(22)
-        return if (tail.length <= 6) text to "" else lead to tail
+        if (leadEnd < 0) leadEnd = minOf(24, text.length)
+        val lead = text.substring(0, leadEnd)
+        val rest = text.substring(leadEnd)
+        if (rest.length <= 6) return listOf(text)
+
+        val parts = ArrayList<String>(4)
+        parts.add(lead)
+        var pos = 0
+        while (pos < rest.length) {
+            val maxEnd = minOf(pos + 42, rest.length)
+            var cut = -1
+            if (maxEnd < rest.length) {
+                for (k in maxEnd - 1 downTo pos + 10) {
+                    if (rest[k] in "。！？；…!?;.\n") {
+                        cut = k + 1
+                        break
+                    }
+                }
+                if (cut < 0) {
+                    for (k in maxEnd - 1 downTo pos + 10) {
+                        if (rest[k] in cuts) {
+                            cut = k + 1
+                            break
+                        }
+                    }
+                }
+            }
+            if (cut < 0) cut = maxEnd
+            val seg = rest.substring(pos, cut).trim()
+            if (seg.isNotEmpty()) parts.add(seg)
+            pos = cut
+        }
+        return parts
     }
 
     private suspend fun runChapter(ch: Int, req: AudioTaskManager.Req) {
@@ -418,70 +452,95 @@ class GenerationScheduler(
                 val chars = range.sumOf { sentences.getOrNull(it)?.length ?: 0 }
                 val exists = AudioCodec.isReadable(resolved)
 
-                // 跳段：用户从第 startFrom 段开始听，前面的段不生成；占位保持下标对齐
-                if (!exists && i < startFrom) {
-                    metas.add(GroupMeta(i, range.first, range.last, chars, 0))
+                // 跳段：用户从第 startFrom 段开始听，前面的段不推流到播放器；保留元信息占位对齐
+                if (i < startFrom) {
+                    val skipDur = if (exists) (saved?.getOrNull(i)?.durMs?.takeIf { it > 0 } ?: AudioCodec.durationMsOf(resolved)) else 0
+                    metas.add(GroupMeta(i, range.first, range.last, chars, skipDur))
+                    if (skipDur > 0) haveAudio++
                     continue
                 }
 
-                // 跳转目标未缓存：先合成 10–20 字起头极速开播，再无缝补齐该段余文（不污染持久整段缓存）
+                // 跳转目标：只要从指定句起跳（含未缓存组与缺句起点的已缓存组），
+                // 均切成极速首包 L + 流式小尾包 T0/T1…，直出 WAV 零转码延迟
                 val jt = playback.jumpTargetSentence
-                if (!exists && i == startFrom && jt != null && jt.first == bid && jt.second == ch && jt.third in range) {
+                if (i == startFrom && jt != null && jt.first == bid && jt.second == ch && jt.third in range) {
                     playback.jumpTargetSentence = null
                     val startSent = jt.third
-                    val textFromS = (startSent..range.last).joinToString("") { sentences.getOrNull(it) ?: "" }
+                    val textFromS = TxtParser.joinForSpeech(sentences, startSent..range.last)
                     if (textFromS.isNotBlank()) {
-                        val (leadText, tailText) = cutJumpLead(textFromS)
+                        val parts = cutJumpParts(textFromS)
+                        val leadText = parts.first()
+                        val tailParts = if (parts.size > 1) parts.subList(1, parts.size) else emptyList()
                         val tmpDir = File(r.bookDir(bid), ".jump_tmp").apply {
-                            runCatching { deleteRecursively() }
                             mkdirs()
+                            // 只清理非本代次的旧临时切片，避免删除仍在被播放器释出的文件句柄
+                            listFiles()?.forEach { old ->
+                                if (!old.name.contains("_g${myGen}_")) runCatching { old.deleteRecursively() }
+                            }
                         }
-                        val leadOut = File(tmpDir, "${ch}_${i}_L.m4a")
+                        val leadOut = File(tmpDir, "${ch}_${i}_g${myGen}_L.wav")
                         val relOffsets = IntArray((range.last - startSent + 1) + 1)
+                        val totalSpeechLen = textFromS.length
                         for (idx in startSent..range.last) {
                             val k = idx - startSent
-                            relOffsets[k + 1] = relOffsets[k] + (sentences.getOrNull(idx)?.length ?: 0)
+                            relOffsets[k + 1] = if (idx == range.last) {
+                                totalSpeechLen
+                            } else {
+                                TxtParser.joinForSpeech(sentences, startSent..idx)
+                                    .length
+                                    .coerceIn(relOffsets[k], totalSpeechLen)
+                            }
                         }
-                        val durL = t.synthesizeTo(leadText, leadOut)
-                        val leadActual = leadOut.takeIf { it.isFile }
-                            ?: File(tmpDir, "${ch}_${i}_L.wav")
-                        if (taskQueue.generation() != myGen) {
-                            runCatching { leadActual.delete() }
-                            return
-                        }
-                        playback.jumpSlice = PlaybackController.JumpSlice(
-                            bookId = bid,
-                            chapter = ch,
-                            group = i,
-                            startSentence = startSent,
-                            endSentence = range.last,
-                            leadChars = leadText.length,
-                            tailChars = tailText.length,
-                            leadDurMs = durL,
-                            tailDurMs = 0,
-                            relCharOffsets = relOffsets,
-                        )
-                        onGroupReady(ch, i, leadActual, durL, myGen, bid, mySig, tag = "L")
-
-                        if (tailText.isNotEmpty() && !taskQueue.shouldAbort(myGen, ch, i)) {
-                            val tailOut = File(tmpDir, "${ch}_${i}_T.m4a")
-                            val durT = t.synthesizeTo(tailText, tailOut)
-                            val tailActual = tailOut.takeIf { it.isFile }
-                                ?: File(tmpDir, "${ch}_${i}_T.wav")
+                        if (tailParts.isNotEmpty()) deps.player?.setJumpGroupPending(i)
+                        try {
+                            val durL = t.synthesizeTo(leadText, leadOut)
                             if (taskQueue.generation() != myGen) {
-                                runCatching { tailActual.delete() }
+                                runCatching { leadOut.delete() }
                                 return
                             }
-                            playback.jumpSlice = playback.jumpSlice?.copy(tailDurMs = durT)
-                            onGroupReady(ch, i, tailActual, durT, myGen, bid, mySig, tag = "T", advanceLoaded = false)
+                            val slices = linkedMapOf(
+                                "L" to PlaybackController.JumpPart(0, leadText.length, durL)
+                            )
+                            playback.jumpSlice = PlaybackController.JumpSlice(
+                                bookId = bid,
+                                chapter = ch,
+                                group = i,
+                                startSentence = startSent,
+                                endSentence = range.last,
+                                relCharOffsets = relOffsets,
+                                slices = slices.toMap(),
+                            )
+                            onGroupReady(ch, i, leadOut, durL, myGen, bid, mySig, tag = "L")
+
+                            var charCursor = leadText.length
+                            for ((tIdx, tailPart) in tailParts.withIndex()) {
+                                if (taskQueue.shouldAbort(myGen, ch, i)) break
+                                val tag = "T$tIdx"
+                                val tailOut = File(tmpDir, "${ch}_${i}_g${myGen}_${tag}.wav")
+                                val durT = t.synthesizeTo(tailPart, tailOut)
+                                if (taskQueue.generation() != myGen) {
+                                    runCatching { tailOut.delete() }
+                                    return
+                                }
+                                if (tIdx == tailParts.lastIndex) {
+                                    deps.player?.clearJumpGroupPending(i)
+                                }
+                                slices[tag] = PlaybackController.JumpPart(charCursor, tailPart.length, durT)
+                                charCursor += tailPart.length
+                                playback.jumpSlice = playback.jumpSlice?.copy(slices = slices.toMap())
+                                onGroupReady(ch, i, tailOut, durT, myGen, bid, mySig, tag = tag, advanceLoaded = false)
+                            }
+                        } finally {
+                            deps.player?.clearJumpGroupPending(i)
                         }
-                        metas.add(GroupMeta(i, range.first, range.last, chars, 0))
+                        val savedDur = if (exists) (saved?.getOrNull(i)?.durMs ?: 0) else 0
+                        metas.add(GroupMeta(i, range.first, range.last, chars, savedDur))
                         continue
                     }
                 }
 
                 val t0 = SystemClock.elapsedRealtime()
-                val text = if (!exists) range.joinToString("") { sentences.getOrNull(it) ?: "" } else ""
+                val text = if (!exists) TxtParser.joinForSpeech(sentences, range) else ""
                 val durMs: Int = if (exists) {
                     saved?.getOrNull(i)?.durMs?.takeIf { it > 0 }
                         ?: AudioCodec.durationMsOf(resolved).also {
@@ -494,18 +553,24 @@ class GenerationScheduler(
                 } else {
                     HearBookLog.info("合成", "第${ch + 1}章 片段 ${i + 1}/$total（${chars}字）开始…")
                     val needFastPreview = ch == deps.curCh &&
-                        playback.pendingSeek?.first == i &&
+                        (playback.pendingSeek?.first == i || i <= playback.base + 1) &&
                         !exists
                     val previewFile = if (needFastPreview) {
                         File(File(r.bookDir(bid), ".jump_tmp"), "${ch}_${i}_P.wav")
                     } else null
-                    t.synthesizeTo(
-                        text = text,
+                    val groupSents = range.map { sentences.getOrNull(it).orEmpty() }
+                    t.synthesizeGroup(
+                        groupSentences = groupSents,
                         outFile = targetFile,
                         previewFile = previewFile,
                         onPreviewReady = if (previewFile != null) { pf, pMs ->
                             onGroupReady(ch, i, pf, pMs, myGen, bid, mySig, isPreview = true)
                         } else null,
+                        onSentenceStarts = { starts ->
+                            if (taskQueue.generation() == myGen && ch == deps.curCh) {
+                                playback.sampledStarts = playback.sampledStarts + (i to starts)
+                            }
+                        },
                     )
                 }
                 val file = if (exists) resolved else r.resolvedGroupFile(bid, ch, i, bucket)

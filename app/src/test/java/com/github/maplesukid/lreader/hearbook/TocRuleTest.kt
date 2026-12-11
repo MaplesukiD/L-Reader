@@ -130,4 +130,47 @@ class TocRuleTest {
         // 新默认组认数字体
         assertEquals(2, TxtParser.splitChapters(text, web).size)
     }
+
+    @Test
+    fun rejectsQuotedProseAndEmbeddedNumberLists() {
+        assertFalse(TxtParser.isChapterTitle("1. 孤独的美食家。「十足。」", web))
+        assertFalse(TxtParser.isChapterTitle("2. 因为这家伙电脑啊电器啊全都坏了，人生变得很艰难。俗称「格雷姆林。」", web))
+        assertFalse(TxtParser.isChapterTitle("5. 「教程精灵。」", web))
+        assertTrue(TxtParser.isChapterTitle("77.晋升者（I）", web))
+        assertTrue(TxtParser.isChapterTitle("79.提问者（I）", web))
+
+        // 即使正文里的编号项不带句末标点，在 79 -> [1, 2, 5] -> 80 序列中也要被序列去噪拦掉
+        val text = """
+            77.晋升者（I）
+            正文一。
+            78.晋升者（II）
+            正文二。
+            79.提问者（I）
+            1. 孤独的美食家
+            2. 格雷姆林
+            5. 教程精灵
+            正文三。
+            80.提问者（II）
+            正文四。
+        """.trimIndent()
+        val chapters = TxtParser.splitChapters(text, web)
+        assertEquals(
+            listOf("77.晋升者（I）", "78.晋升者（II）", "79.提问者（I）", "80.提问者（II）"),
+            chapters.map { it.title },
+        )
+
+        // 主导格式为显式第X章时，自动屏蔽正文里的裸数字/中文编号及「第一部分」等伪章
+        assertFalse(TxtParser.isChapterTitle("第一部分说明", web))
+        assertFalse(TxtParser.isChapterTitle("第一集合体", web))
+        val explicitBook = buildString {
+            for (i in 1..6) {
+                append("第${i}章 章节${i}\n")
+                append("1. 无标点条目甲\n2. 无标点条目乙\n一、小节说明\n")
+                append("正文内容展开。\n")
+            }
+        }
+        val explicitChapters = TxtParser.splitChapters(explicitBook, web)
+        assertEquals(6, explicitChapters.size)
+        assertTrue(explicitChapters.first().content.contains("1. 无标点条目甲"))
+    }
 }

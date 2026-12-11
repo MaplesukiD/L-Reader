@@ -211,6 +211,8 @@ class HearBookViewModel(
     fun closeReader() = HearBookSession.closeReader()
     fun returnToPlayingReader() = HearBookSession.returnToPlayingReader()
     fun playFromSentence(sentence: Int) = HearBookSession.playFromSentence(sentence)
+    fun playFromChapterSentence(chapter: Int, sentence: Int) =
+        HearBookSession.playFromChapterSentence(chapter, sentence)
     fun playFromGroup(group: Int, offsetMs: Int = 0) = HearBookSession.playFromGroup(group, offsetMs)
     fun resume() = HearBookSession.resume()
     fun pause() = HearBookSession.pause()

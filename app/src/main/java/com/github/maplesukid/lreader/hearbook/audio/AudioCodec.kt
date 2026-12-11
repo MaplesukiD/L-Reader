@@ -11,13 +11,13 @@ import java.nio.ByteBuffer
 
 /**
  * 音频编解码与规格检查：
- * - 将 TTS 合成的 16-bit PCM 压缩为 AAC/M4A（约 48kbps，体积仅为未压缩 WAV 的 1/10 左右）；
+ * - 将 TTS 合成的 16-bit PCM 压缩为 AAC/M4A（96kbps 透明语音频响，无低码率沙哑感）；
  * - 统一校验与读取时长，兼容 `.m4a` 新缓存与历史 `.wav` 文件；
- * - 对浮点 PCM 做软限幅峰值归一化，消除 Kokoro/VITS 峰值超 1.0 时的削波沙哑底噪。
+ * - 对浮点 PCM 做软限幅峰值归一化，消除峰值超 1.0 时的削波底噪。
  */
 object AudioCodec {
 
-    private const val BITRATE = 48_000
+    private const val BITRATE = 96_000
     private const val TIMEOUT_US = 10_000L
 
     /**

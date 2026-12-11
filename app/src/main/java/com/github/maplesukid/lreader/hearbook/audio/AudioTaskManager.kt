@@ -117,8 +117,12 @@ class AudioTaskManager(
         val bestKey = best.first
         val bestReq = best.second
         if (bestKey == runningChapter) {
-            // 远距离前跳：让出 worker 从新起点重启，别排队等它一路生成过去
-            if (bestReq.startFrom > curGroup + 1) return true
+            // 用户主动调整到同章另一起点（无论前跳或后跳）：立即让出 worker 从新起点重启，防止吞掉请求
+            if (bestReq.startFrom > curGroup + 1 ||
+                (bestReq.prio == Prio.HIGH && bestReq.startFrom != curGroup && bestReq.startFrom != curGroup + 1)
+            ) {
+                return true
+            }
             pending.remove(bestKey)
             runningPrio = bestReq.prio
             return false

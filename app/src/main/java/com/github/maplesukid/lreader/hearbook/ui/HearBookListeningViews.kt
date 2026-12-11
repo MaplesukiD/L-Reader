@@ -133,7 +133,6 @@ internal fun cycleSleepTimer(
 private fun shortVoiceTag(modelId: String): String = when (TtsModels.normalizeId(modelId)) {
     TtsModels.FEMALE_YOUNG -> "女青"
     TtsModels.MALE_YOUNG -> "男青"
-    TtsModels.MULTI_ROLE -> "多角色"
     else -> "系统"
 }
 
@@ -694,10 +693,27 @@ internal fun FocusListeningOverlay(
     val listState = rememberLazyListState()
     var showVoiceMenu by remember { mutableStateOf(false) }
     val curSent = activeSentence.coerceIn(0, (sentences.size - 1).coerceAtLeast(0))
+    var pendingJumpIdx by remember(chapterIndex, sentences.size) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(curSent) {
+        if (pendingJumpIdx == curSent) pendingJumpIdx = null
+    }
+    LaunchedEffect(pendingJumpIdx) {
+        val target = pendingJumpIdx ?: return@LaunchedEffect
+        val vh = listState.layoutInfo.let { it.viewportEndOffset - it.viewportStartOffset }
+        val offset = if (vh > 0) -(vh * 0.36f).toInt() else 0
+        val dist = kotlin.math.abs(listState.firstVisibleItemIndex - target)
+        runCatching {
+            if (dist > 12) listState.scrollToItem(target, offset)
+            else listState.animateScrollToItem(target, offset)
+        }
+        kotlinx.coroutines.delay(4500L)
+        if (pendingJumpIdx == target) pendingJumpIdx = null
+    }
 
     // 正在朗读的句子变化时自动滚动居中：尊重用户手动浏览，大距离跳转直接 scrollToItem 防缓慢拖拽感
     LaunchedEffect(curSent, sentences.size) {
-        if (sentences.isEmpty() || listState.isScrollInProgress) return@LaunchedEffect
+        if (sentences.isEmpty() || listState.isScrollInProgress || pendingJumpIdx != null) return@LaunchedEffect
         val vh = listState.layoutInfo.let { it.viewportEndOffset - it.viewportStartOffset }
         val offset = if (vh > 0) -(vh * 0.36f).toInt() else 0
         val dist = kotlin.math.abs(listState.firstVisibleItemIndex - curSent)
@@ -846,25 +862,43 @@ internal fun FocusListeningOverlay(
                     .weight(1f)
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                itemsIndexed(sentences) { idx, line ->
+                itemsIndexed(sentences, key = { idx, _ -> idx }) { idx, line ->
                     val isCur = idx == curSent
+                    val isPendingJump = idx == pendingJumpIdx && !isCur
                     Text(
                         text = line,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = 18.sp,
                             lineHeight = 28.sp,
-                            fontWeight = if (isCur) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (isCur || isPendingJump) FontWeight.SemiBold else FontWeight.Normal,
                         ),
-                        color = if (isCur) accent else palette.text.copy(alpha = 0.45f),
+                        color = when {
+                            isCur -> accent
+                            isPendingJump -> accent.copy(alpha = 0.85f)
+                            else -> palette.text.copy(alpha = 0.50f)
+                        },
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isCur) accent.copy(alpha = 0.08f) else Color.Transparent)
-                            .clickable { onPlaySentence(idx) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .background(
+                                when {
+                                    isCur -> accent.copy(alpha = 0.10f)
+                                    isPendingJump -> accent.copy(alpha = 0.06f)
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .then(
+                                if (isPendingJump) Modifier.border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                else Modifier
+                            )
+                            .clickable {
+                                pendingJumpIdx = idx
+                                onPlaySentence(idx)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }

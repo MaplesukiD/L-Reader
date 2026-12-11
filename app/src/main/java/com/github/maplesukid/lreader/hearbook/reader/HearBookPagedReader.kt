@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -36,10 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -161,6 +159,7 @@ fun PagedReader(
         val widthPx = with(density) { (maxWidth - horizontalPad * 2).toPx() }
         val heightPx = with(density) { (maxHeight - verticalPad - bottomPad).toPx().coerceAtLeast(100f) }
         val screenPx = with(density) { maxWidth.toPx() }
+        val screenHPx = with(density) { maxHeight.toPx() }
 
         // 按测量高度切页：和滚动模式同样的字体 / 行距 / 段距。
         // 两个关键点：
@@ -231,7 +230,25 @@ fun PagedReader(
 
         val pagerState = rememberPagerState(initialPage = startPage) { pages.size }
 
+        val pagesNow = rememberUpdatedState(pages)
         val scope = rememberCoroutineScope()
+        val gentleTurnSpec = remember { tween<Float>(durationMillis = 380, easing = FastOutSlowInEasing) }
+        val pagerFling = PagerDefaults.flingBehavior(
+            state = pagerState,
+            snapAnimationSpec = gentleTurnSpec,
+        )
+        val curlCtrl = remember(pagerState, chapter) {
+            SimulationCurlController(
+                pagerState = pagerState,
+                scope = scope,
+                getWidth = { screenPx },
+                getHeight = { screenHPx },
+                getPageCount = { pagesNow.value.size },
+            )
+        }
+        LaunchedEffect(pageMode) {
+            if (pageMode != 5) curlCtrl.reset()
+        }
 
         // 音量键翻页：需要一个焦点
         // 章节切换 / 排版参数变化后回到对应页。
@@ -269,7 +286,12 @@ fun PagedReader(
             if (!followPlaying || curSentence < 0 || pages.isEmpty()) return@LaunchedEffect
             val target = pages.indexOfFirst { p -> p.any { curSentence in it.sentenceRange } }
             if (target >= 0 && target != pagerState.currentPage) {
-                runCatching { pagerState.animateScrollToPage(target) }
+                val diff = target - pagerState.currentPage
+                if (pageMode == 5 && kotlin.math.abs(diff) == 1) {
+                    curlCtrl.animateTapTurn(diff, curlFromTop = false, targetPage = target)
+                } else {
+                    runCatching { pagerState.animateScrollToPage(target, animationSpec = gentleTurnSpec) }
+                }
             }
         }
 
@@ -284,14 +306,14 @@ fun PagedReader(
                 onUserPageTurn()
                 val target = pagerState.currentPage + dir
                 if (target in pages.indices) {
-                    scope.launch {
-                        when (pageMode) {
-                            3 -> pagerState.scrollToPage(target)
-                            5 -> pagerState.animateScrollToPage(
-                                target,
-                                animationSpec = tween(360, easing = FastOutSlowInEasing),
-                            )
-                            else -> pagerState.animateScrollToPage(target)
+                    if (pageMode == 5) {
+                        curlCtrl.animateTapTurn(dir, curlFromTop = false, targetPage = target)
+                    } else {
+                        scope.launch {
+                            when (pageMode) {
+                                3 -> pagerState.scrollToPage(target)
+                                else -> pagerState.animateScrollToPage(target, animationSpec = gentleTurnSpec)
+                            }
                         }
                     }
                 } else {
@@ -307,8 +329,13 @@ fun PagedReader(
                 delay(autoPageSec * 1000L)
                 val next = pagerState.currentPage + 1
                 // 末页要继续往下走：翻到下一章，而不是原地空转
-                if (next < pages.size) pagerState.animateScrollToPage(next)
-                else {
+                if (next < pages.size) {
+                    when (pageMode) {
+                        3 -> pagerState.scrollToPage(next)
+                        5 -> curlCtrl.animateTapTurn(1, curlFromTop = false, targetPage = next)
+                        else -> pagerState.animateScrollToPage(next, animationSpec = gentleTurnSpec)
+                    }
+                } else {
                     goPage.value(1)
                     break
                 }
@@ -325,8 +352,6 @@ fun PagedReader(
             }
         }
 
-
-        val pagesNow = rememberUpdatedState(pages)
         val sentencesNow = rememberUpdatedState(sentences)
         val parasNow = rememberUpdatedState(paras)
         val onLongPressNow = rememberUpdatedState(onLongPress)
@@ -364,8 +389,12 @@ fun PagedReader(
                     sentencesNow = sentencesNow,
                     parasNow = parasNow,
                     onLongPressNow = onLongPressNow,
+                    onPageLayoutsNow = onPageLayoutsNow,
                     swipeTurnPx = swipeTurnPx,
                     screenPx = screenPx,
+                    screenHPx = screenHPx,
+                    curlCtrl = curlCtrl,
+                    onUserPageTurn = onUserPageTurn,
                     goPage = goPage,
                     onCenterTap = onCenterTap,
                     onFontZoom = onFontZoom,
@@ -399,6 +428,7 @@ fun PagedReader(
                 VerticalPager(
                     state = pagerState,
                     beyondViewportPageCount = 1,
+                    flingBehavior = pagerFling,
                     modifier = Modifier.fillMaxSize(),
                     userScrollEnabled = true,
                 ) { pageIndex ->
@@ -408,9 +438,10 @@ fun PagedReader(
                 HorizontalPager(
                     state = pagerState,
                     beyondViewportPageCount = 1,
+                    flingBehavior = pagerFling,
                     modifier = Modifier.fillMaxSize(),
-                    // 覆盖/平移/仿真用 Pager 原生跟手滑动；无动画模式禁用滑动动画，由手势层直接瞬切
-                    userScrollEnabled = pageMode != 3,
+                    // 覆盖/平移动画由 Pager 原生滑动驱动；无动画由手势瞬切；仿真由二维贝塞尔手势层独立接管
+                    userScrollEnabled = pageMode != 3 && pageMode != 5,
                 ) { pageIndex ->
                     renderPage(pageIndex)
                 }
@@ -430,8 +461,12 @@ private fun PagedPageSlot(
     sentencesNow: androidx.compose.runtime.State<List<String>>,
     parasNow: androidx.compose.runtime.State<List<IntRange>>,
     onLongPressNow: androidx.compose.runtime.State<(Int, Int) -> Unit>,
+    onPageLayoutsNow: androidx.compose.runtime.State<(Map<Int, BlockLayout>) -> Unit>,
     swipeTurnPx: Float,
     screenPx: Float,
+    screenHPx: Float,
+    curlCtrl: SimulationCurlController,
+    onUserPageTurn: () -> Unit,
     goPage: androidx.compose.runtime.MutableState<(Int) -> Unit>,
     onCenterTap: () -> Unit,
     onFontZoom: (Float) -> Unit,
@@ -462,10 +497,7 @@ private fun PagedPageSlot(
 ) {
     var pageRootPos by remember(pageIndex) { mutableStateOf(Offset.Zero) }
     val pageRootPosNow = rememberUpdatedState(pageRootPos)
-    val frontClipPath = remember { Path() }
-    val backFlapPath = remember { Path() }
-    val castShadowPath = remember { Path() }
-    val leftAmbientPath = remember { Path() }
+    val curlPaths = remember { SimulationCurlPaths() }
 
     Box(
         Modifier
@@ -477,10 +509,12 @@ private fun PagedPageSlot(
             // 1) 双指捏合调字号；
             // 2) 长按超过阈值 → 用当前页 blockLayouts 精确命中（段, 字）；
             // 3) 短点击左 30% / 中 40% / 右 30% → 上一页 / 唤出菜单 / 下一页；
-            // 4) 无动画模式水平滑 / 覆盖平移仿真在首末页越界滑 / 上下模式在首末页纵滑 → 瞬切或切章。
-            .pointerInput(pageMode, pagesNow.value) {
+            // 4) 仿真模式二维跟手贝塞尔卷曲，其余翻页模式处理无动画水平滑与首末页切章。
+            .pointerInput(pageMode, pageIndex, pagesNow.value, screenPx, screenHPx, curlCtrl) {
                 val longPressMs = viewConfiguration.longPressTimeoutMillis
                 val slop = viewConfiguration.touchSlop
+                // 长按时拇指常有轻微滚动抖动，容差放宽到 1.6 倍 touchSlop，避免长按偶发失效
+                val holdSlop = slop * 1.6f
                 val tapSlop = slop * 1.8f
                 awaitEachGesture {
                     if (pagesNow.value.isEmpty()) return@awaitEachGesture
@@ -493,6 +527,44 @@ private fun PagedPageSlot(
                     var totalDragX = 0f
                     var totalDragY = 0f
                     var lastEventMs = down.uptimeMillis
+                    var dragCurlDir = 0
+                    var curlFromTop = false
+                    var curlTipX = screenPx
+                    var curlTipY = screenHPx
+                    var lastMoveX = down.position.x
+                    var lastMoveMs = down.uptimeMillis
+                    var dragVelX = 0f
+
+                    fun updateCurlTip(px: Float, py: Float) {
+                        if (dragCurlDir > 0) {
+                            val dragLeft = down.position.x - px
+                            val spanX = down.position.x.coerceAtLeast(screenPx * 0.42f)
+                            curlTipX = (screenPx - dragLeft * (screenPx / spanX))
+                                .coerceIn(-screenPx * 0.92f, screenPx - 1.5f)
+                            val baseY = if (curlFromTop) {
+                                down.position.y.coerceIn(8f, screenHPx * 0.36f)
+                            } else {
+                                down.position.y.coerceIn(screenHPx * 0.72f, screenHPx - 16f)
+                            }
+                            curlTipY = (baseY + (py - down.position.y) * 0.85f)
+                                .coerceIn(10f, screenHPx - 10f)
+                        } else {
+                            val dragRight = px - down.position.x
+                            val spanRight = (screenPx - down.position.x).coerceAtLeast(screenPx * 0.45f)
+                            val prog = (dragRight / spanRight).coerceIn(0f, 1.05f)
+                            curlTipX = (-screenPx * 0.55f + screenPx * 1.55f * prog)
+                                .coerceIn(-screenPx * 0.92f, screenPx)
+                            val baseY = if (curlFromTop) {
+                                down.position.y.coerceIn(12f, screenHPx * 0.32f)
+                            } else {
+                                down.position.y.coerceAtLeast(screenHPx * 0.76f)
+                                    .coerceAtMost(screenHPx - 14f)
+                            }
+                            curlTipY = (baseY + (py - down.position.y) * 0.65f)
+                                .coerceIn(12f, screenHPx - 12f)
+                        }
+                    }
+
                     while (true) {
                         val elapsed = (lastEventMs - down.uptimeMillis).coerceAtLeast(0L)
                         val remainingMs = (longPressMs - elapsed).coerceAtLeast(1L)
@@ -502,6 +574,7 @@ private fun PagedPageSlot(
                             awaitPointerEvent()
                         }
                         if (ev == null) {
+                            longPressed = true
                             val layouts = pageBlockLayouts[pageIndex].orEmpty()
                             val rootPt = pageRootPosNow.value + down.position
                             hitTestText(
@@ -510,13 +583,17 @@ private fun PagedPageSlot(
                                 paras = parasNow.value,
                                 sentences = sentencesNow.value,
                             )?.let { hit ->
-                                longPressed = true
+                                if (layouts.isNotEmpty()) onPageLayoutsNow.value(layouts.toMap())
                                 onLongPressNow.value(hit.paragraph, hit.char)
                             }
                             continue
                         }
                         val pressed = ev.changes.filter { it.pressed }
                         if (pressed.size >= 2) {
+                            if (dragCurlDir != 0) {
+                                curlCtrl.finishDrag(complete = false, targetPage = pagerState.currentPage)
+                                dragCurlDir = 0
+                            }
                             zooming = true
                             val d = (pressed[0].position - pressed[1].position).getDistance()
                             if (pinchDist > 0f && d > 0f) {
@@ -528,16 +605,70 @@ private fun PagedPageSlot(
                             continue
                         }
                         pinchDist = 0f
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: run {
+                            if (dragCurlDir != 0) {
+                                curlCtrl.finishDrag(complete = false, targetPage = pagerState.currentPage)
+                                dragCurlDir = 0
+                            }
+                            break
+                        }
+                        val dtMs = (ch.uptimeMillis - lastMoveMs).coerceAtLeast(1L)
+                        val instVx = (ch.position.x - lastMoveX) * 1000f / dtMs
+                        dragVelX = dragVelX * 0.45f + instVx * 0.55f
+                        lastMoveX = ch.position.x
+                        lastMoveMs = ch.uptimeMillis
                         lastEventMs = ch.uptimeMillis
+
                         if (!ch.pressed) {
+                            if (dragCurlDir != 0) {
+                                val cur = pagerState.currentPage
+                                val complete = (dragCurlDir > 0 && (
+                                    curlTipX < screenPx * 0.48f ||
+                                        -totalDragX > swipeTurnPx * 1.5f ||
+                                        dragVelX < -380f
+                                    )) ||
+                                    (dragCurlDir < 0 && (
+                                        curlTipX > screenPx * 0.15f ||
+                                            totalDragX > swipeTurnPx * 1.5f ||
+                                            dragVelX > 380f
+                                        ))
+                                val target = (cur + dragCurlDir).coerceIn(0, pagesNow.value.lastIndex)
+                                if (complete) onUserPageTurn()
+                                curlCtrl.finishDrag(complete = complete, targetPage = target)
+                                dragCurlDir = 0
+                                break
+                            }
                             if (!zooming && !tapMoved && !longPressed &&
                                 lastEventMs - down.uptimeMillis < longPressMs
                             ) {
                                 val frac = if (screenPx > 0f) down.position.x / screenPx else 0.5f
                                 when {
-                                    frac < READER_TAP_LEFT_FRAC -> goPage.value(-1)
-                                    frac > READER_TAP_RIGHT_FRAC -> goPage.value(1)
+                                    frac < READER_TAP_LEFT_FRAC -> {
+                                        val cur = pagerState.currentPage
+                                        if (pageMode == 5 && cur > 0) {
+                                            onUserPageTurn()
+                                            curlCtrl.animateTapTurn(
+                                                turnDir = -1,
+                                                curlFromTop = down.position.y < screenHPx * 0.42f,
+                                                targetPage = cur - 1,
+                                            )
+                                        } else {
+                                            goPage.value(-1)
+                                        }
+                                    }
+                                    frac > READER_TAP_RIGHT_FRAC -> {
+                                        val cur = pagerState.currentPage
+                                        if (pageMode == 5 && cur < pagesNow.value.lastIndex) {
+                                            onUserPageTurn()
+                                            curlCtrl.animateTapTurn(
+                                                turnDir = 1,
+                                                curlFromTop = down.position.y < screenHPx * 0.42f,
+                                                targetPage = cur + 1,
+                                            )
+                                        } else {
+                                            goPage.value(1)
+                                        }
+                                    }
                                     else -> onCenterTap()
                                 }
                             } else if (pageMode == 3 && !zooming && !longPressed &&
@@ -577,13 +708,33 @@ private fun PagedPageSlot(
                         totalDragX = delta.x
                         totalDragY = delta.y
                         val dist = delta.getDistance()
-                        if (dist > slop) {
+                        if (dist > holdSlop) {
                             holdMoved = true
-                            if (pageMode == 3 && !zooming && !longPressed &&
-                                kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
+                        }
+                        if (pageMode == 5 && !zooming && !longPressed) {
+                            if (dragCurlDir == 0 && dist > slop &&
+                                kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y) * 0.45f
                             ) {
+                                val cur = pagerState.currentPage
+                                val wantDir = if (delta.x < 0f) 1 else -1
+                                val canCurl = (wantDir > 0 && cur < pagesNow.value.lastIndex) ||
+                                    (wantDir < 0 && cur > 0)
+                                if (canCurl) {
+                                    dragCurlDir = wantDir
+                                    curlFromTop = down.position.y < screenHPx * 0.42f
+                                    updateCurlTip(ch.position.x, ch.position.y)
+                                    curlCtrl.beginDrag(wantDir, curlFromTop, curlTipX, curlTipY)
+                                    ch.consume()
+                                }
+                            } else if (dragCurlDir != 0) {
+                                updateCurlTip(ch.position.x, ch.position.y)
+                                curlCtrl.updateDrag(curlTipX, curlTipY)
                                 ch.consume()
                             }
+                        } else if (dist > slop && pageMode == 3 && !zooming && !longPressed &&
+                            kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
+                        ) {
+                            ch.consume()
                         }
                         if (dist > tapSlop) tapMoved = true
                     }
@@ -601,125 +752,42 @@ private fun PagedPageSlot(
                         val d = pageIndex - scrollPos
                         if (d > 0f) translationX = -d * size.width
                     }
-                    // 5 仿真：前后两页均钉在 x=0 坐标系，改由 drawWithContent 的卷曲折线沿屏展开
+                    // 5 仿真：下一页固定在下方待揭示；向左翻回上一页时，cur-1 临时叠回 cur 正上方执行卷入
                     5 -> {
-                        val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                        val d = pageIndex - scrollPos
-                        if (d > 0f || (d < 0f && d > -1f)) translationX = -d * size.width
+                        val cur = pagerState.currentPage
+                        val d = pageIndex - cur
+                        when {
+                            d > 0 -> translationX = -d * size.width
+                            d == -1 && curlCtrl.active && curlCtrl.dir < 0 && cur == curlCtrl.anchorPage ->
+                                translationX = size.width
+                            else -> Unit
+                        }
                     }
                     else -> Unit
                 }
             }
             .drawWithContent {
-                if (pageMode != 5) {
+                if (pageMode != 5 || !curlCtrl.active) {
                     drawContent()
                     return@drawWithContent
                 }
-                val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                val d = pageIndex - scrollPos
-                if (d >= -0.001f || d <= -1f) {
+                val cur = pagerState.currentPage
+                if (cur != curlCtrl.anchorPage) {
                     drawContent()
                     return@drawWithContent
                 }
-                val t = (-d).coerceIn(0f, 1f)
-                val w = size.width
-                val h = size.height
-                if (w <= 0f || h <= 0f) {
+                val curlingPage = if (curlCtrl.dir > 0) cur else (cur - 1)
+                if (pageIndex != curlingPage) {
                     drawContent()
                     return@drawWithContent
                 }
-                val tilt = minOf(w * 0.16f, w * 0.36f * kotlin.math.sin(Math.PI * t).toFloat())
-                val baseX = w * (1f - t)
-                val topX = (baseX + tilt).coerceIn(0f, w)
-                val botX = (baseX - tilt).coerceIn(0f, w)
-
-                // 1) 左侧保留区：沿斜向折线裁出未翻过去的正面书页
-                frontClipPath.reset()
-                frontClipPath.moveTo(0f, 0f)
-                frontClipPath.lineTo(topX, 0f)
-                frontClipPath.lineTo(botX, h)
-                frontClipPath.lineTo(0f, h)
-                frontClipPath.close()
-                clipPath(frontClipPath) {
-                    this@drawWithContent.drawContent()
-                }
-
-                // 折线法线单位向量（指向右侧揭示区）
-                val dx = botX - topX
-                val dy = h
-                val len = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
-                val nx = dy / len
-                val ny = -dx / len
-
-                // 2) 折线右侧投影：投到下层即将露出的下一页纸面上
-                val castW = minOf(w * 0.14f, 42f + t * 56f) * kotlin.math.sin(Math.PI * t).toFloat().coerceAtLeast(0.15f)
-                castShadowPath.reset()
-                castShadowPath.moveTo(topX, 0f)
-                castShadowPath.lineTo((topX + nx * castW).coerceAtMost(w), (0f + ny * castW).coerceAtLeast(0f))
-                castShadowPath.lineTo((botX + nx * castW).coerceAtMost(w), h)
-                castShadowPath.lineTo(botX, h)
-                castShadowPath.close()
-                drawPath(
-                    path = castShadowPath,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = if (isNight) 0.42f else 0.24f),
-                            Color.Black.copy(alpha = if (isNight) 0.12f else 0.07f),
-                            Color.Transparent,
-                        ),
-                        start = Offset((topX + botX) * 0.5f, h * 0.5f),
-                        end = Offset((topX + botX) * 0.5f + nx * castW, h * 0.5f + ny * castW),
-                    ),
-                )
-
-                // 3) 书页背面卷曲反折区（向折线左侧弯折覆盖）
-                val flapW = minOf(w * 0.34f, t * (1f - t) * w * 1.18f).coerceAtLeast(6f)
-                val flapTopX = (topX - nx * flapW).coerceAtLeast(0f)
-                val flapBotX = (botX - nx * flapW).coerceAtLeast(0f)
-
-                // 背面反折左缘的轻暗投影（投向当前页残余正面）
-                val ambW = flapW * 0.36f
-                leftAmbientPath.reset()
-                leftAmbientPath.moveTo(flapTopX, 0f)
-                leftAmbientPath.lineTo((flapTopX - nx * ambW).coerceAtLeast(0f), 0f)
-                leftAmbientPath.lineTo((flapBotX - nx * ambW).coerceAtLeast(0f), h)
-                leftAmbientPath.lineTo(flapBotX, h)
-                leftAmbientPath.close()
-                drawPath(
-                    path = leftAmbientPath,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = if (isNight) 0.32f else 0.14f),
-                            Color.Transparent,
-                        ),
-                        start = Offset((flapTopX + flapBotX) * 0.5f, h * 0.5f),
-                        end = Offset((flapTopX + flapBotX) * 0.5f - nx * ambW, h * 0.5f - ny * ambW),
-                    ),
-                )
-
-                // 卷曲纸背圆柱光影（以当前主题纸色为基底派生反光棱+折痕暗部）
-                val backBase = if (isNight) lerp(paletteBg, Color.White, 0.10f) else lerp(paletteBg, Color.White, 0.28f)
-                val backMid = if (isNight) lerp(paletteBg, Color.Black, 0.15f) else lerp(paletteBg, Color(0xFFB5A48B), 0.16f)
-                val backCrease = if (isNight) lerp(paletteBg, Color.Black, 0.42f) else lerp(paletteBg, Color(0xFF7D6B54), 0.26f)
-                backFlapPath.reset()
-                backFlapPath.moveTo(topX, 0f)
-                backFlapPath.lineTo(flapTopX, 0f)
-                backFlapPath.lineTo(flapBotX, h)
-                backFlapPath.lineTo(botX, h)
-                backFlapPath.close()
-                drawPath(
-                    path = backFlapPath,
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.0f to backCrease,
-                            0.28f to backMid,
-                            0.65f to backBase,
-                            0.94f to backMid,
-                            1.0f to backCrease,
-                        ),
-                        start = Offset((topX + botX) * 0.5f, h * 0.5f),
-                        end = Offset((flapTopX + flapBotX) * 0.5f, h * 0.5f),
-                    ),
+                drawSimulationCurl(
+                    touchX = curlCtrl.touchX,
+                    touchY = curlCtrl.touchY,
+                    fromTop = curlCtrl.fromTop,
+                    paletteBg = paletteBg,
+                    isNight = isNight,
+                    paths = curlPaths,
                 )
             }
     ) {
@@ -770,7 +838,7 @@ private fun PagedPageSlot(
                     },
                 )
             }
-            // 覆盖模式底层渐亮遮罩：被压在下面的新页随上方页滑走由微暗自然亮起
+            // 覆盖模式底层微弱亮起过渡（保持纸面干净通透，不再整屏压黑）
             if (pageMode == 1 && pageIndex > 0) {
                 Box(
                     Modifier
@@ -778,18 +846,18 @@ private fun PagedPageSlot(
                         .graphicsLayer {
                             val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
                             val d = (pageIndex - scrollPos).coerceIn(0f, 1f)
-                            alpha = d * 0.12f
+                            alpha = d * (if (isNight) 0.06f else 0.025f)
                         }
                         .background(Color.Black)
                 )
             }
-            // 覆盖模式顶层书页边缘光影：细纸边亮线 + 柔和多层投影，翻页质感更立体
+            // 覆盖模式顶层书页右缘：番茄同款窄淡投影，轻勾纸张层次感
             if (pageMode == 1 && pageIndex < totalPages - 1) {
                 Box(
                     Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .width(22.dp)
+                        .width(10.dp)
                         .graphicsLayer {
                             val scrollPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
                             val d = pageIndex - scrollPos
@@ -798,9 +866,9 @@ private fun PagedPageSlot(
                         .background(
                             Brush.horizontalGradient(
                                 0.0f to Color.Transparent,
-                                0.55f to Color.Black.copy(alpha = 0.05f),
-                                0.92f to Color.Black.copy(alpha = 0.16f),
-                                1.0f to Color.Black.copy(alpha = 0.24f),
+                                0.55f to Color.Black.copy(alpha = if (isNight) 0.05f else 0.025f),
+                                0.90f to Color.Black.copy(alpha = if (isNight) 0.12f else 0.06f),
+                                1.0f to Color.Black.copy(alpha = if (isNight) 0.18f else 0.09f),
                             )
                         )
                 )

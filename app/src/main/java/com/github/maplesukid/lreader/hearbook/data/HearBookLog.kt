@@ -59,6 +59,14 @@ object HearBookLog {
 
     fun error(tag: String, message: String) = add(Level.ERROR, tag, message)
 
+    fun clearNormal() {
+        _entries.update { list -> list.filter { it.level == Level.ERROR } }
+    }
+
+    fun clearErrors() {
+        _entries.update { list -> list.filter { it.level != Level.ERROR } }
+    }
+
     fun clear() {
         _entries.value = emptyList()
     }

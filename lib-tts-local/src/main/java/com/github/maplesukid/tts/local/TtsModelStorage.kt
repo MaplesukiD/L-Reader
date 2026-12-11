@@ -12,8 +12,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -22,10 +20,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 离线语音包私有存储与国内镜像下载管理（方案 A）：
- * - 模型全部存放在应用私有目录 `filesDir/tts/<packId>/`，不污染手机外部存储；
- * - 女青全文 / 男青全文 / 多角色自动共用一份高清 Kokoro v1.1 权重，下载一次即全部就绪；
- * - 主镜像优先走阿里云 ModelScope (`modelscope.cn`) 直连加速，备选官方/HF 镜像，支持 HTTP Range 断点续传；
- * - 总大小按各文件精确字节计算，修复进度卡在 100% 假满的问题。
+ * - 模型存放在应用私有目录 `filesDir/tts/<modelId>/`，互不混用；
+ * - 女青（`baker_female`，标贝 22kHz Matcha + Vocos，约 140 MB）与男青（`chaowen_male`，约 65 MB）各自独立下载与进度条；
+ * - 主镜像走阿里云 ModelScope / HF-Mirror 国内高速线路，支持 HTTP Range 断点续传与精确字节进度。
  */
 object TtsModelStorage {
 
@@ -36,14 +33,21 @@ object TtsModelStorage {
     const val MIRROR_HF = "https://hf-mirror.com"
     const val MIRROR_OFFICIAL = "https://huggingface.co"
 
-    private const val MS_REPO = "gomodels/sherpa"
-    private const val MS_SUBDIR = "kokoro-int8-multi-lang-v1_1"
-    private const val HF_REPO = "csukuangfj/kokoro-int8-multi-lang-v1_1"
+    private const val MS_SHERPA_REPO = "gomodels/sherpa"
+    private const val MS_BAKER_SUBDIR = "matcha-icefall-zh-baker"
+
+    private const val HF_BAKER_REPO = "csukuangfj/matcha-icefall-zh-baker"
+    private const val HF_CHAOWEN_REPO = "csukuangfj2/vits-piper-zh_CN-chaowen-medium"
 
     data class ModelFile(
         val relPath: String,
         val minBytes: Long,
         val expectedBytes: Long = minBytes,
+        /** 当某文件来自特定镜像路径时显式给出候选源顺序（按首选 mirrorBase 排序） */
+        val msUrls: List<String> = emptyList(),
+        val hfRepo: String = "",
+        val hfPath: String = relPath,
+        val extraUrls: List<String> = emptyList(),
     )
 
     data class DownloadProgress(
@@ -61,7 +65,6 @@ object TtsModelStorage {
     private val _progress = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
     val progress: StateFlow<Map<String, DownloadProgress>> = _progress.asStateFlow()
 
-    /** 清单更新计数，UI 可收集它或手动触发刷新 */
     private val _generation = MutableStateFlow(0)
     val generation: StateFlow<Int> = _generation.asStateFlow()
 
@@ -79,26 +82,10 @@ object TtsModelStorage {
         if (pack == TtsModels.SYSTEM) return true
         val dir = modelDir(context, pack)
         if (!File(dir, READY_MARKER).isFile) return false
-        val espeakDir = File(dir, "espeak-ng-data")
-        if (!espeakDir.isDirectory || (espeakDir.list()?.size ?: 0) < 50) return false
-        val dictDir = File(dir, "dict")
-        if (!File(dictDir, "jieba.dict.utf8").isFile ||
-            !File(dictDir, "hmm_model.utf8").isFile ||
-            !File(dictDir, "pos_dict/prob_emit.utf8").isFile
-        ) return false
-        return coreFiles().all { spec ->
+        return coreFilesFor(pack).all { spec ->
             val f = File(dir, spec.relPath)
             f.isFile && f.length() >= spec.minBytes
         }
-    }
-
-    /** 仅缺中文分词 dict/ 词典等补丁文件（老包升级时可一键增量补齐） */
-    fun hasCoreWeightsOnly(context: Context, modelId: String): Boolean {
-        val pack = TtsModels.sharedPackId(modelId)
-        if (pack == TtsModels.SYSTEM) return false
-        val dir = modelDir(context, pack)
-        return File(dir, "model.int8.onnx").let { it.isFile && it.length() >= 100_000_000L } &&
-            File(dir, "voices.bin").let { it.isFile && it.length() >= 50_000_000L }
     }
 
     fun modelBytes(context: Context, modelId: String): Long {
@@ -113,9 +100,8 @@ object TtsModelStorage {
         val pack = TtsModels.sharedPackId(modelId)
         if (pack == TtsModels.SYSTEM) return
         runCatching { modelDir(context, pack).deleteRecursively() }
-        // 一并清理旧版独立模型目录，释放冗余空间
-        runCatching { File(rootDir(context), "baker_female").deleteRecursively() }
-        runCatching { File(rootDir(context), "wnj_male").deleteRecursively() }
+        // 一并清理不再使用的历史版本模型目录，释放冗余缓存
+        cleanupLegacyDirs(context)
         _progress.value = _progress.value - pack
         _generation.value += 1
     }
@@ -126,6 +112,13 @@ object TtsModelStorage {
         _generation.value += 1
     }
 
+    private fun cleanupLegacyDirs(context: Context) {
+        val root = rootDir(context)
+        listOf("kokoro_v1_1", "xiaoya_female", "matcha_female", "wnj_male").forEach { old ->
+            runCatching { File(root, old).deleteRecursively() }
+        }
+    }
+
     private fun dirSize(f: File): Long {
         if (!f.exists()) return 0L
         if (f.isFile) return f.length()
@@ -134,19 +127,128 @@ object TtsModelStorage {
         return sum
     }
 
-    private fun coreFiles(): List<ModelFile> = listOf(
-        ModelFile("model.int8.onnx", 100_000_000L, 114_299_010L),
-        ModelFile("voices.bin", 50_000_000L, 53_790_720L),
-        ModelFile("tokens.txt", 500L, 1_111L),
-        ModelFile("lexicon-zh.txt", 1_500_000L, 2_119_465L),
-        ModelFile("lexicon-us-en.txt", 4_000_000L, 5_956_885L),
-        ModelFile("date-zh.fst", 40_000L, 59_154L),
-        ModelFile("number-zh.fst", 40_000L, 64_482L),
-        ModelFile("phone-zh.fst", 40_000L, 88_630L),
+    private fun piperZhFiles(onnxName: String, hfRepo: String): List<ModelFile> = listOf(
+        ModelFile(
+            relPath = onnxName,
+            minBytes = 58_000_000L,
+            expectedBytes = 63_222_141L,
+            hfRepo = hfRepo,
+        ),
+        ModelFile(
+            relPath = "tokens.txt",
+            minBytes = 300L,
+            expectedBytes = 485L,
+            hfRepo = hfRepo,
+        ),
+        ModelFile(
+            relPath = "lexicon.txt",
+            minBytes = 1_600_000L,
+            expectedBytes = 2_064_505L,
+            hfRepo = hfRepo,
+        ),
+        ModelFile(
+            relPath = "date.fst",
+            minBytes = 40_000L,
+            expectedBytes = 59_154L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/date.fst"),
+            hfRepo = hfRepo,
+        ),
+        ModelFile(
+            relPath = "number.fst",
+            minBytes = 40_000L,
+            expectedBytes = 64_482L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/number.fst"),
+            hfRepo = hfRepo,
+        ),
+        ModelFile(
+            relPath = "phone.fst",
+            minBytes = 60_000L,
+            expectedBytes = 88_630L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/phone.fst"),
+            hfRepo = hfRepo,
+        ),
     )
 
+    private fun bakerDictFile(relPath: String, minBytes: Long, expectedBytes: Long): ModelFile = ModelFile(
+        relPath = relPath,
+        minBytes = minBytes,
+        expectedBytes = expectedBytes,
+        msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/$relPath"),
+        hfRepo = HF_BAKER_REPO,
+    )
+
+    private fun bakerFiles(): List<ModelFile> = listOf(
+        ModelFile(
+            relPath = "model-steps-3.onnx",
+            minBytes = 70_000_000L,
+            expectedBytes = 75_624_611L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/model-steps-3.onnx"),
+            hfRepo = HF_BAKER_REPO,
+        ),
+        ModelFile(
+            relPath = "vocos-22khz-univ.onnx",
+            minBytes = 50_000_000L,
+            expectedBytes = 53_884_024L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/vocos-22khz-univ.onnx"),
+            extraUrls = listOf(
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos-22khz-univ.onnx",
+            ),
+        ),
+        ModelFile(
+            relPath = "tokens.txt",
+            minBytes = 15_000L,
+            expectedBytes = 19_591L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/tokens.txt"),
+            hfRepo = HF_BAKER_REPO,
+        ),
+        ModelFile(
+            relPath = "lexicon.txt",
+            minBytes = 1_100_000L,
+            expectedBytes = 1_363_705L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/lexicon.txt"),
+            hfRepo = HF_BAKER_REPO,
+        ),
+        ModelFile(
+            relPath = "date.fst",
+            minBytes = 40_000L,
+            expectedBytes = 59_154L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/date.fst"),
+            hfRepo = HF_BAKER_REPO,
+        ),
+        ModelFile(
+            relPath = "number.fst",
+            minBytes = 40_000L,
+            expectedBytes = 64_482L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/number.fst"),
+            hfRepo = HF_BAKER_REPO,
+        ),
+        ModelFile(
+            relPath = "phone.fst",
+            minBytes = 60_000L,
+            expectedBytes = 88_630L,
+            msUrls = listOf("$MIRROR_MODELSCOPE/models/$MS_SHERPA_REPO/resolve/master/$MS_BAKER_SUBDIR/phone.fst"),
+            hfRepo = HF_BAKER_REPO,
+        ),
+        // 结巴中文分词词典：用于多音字与词组切分，消除生硬错读
+        bakerDictFile("dict/hmm_model.utf8", 400_000L, 519_739L),
+        bakerDictFile("dict/idf.utf8", 4_500_000L, 5_998_717L),
+        bakerDictFile("dict/jieba.dict.utf8", 4_000_000L, 5_071_204L),
+        bakerDictFile("dict/stop_words.utf8", 5_000L, 8_974L),
+        bakerDictFile("dict/user.dict.utf8", 600_000L, 829_194L),
+        bakerDictFile("dict/pos_dict/char_state_tab.utf8", 200_000L, 327_139L),
+        bakerDictFile("dict/pos_dict/prob_emit.utf8", 1_200_000L, 1_687_686L),
+        bakerDictFile("dict/pos_dict/prob_start.utf8", 2_000L, 4_347L),
+        bakerDictFile("dict/pos_dict/prob_trans.utf8", 80_000L, 124_159L),
+    )
+
+    private fun coreFilesFor(packId: String): List<ModelFile> = when (packId) {
+        TtsModels.FEMALE_YOUNG -> bakerFiles()
+        TtsModels.MALE_YOUNG -> piperZhFiles("zh_CN-chaowen-medium.onnx", HF_CHAOWEN_REPO)
+        else -> emptyList()
+    }
+
     /**
-     * 从国内镜像下载高清语音包到应用私有目录，支持 HTTP Range 断点续传。
+     * 按 [modelId] 独立下载到应用私有目录，支持 HTTP Range 断点续传。
      */
     suspend fun downloadModel(
         context: Context,
@@ -158,22 +260,17 @@ object TtsModelStorage {
         val dir = modelDir(context, pack).apply { mkdirs() }
         val marker = File(dir, READY_MARKER)
         runCatching { marker.delete() }
-
-        // 顺手移除不再使用的老目录
-        runCatching { File(rootDir(context), "baker_female").deleteRecursively() }
-        runCatching { File(rootDir(context), "wnj_male").deleteRecursively() }
+        cleanupLegacyDirs(context)
 
         fun emit(p: DownloadProgress) {
             _progress.value = _progress.value + (pack to p)
         }
 
         try {
-            emit(DownloadProgress(pack, true, 0L, 209_000_000L, "获取文件清单…"))
-            val files = coreFiles().toMutableList()
-            val treeFiles = fetchExtraTree(mirrorBase)
-            files.addAll(treeFiles)
+            val initMb = TtsModels.byId(pack).sizeMb.coerceAtLeast(50) * 1_048_576L
+            emit(DownloadProgress(pack, true, 0L, initMb, "准备文件清单…"))
+            val files = coreFilesFor(pack)
 
-            // 使用每个文件真实字节数相加作为精确总大小，绝不会提前到 100%
             val expectedTotal = files.sumOf { it.expectedBytes.coerceAtLeast(1L) }
             val completedBytes = AtomicLong(0L)
             val pending = files.filter { spec ->
@@ -200,8 +297,7 @@ object TtsModelStorage {
                 )
             )
 
-            // 8 并发加速 espeak-ng-data 355 个小文件拉取
-            val sem = Semaphore(8)
+            val sem = Semaphore(if (pending.size > 12) 8 else 4)
             coroutineScope {
                 pending.map { spec ->
                     async {
@@ -241,87 +337,26 @@ object TtsModelStorage {
         }
     }
 
-    private fun fetchExtraTree(mirrorBase: String): List<ModelFile> {
-        val bases = listOf(mirrorBase, MIRROR_MODELSCOPE, MIRROR_HF, MIRROR_OFFICIAL).distinct()
-        var lastErr: Throwable? = null
-        val wantTree = { rel: String ->
-            rel.startsWith("espeak-ng-data/") ||
-                (rel.startsWith("dict/") && (rel.endsWith(".utf8") || rel.endsWith(".txt")))
-        }
-        for (base in bases) {
-            try {
-                if (base == MIRROR_MODELSCOPE) {
-                    val url = "${MIRROR_MODELSCOPE}/api/v1/models/$MS_REPO/repo/files?Recursive=True"
-                    val conn = openFollowRedirects(url, 0L)
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        conn.disconnect()
-                        lastErr = IllegalStateException("ModelScope HTTP $code")
-                        continue
-                    }
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    conn.disconnect()
-                    val files = JSONObject(body).optJSONObject("Data")?.optJSONArray("Files")
-                    val list = ArrayList<ModelFile>(420)
-                    val msPrefix = "$MS_SUBDIR/"
-                    if (files != null) {
-                        for (i in 0 until files.length()) {
-                            val obj = files.getJSONObject(i)
-                            if (obj.optString("Type") != "blob") continue
-                            val p = obj.optString("Path")
-                            if (!p.startsWith(msPrefix)) continue
-                            val rel = p.removePrefix(msPrefix)
-                            if (!wantTree(rel)) continue
-                            val sz = obj.optLong("Size", 1L).coerceAtLeast(1L)
-                            list.add(ModelFile(rel, sz, sz))
-                        }
-                    }
-                    if (list.any { it.relPath.startsWith("espeak-ng-data/") } &&
-                        list.any { it.relPath.startsWith("dict/") }
-                    ) return list
-                    lastErr = IllegalStateException("ModelScope 词典清单不完整")
-                } else {
-                    val url = "${base.trimEnd('/')}/api/models/$HF_REPO/tree/main?recursive=true"
-                    val conn = openFollowRedirects(url, 0L)
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        conn.disconnect()
-                        lastErr = IllegalStateException("HTTP $code (${base.substringAfter("://")})")
-                        continue
-                    }
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    conn.disconnect()
-                    val arr = JSONArray(body)
-                    val list = ArrayList<ModelFile>(420)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        if (obj.optString("type") != "file") continue
-                        val p = obj.optString("path")
-                        if (!wantTree(p)) continue
-                        val sz = obj.optLong("size", 1L).coerceAtLeast(1L)
-                        list.add(ModelFile(p, sz, sz))
-                    }
-                    if (list.any { it.relPath.startsWith("espeak-ng-data/") } &&
-                        list.any { it.relPath.startsWith("dict/") }
-                    ) return list
-                    lastErr = IllegalStateException("文件列表为空 (${base.substringAfter("://")})")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                lastErr = e
+    private fun candidateUrls(spec: ModelFile, mirrorBase: String): List<String> {
+        val hfMirrors = buildList {
+            if (spec.hfRepo.isNotEmpty()) {
+                val bases = listOf(mirrorBase, MIRROR_HF, MIRROR_OFFICIAL)
+                    .filter { it != MIRROR_MODELSCOPE }
+                    .distinct()
+                for (b in bases) add("${b.trimEnd('/')}/${spec.hfRepo}/resolve/main/${spec.hfPath}")
             }
         }
-        val reason = lastErr?.message?.takeIf { it.isNotBlank() } ?: lastErr?.javaClass?.simpleName ?: "网络不可达"
-        error("无法获取分词与音素词典列表：$reason")
-    }
-
-    private fun downloadUrl(base: String, relPath: String): String =
-        if (base == MIRROR_MODELSCOPE) {
-            "$MIRROR_MODELSCOPE/models/$MS_REPO/resolve/master/$MS_SUBDIR/$relPath"
+        val ordered = ArrayList<String>(8)
+        if (mirrorBase == MIRROR_MODELSCOPE) {
+            ordered.addAll(spec.msUrls)
+            ordered.addAll(hfMirrors)
         } else {
-            "${base.trimEnd('/')}/$HF_REPO/resolve/main/$relPath"
+            ordered.addAll(hfMirrors)
+            ordered.addAll(spec.msUrls)
         }
+        ordered.addAll(spec.extraUrls)
+        return ordered.distinct()
+    }
 
     private fun downloadOneWithRetry(
         spec: ModelFile,
@@ -330,12 +365,12 @@ object TtsModelStorage {
         onDelta: (Long) -> Unit,
     ) {
         dest.parentFile?.mkdirs()
-        val bases = listOf(mirrorBase, MIRROR_MODELSCOPE, MIRROR_HF, MIRROR_OFFICIAL).distinct()
+        val urls = candidateUrls(spec, mirrorBase)
         var lastErr: Throwable? = null
-        for (base in bases) {
+        for (url in urls) {
             repeat(2) {
                 try {
-                    downloadResumable(downloadUrl(base, spec.relPath), dest, spec.minBytes, onDelta)
+                    downloadResumable(url, dest, spec.minBytes, onDelta)
                     return
                 } catch (e: CancellationException) {
                     throw e
@@ -358,7 +393,6 @@ object TtsModelStorage {
         val conn = openFollowRedirects(urlStr, existing)
         try {
             val code = conn.responseCode
-            // 部分服务器针对末尾已满的 Range 返回 416，此时视为可校验成文件
             if (code == 416 && existing >= minBytes) {
                 conn.disconnect()
                 if (dest.exists()) dest.delete()
@@ -373,7 +407,6 @@ object TtsModelStorage {
                 if (code !in 200..299) {
                     error("HTTP $code: $urlStr")
                 }
-                // 服务器不支持 Range 从头下时，把先前虚记的 part 字节扣回并重写
                 if (existing > 0L) onDelta(-existing)
                 existing = 0L
             }

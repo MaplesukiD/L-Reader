@@ -1,6 +1,7 @@
 package com.github.maplesukid.lreader.hearbook.ui
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -93,6 +94,7 @@ fun HearBookLogScreen() {
     LaunchedEffect(Unit) { reload() }
 
     val errorCount = lines.count { isErrorLine(it) }
+    val normalCount = lines.size - errorCount
     val shown = if (onlyError) lines.filter { isErrorLine(it) } else lines
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -134,17 +136,23 @@ fun HearBookLogScreen() {
             ) {
                 Text("分享")
             }
+            val canClear = if (onlyError) errorCount > 0 else normalCount > 0
             TextButton(
                 onClick = {
                     scope.launch {
-                        withContext(Dispatchers.IO) {
-                            runCatching { AppLog.file(ctx).writeText("") }
+                        if (onlyError) {
+                            withContext(Dispatchers.IO) { AppLog.clearErrors(ctx) }
+                            HearBookLog.clearErrors()
+                            Toast.makeText(ctx, "已清空错误日志（普通日志已保留）", Toast.LENGTH_SHORT).show()
+                        } else {
+                            withContext(Dispatchers.IO) { AppLog.clearNormal(ctx) }
+                            HearBookLog.clearNormal()
+                            Toast.makeText(ctx, "已清空普通日志（错误日志已保留）", Toast.LENGTH_SHORT).show()
                         }
-                        HearBookLog.clear()
                         reload()
                     }
                 },
-                enabled = lines.isNotEmpty()
+                enabled = canClear
             ) {
                 Text("清空")
             }

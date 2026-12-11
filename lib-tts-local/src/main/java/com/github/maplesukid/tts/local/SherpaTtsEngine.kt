@@ -6,7 +6,6 @@ import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsMatchaModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
@@ -27,18 +26,19 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * sherpa-onnx 本地合成引擎（方案 A：优先从应用私有下载目录加载模型，支持 VITS / Matcha / Kokoro）。
+ * sherpa-onnx 本地合成引擎（方案 A：从应用私有下载目录加载 Matcha-Baker / Piper-Chaowen）。
  *
- * - 同一时间只驻留一个模型，切换时先释放旧的
- * - 所有 native 调用串行在单线程上，sherpa 不是线程安全的
- * - 空闲 5 分钟自动释放
+ * - 女青全文走 Matcha + Vocos 22kHz（`matcha-icefall-zh-baker` 标贝纯中文录音棚女声 + 结巴词典）
+ * - 男青全文走 Piper VITS（22.05kHz `zh_CN-chaowen-medium` 清朗男声）
+ * - 保持 `silenceScale = 1.08f` 与低随机时长波动，避免一句内出现多余停顿与变调
+ * - 固定 2 线程只打大核避免手机大小核同步拖慢，15 分钟空闲才释放模型
  */
 class SherpaTtsEngine(
     private val context: Context,
 ) : LocalTts {
 
     companion object {
-        private const val IDLE_RELEASE_MS = 5 * 60 * 1000L
+        private const val IDLE_RELEASE_MS = 15 * 60 * 1000L
     }
 
     private val appContext = context.applicationContext
@@ -113,7 +113,6 @@ class SherpaTtsEngine(
                 scheduleIdleRelease()
                 if (cancelled) Err(TtsError.Cancelled) else Ok(Unit)
             } catch (e: CancellationException) {
-                // 正常切章/停止触发的协程取消，直接传播让上层走取消分支，不误报成合成错误
                 throw e
             } catch (e: Throwable) {
                 if (cancelled) Err(TtsError.Cancelled) else Err(TtsError.Generate(e))
@@ -123,7 +122,7 @@ class SherpaTtsEngine(
 
     /**
      * 显式具名回调类：避免 Kotlin 2.1 invokedynamic Lambda 缺少 invoke([F)Ljava/lang/Integer;
-     * 导致 libsherpa-onnx-jni.so GetMethodID 失败触发 SIGABRT，并防止 R8 内联/合并匿名类。
+     * 导致 libsherpa-onnx-jni.so GetMethodID 失败触发 SIGABRT。
      */
     private class PcmCallback(
         private val onPcm: (FloatArray) -> Unit,
@@ -170,46 +169,57 @@ class SherpaTtsEngine(
         require(TtsModelStorage.isModelReady(appContext, packId)) {
             "离线语音包尚未下载完成"
         }
-        val threads = minOf(4, Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+        // 移动端大小核架构：2 线程优先吃大核，避开 4 线程跨核屏障拖慢 CPU 推理
+        val threads = minOf(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
+        val modelConfig = when (packId) {
+            TtsModels.MALE_YOUNG -> OfflineTtsModelConfig(
+                vits = OfflineTtsVitsModelConfig(
+                    model = File(dir, "zh_CN-chaowen-medium.onnx").absolutePath,
+                    lexicon = File(dir, "lexicon.txt").absolutePath,
+                    tokens = File(dir, "tokens.txt").absolutePath,
+                    dataDir = "",
+                    dictDir = "",
+                    noiseScale = 0.55f,
+                    noiseScaleW = 0.45f,
+                    lengthScale = 1.0f,
+                ),
+                numThreads = threads,
+                debug = false,
+                provider = "cpu",
+            )
 
-        val espeakDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }?.absolutePath ?: ""
-        val dictDir = File(dir, "dict").takeIf {
-            it.isDirectory && File(it, "jieba.dict.utf8").isFile
-        }?.absolutePath ?: ""
-        val lexicons = listOf("lexicon-us-en.txt", "lexicon-zh.txt")
-            .mapNotNull { File(dir, it).takeIf { f -> f.isFile }?.absolutePath }
-            .joinToString(",")
-        val modelConfig = OfflineTtsModelConfig(
-            kokoro = OfflineTtsKokoroModelConfig(
-                model = File(dir, "model.int8.onnx").absolutePath,
-                voices = File(dir, "voices.bin").absolutePath,
-                tokens = File(dir, "tokens.txt").absolutePath,
-                dataDir = espeakDir,
-                lexicon = lexicons,
-                lang = "zh",
-                dictDir = dictDir,
-                lengthScale = 1.0f,
-            ),
-            numThreads = threads,
-            debug = false,
-            provider = "cpu",
-        )
-        val ruleFsts = existingFsts(dir, "phone-zh.fst", "date-zh.fst", "number-zh.fst")
-
-        // assetManager = null → sherpa-onnx 走 newFromFile 从应用私有目录绝对路径直读
-        // 保持 maxNumSentences = 1 避免多句合并触发 Kokoro 510 音素上限或手机端推理卡死
+            else -> {
+                val dictDir = File(dir, "dict").takeIf { it.isDirectory }?.absolutePath ?: ""
+                OfflineTtsModelConfig(
+                    matcha = OfflineTtsMatchaModelConfig(
+                        acousticModel = File(dir, "model-steps-3.onnx").absolutePath,
+                        vocoder = File(dir, "vocos-22khz-univ.onnx").absolutePath,
+                        lexicon = File(dir, "lexicon.txt").absolutePath,
+                        tokens = File(dir, "tokens.txt").absolutePath,
+                        dataDir = "",
+                        dictDir = dictDir,
+                        noiseScale = 0.667f,
+                        lengthScale = 1.0f,
+                    ),
+                    numThreads = threads,
+                    debug = false,
+                    provider = "cpu",
+                )
+            }
+        }
+        val ruleFsts = existingFsts(dir, "phone.fst", "date.fst", "number.fst")
         return OfflineTts(
             assetManager = null,
             config = OfflineTtsConfig(
                 model = modelConfig,
                 ruleFsts = ruleFsts,
                 maxNumSentences = 1,
-                silenceScale = 0.35f,
+                // 保持模型原生韵律节奏，不再过度拉长句中偶然微顿
+                silenceScale = 1.08f,
             ),
         )
     }
 
-    /** 合成结束后重置空闲计时；5 分钟没人再合成才释放 */
     private fun scheduleIdleRelease() {
         idleJob?.cancel()
         idleJob = scope.launch {

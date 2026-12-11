@@ -46,15 +46,7 @@ object AppLog {
         }
     }
 
-    /**
-     * 清理跨日非错误日志：仅保留「今日」INFO/WARN 等普通日志，次日自动清除；
-     * 历史 ERROR（含堆栈）永久保留不主动清理。
-     */
-    internal fun pruneHistoryNonErrorsLocked(file: File, today: String = todayMmDd()) {
-        if (!file.isFile) return
-        val raw = runCatching { file.readLines() }.getOrNull() ?: return
-        if (raw.isEmpty()) return
-
+    private fun groupRecords(raw: List<String>): List<List<String>> {
         val records = ArrayList<MutableList<String>>()
         for (line in raw) {
             if (HEADER_RE.matches(line) || records.isEmpty()) {
@@ -63,14 +55,18 @@ object AppLog {
                 records.last().add(line)
             }
         }
+        return records
+    }
+
+    private fun filterRecordsLocked(file: File, keep: (List<String>) -> Boolean) {
+        if (!file.isFile) return
+        val raw = runCatching { file.readLines() }.getOrNull() ?: return
+        if (raw.isEmpty()) return
 
         var changed = false
         val kept = ArrayList<String>(raw.size)
-        for (rec in records) {
-            val m = HEADER_RE.matchEntire(rec[0])
-            val recDay = m?.groupValues?.getOrNull(1)
-            val err = isRecordError(rec)
-            if (err || recDay == null || recDay == today) {
+        for (rec in groupRecords(raw)) {
+            if (keep(rec)) {
                 kept.addAll(rec)
             } else {
                 changed = true
@@ -81,6 +77,34 @@ object AppLog {
                 if (kept.isEmpty()) file.writeText("")
                 else file.writeText(kept.joinToString("\n", postfix = "\n"))
             }
+        }
+    }
+
+    /**
+     * 清理跨日非错误日志：仅保留「今日」INFO/WARN 等普通日志，次日自动清除；
+     * 历史 ERROR（含堆栈）永久保留不主动清理。
+     */
+    internal fun pruneHistoryNonErrorsLocked(file: File, today: String = todayMmDd()) {
+        filterRecordsLocked(file) { rec ->
+            val m = HEADER_RE.matchEntire(rec[0])
+            val recDay = m?.groupValues?.getOrNull(1)
+            isRecordError(rec) || recDay == null || recDay == today
+        }
+    }
+
+    /** 仅清空普通日志（保留全部 ERROR/异常堆栈记录） */
+    fun clearNormal(context: Context) {
+        val f = logFile ?: File(context.applicationContext.filesDir, FILE_NAME).also { logFile = it }
+        synchronized(fileLock) {
+            filterRecordsLocked(f) { rec -> isRecordError(rec) }
+        }
+    }
+
+    /** 仅清空错误日志（保留今日 INFO/WARN 普通日志） */
+    fun clearErrors(context: Context) {
+        val f = logFile ?: File(context.applicationContext.filesDir, FILE_NAME).also { logFile = it }
+        synchronized(fileLock) {
+            filterRecordsLocked(f) { rec -> !isRecordError(rec) }
         }
     }
 
@@ -183,14 +207,7 @@ object AppLog {
                 return
             }
             if (lines.isEmpty()) return
-            val records = ArrayList<MutableList<String>>()
-            for (line in lines) {
-                if (HEADER_RE.matches(line) || records.isEmpty()) {
-                    records.add(mutableListOf(line))
-                } else {
-                    records.last().add(line)
-                }
-            }
+            val records = groupRecords(lines)
             val dropTarget = (lines.size / 4).coerceAtLeast(1)
             var dropped = 0
             val out = ArrayList<String>(lines.size)

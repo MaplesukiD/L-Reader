@@ -232,8 +232,8 @@ class HearBookProgress(context: Context) {
         sp.edit().putFloat("speed", v).apply()
     }
 
-    /** 一组多少字（首组之外），参考番茄/起点语义短组默认 140 字（首组 80 字，无需预览补丁且起播快） */
-    fun groupSize(): Int = sp.getInt("group_size", 140)
+    /** 一组多少字（首组之外），短组默认 100 字（配合首组 50 字与流式切分，秒出声不断流） */
+    fun groupSize(): Int = sp.getInt("group_size", 100)
 
     /**
      * 界面设置的只读取口（供 HearBookSession 内部判断用）。

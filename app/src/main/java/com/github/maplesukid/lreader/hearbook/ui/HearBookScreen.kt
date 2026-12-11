@@ -701,12 +701,11 @@ fun HearBookScreen(
     // ---------------- 设置面板 ----------------
 
 
-    // ---------------- 朗读音色（本地兜底 / 女青 / 男青 / 多角色）----------------
+    // ---------------- 朗读音色（系统兜底 / 女青全文 / 男青全文）----------------
     if (showEnginePicker) {
         var vs by remember { mutableStateOf(vm.voiceState()) }
         val curModel = com.github.maplesukid.tts.local.TtsModels.byId(vs.first)
         val isSystem = curModel.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM
-        val isMultiRole = curModel.id == com.github.maplesukid.tts.local.TtsModels.MULTI_ROLE
         // 系统语音列表跟设备走：打开弹窗时拉一次
         var sysVoices by remember(curModel.id) {
             mutableStateOf(emptyList<com.github.maplesukid.tts.local.SystemTtsEngine.SysVoice>())
@@ -792,67 +791,12 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        vm.setVoice(vs.first, vid, vs.third)
+                                        vm.setVoice(vs.first, vid, -1)
                                         vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    if (isMultiRole) {
-                        Text("多角色对白声线", style = MaterialTheme.typography.labelMedium)
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val auto = vs.third < 0
-                            Text(
-                                "智能自动（识别男女声）",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (auto) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .background(
-                                        if (auto) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                    .clickable {
-                                        vm.setVoice(vs.first, vs.second, -1)
-                                        vs = vm.voiceState()
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                            voiceOptions.forEach { (vid, vname) ->
-                                val on = vid == vs.third
-                                Text(
-                                    vname,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (on) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .background(
-                                            if (on) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            RoundedCornerShape(8.dp)
-                                        )
-                                        .clickable {
-                                            vm.setVoice(vs.first, vs.second, vid)
-                                            vs = vm.voiceState()
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        Text(
-                            "当前模式为全文单音色朗读；如需对话多角色自动换声线，请切换到「多角色 · 智能识别」语音包。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             },

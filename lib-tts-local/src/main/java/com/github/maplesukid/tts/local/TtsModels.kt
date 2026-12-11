@@ -1,37 +1,28 @@
 package com.github.maplesukid.tts.local
 
 /**
- * 语音引擎与离线语音包目录（方案 A：本体不内置模型，按需从阿里云 ModelScope 镜像下载到应用私有存储）。
+ * 语音引擎与离线语音包目录（方案 A：本体不内置模型，按需从国内镜像下载到应用私有存储）。
  *
- * 四大听书模式：
+ * 精简聚焦三大音色模式（移除多角色）：
  * 1. `system`：系统本地 TTS（兜底免下载，0 MB）
- * 2. `kokoro_female`：女青全文（基于 Kokoro v1.1 中文自然女声，语调流畅无机械感）
- * 3. `kokoro_male`：男青全文（基于 Kokoro v1.1 中文自然男声，沉稳清朗无机械感）
- * 4. `kokoro_v1_1`：多角色自动配音（Kokoro v1.1 中文男女声线智能切换）
+ * 2. `baker_female`：女青全文（标贝纯中文 Matcha + 22kHz Vocos，结巴分词+全套 FST，约 140 MB）
+ * 3. `chaowen_male`：男青全文（Piper 中文 22kHz 超文清朗男声，纯中文拼音前端，约 65 MB）
  *
- * 离线高清三模式共用同一个 `kokoro_v1_1` 模型包（约 185 MB），下载一次即可全部解锁，不重复占用空间。
+ * 两款离线语音包相互独立下载与存储（互不绑定进度条，可按需单独下载或清理）。
  */
 object TtsModels {
 
     /** 系统语音：不占体积不需下载，开箱即用兜底 */
     const val SYSTEM = "system"
 
-    /** 女青全文：Kokoro v1.1 中文女青年 */
-    const val FEMALE_YOUNG = "kokoro_female"
+    /** 女青全文：标贝纯中文 Matcha + Vocos 22.05kHz 高清播音女声 */
+    const val FEMALE_YOUNG = "baker_female"
 
-    /** 男青全文：Kokoro v1.1 中文男青年 */
-    const val MALE_YOUNG = "kokoro_male"
+    /** 男青全文：Piper zh_CN-chaowen-medium 清朗男声（22.05kHz） */
+    const val MALE_YOUNG = "chaowen_male"
 
-    /** 多角色多声线：Kokoro v1.1-zh（含 55 女青 + 45 男青） */
-    const val MULTI_ROLE = "kokoro_v1_1"
-
-    // 兼容旧版本与持久化键值迁移的别名
+    // 兼容历史版本与旧持久化键值迁移的别名
     const val MELO = FEMALE_YOUNG
-    const val KOKORO = MULTI_ROLE
-
-    /** 多角色模型精选女声 ID（zf 3..57）与男声 ID（zm 58..102），用于自动按说话人性别分配声线 */
-    val multiRoleFemaleIds = listOf(3, 10, 18, 6, 14, 22)
-    val multiRoleMaleIds = listOf(58, 62, 68, 60, 65, 72)
 
     val all: List<TtsModelInfo> = listOf(
         TtsModelInfo(
@@ -45,66 +36,36 @@ object TtsModels {
         ),
         TtsModelInfo(
             id = FEMALE_YOUNG,
-            name = "女青全文 · 高清中文",
-            sampleRate = 24000,
-            version = "kokoro-v1_1",
-            voices = listOf(
-                TtsVoice(3, "女青 · 清亮"),
-                TtsVoice(10, "女青 · 温柔"),
-                TtsVoice(18, "少女 · 灵动"),
-            ),
-            sizeMb = 200,
-            summary = "高清自然中文女声（需先下载上方离线高清语音库，下载一次全解锁）",
+            name = "女青全文 · 标贝清朗",
+            sampleRate = 22050,
+            version = "matcha-baker-22k-v2",
+            voices = listOf(TtsVoice(0, "标贝女声")),
+            sizeMb = 140,
+            summary = "22kHz 标贝录音棚纯中文女声（Matcha + Vocos 声码器，底噪干净无洋腔、带结巴分词词典）",
         ),
         TtsModelInfo(
             id = MALE_YOUNG,
-            name = "男青全文 · 高清中文",
-            sampleRate = 24000,
-            version = "kokoro-v1_1",
-            voices = listOf(
-                TtsVoice(58, "男青 · 沉稳"),
-                TtsVoice(62, "男青 · 清朗"),
-                TtsVoice(68, "男青 · 磁性"),
-            ),
-            sizeMb = 200,
-            summary = "高清自然中文青年男声（旁白质感自然，与高清语音库共用权重）",
-        ),
-        TtsModelInfo(
-            id = MULTI_ROLE,
-            name = "多角色自动配音",
-            sampleRate = 24000,
-            version = "kokoro-v1_1",
-            voices = listOf(
-                TtsVoice(3, "女青 · 清亮"),
-                TtsVoice(10, "女青 · 温柔"),
-                TtsVoice(18, "少女 · 灵动"),
-                TtsVoice(58, "男青 · 沉稳"),
-                TtsVoice(62, "男青 · 清朗"),
-                TtsVoice(68, "男青 · 磁性"),
-            ),
-            sizeMb = 200,
-            summary = "自动识别旁白与男女角色对话切换声线（含全部高清男女音色）",
+            name = "男青全文 · 超文清朗",
+            sampleRate = 22050,
+            version = "piper-chaowen-v3",
+            voices = listOf(TtsVoice(0, "超文男声")),
+            sizeMb = 65,
+            summary = "Piper 22kHz 高清中文男声（纯拼音词典断句，带自然句读换气停顿，仅 6 个文件）",
         ),
     )
 
     fun normalizeId(id: String): String = when (id) {
-        "melo", "baker_female" -> FEMALE_YOUNG
-        "wnj_male" -> MALE_YOUNG
-        "kokoro" -> MULTI_ROLE
+        "melo", "xiaoya_female", "matcha_female", "kokoro_female", "kokoro_v1_1", "kokoro" -> FEMALE_YOUNG
+        "wnj_male", "kokoro_male" -> MALE_YOUNG
         else -> id
     }
 
-    /** 底层物理语音包目录键：女青/男青/多角色共用同一份 Kokoro v1.1 权重 */
-    fun sharedPackId(modelId: String): String = when (normalizeId(modelId)) {
-        SYSTEM -> SYSTEM
-        FEMALE_YOUNG, MALE_YOUNG, MULTI_ROLE -> MULTI_ROLE
-        else -> normalizeId(modelId)
-    }
+    /** 各语音包独立存放，互不共享目录与下载进度 */
+    fun sharedPackId(modelId: String): String = normalizeId(modelId)
 
     fun defaultVoiceId(modelId: String): Int = when (normalizeId(modelId)) {
-        FEMALE_YOUNG -> 3
-        MALE_YOUNG -> 58
-        MULTI_ROLE -> 3
+        FEMALE_YOUNG -> 0
+        MALE_YOUNG -> 0
         else -> 0
     }
 

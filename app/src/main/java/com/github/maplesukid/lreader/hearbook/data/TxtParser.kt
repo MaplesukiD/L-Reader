@@ -19,10 +19,9 @@ data class HearChapter(
 object TxtParser {
     /**
      * 解析规则版本号：修改分章/分句/分组逻辑时 +1，旧音频自动作废。
-     * v4：分组按旁白/对白切细（splitRangesBySpeaker 接入），同组内音色一致；
-     * 存量音频的组界全部过期，打开即按新签名重合成。
+     * v5：移除多角色引号切片，全文走统一单音色流畅分组，不再被短对白切碎导致频繁卡顿。
      */
-    const val PARSER_VERSION = 4
+    const val PARSER_VERSION = 5
 
     /**
      * 分章规则集（导入预览里可切换，P3）。
@@ -85,7 +84,7 @@ object TxtParser {
             TocRuleGroup(
                 id = "web", name = "网络小说（推荐）", priority = 100,
                 patterns = listOf(
-                    """^[【《\[［\(（]*第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*""",
+                    """^[【《\[［\(（]*第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}(?:[章卷]|集(?![合和])|部(?![分赛游门队长])|篇).*""",
                     """^[【《\[［\(（]*第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)""",
                     """^[【《\[［\(（]*Chapter\s+\d+.*""",
                     """^[【《\[［\(（]*(序章|楔子|引子|番外|终章|后记|前言|序言).*""",
@@ -99,7 +98,7 @@ object TxtParser {
             TocRuleGroup(
                 id = "standard", name = "标准", priority = 80,
                 patterns = listOf(
-                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*""",
+                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}(?:[章卷]|集(?![合和])|部(?![分赛游门队长])|篇).*""",
                     """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)""",
                     """^Chapter\s+\d+.*""",
                     """^(序章|楔子|引子|番外|终章|后记|前言).*""",
@@ -109,7 +108,7 @@ object TxtParser {
             TocRuleGroup(
                 id = "lenient", name = "宽松", priority = 60,
                 patterns = listOf(
-                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*""",
+                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}(?:[章卷]|集(?![合和])|部(?![分赛游门队长])|篇).*""",
                     """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[回节](?:[\s：:、，,．.·—-].*|$)""",
                     """^Chapter\s+\d+.*""",
                     """^(序章|楔子|引子|番外|终章|后记|前言).*""",
@@ -121,7 +120,7 @@ object TxtParser {
             TocRuleGroup(
                 id = "major_only", name = "仅卷章", priority = 40,
                 patterns = listOf(
-                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}[章卷集部篇].*""",
+                    """^第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}(?:[章卷]|集(?![合和])|部(?![分赛游门队长])|篇).*""",
                     """^Chapter\s+\d+.*""",
                     """^(序章|楔子|引子|番外|终章|后记|前言).*""",
                 ),
@@ -178,19 +177,229 @@ object TxtParser {
         return null
     }
 
+    private enum class CandidateKind { STRONG, WEAK_ARABIC, WEAK_CN }
+
+    private data class ChapterCandidate(
+        val lineIdx: Int,
+        val title: String,
+        val kind: CandidateKind,
+        val num: Int?,
+        val isVolume: Boolean,
+        var hasBodyAfter: Boolean = false,
+        var bodyChars: Int = 0,
+    )
+
+    data class TocScanResult(
+        val titles: List<String>,
+        val acceptedLineIndices: Set<Int>,
+    )
+
+    private val reExplicitHeading = Regex(
+        """^[【《\[［\(（]*(?:第[一二三四五六七八九十百千万零〇两0-9\s]{1,12}(?:[章卷回节]|集(?![合和])|部(?![分赛游门队长])|篇)|Chapter\s+\d+|No\.\s*\d+|序章|楔子|引子|番外|终章|后记|前言|序言|Prologue|Epilogue).*""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val reBareArabicHeading = Regex("""^(\d{1,4})([.\s、:：]+)(.+)$""")
+    private val reBareCnHeading = Regex("""^([一二三四五六七八九十百千万零〇两]{1,4})([、\s]+)(.+)$""")
+
+    private fun parseCnNumeral(raw: String): Int? {
+        if (raw.isEmpty()) return null
+        val digits = mapOf(
+            '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3,
+            '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+        )
+        val units = mapOf('十' to 10, '百' to 100, '千' to 1000, '万' to 10000)
+        var total = 0
+        var cur = 0
+        for (ch in raw) {
+            val d = digits[ch]
+            if (d != null) {
+                cur = d
+                continue
+            }
+            val u = units[ch] ?: return null
+            if (u == 10000) {
+                total = (total + cur).coerceAtLeast(1) * 10000
+                cur = 0
+            } else {
+                total += (if (cur == 0 && u == 10) 1 else cur) * u
+                cur = 0
+            }
+        }
+        return total + cur
+    }
+
+    private fun classifyMatchedHeading(t: String): Pair<CandidateKind, Int?>? {
+        if (reExplicitHeading.matches(t)) {
+            return CandidateKind.STRONG to null
+        }
+        reBareArabicHeading.matchEntire(t)?.let { m ->
+            val body = m.groupValues[3].trim()
+            if (body.isEmpty() || body.length > 32) return null
+            // 裸数字后若夹带句读标点或对话引号（如 `1. 孤独的美食家。「十足。」`），必然是正文列表/台词而非章名
+            if (body.any { it in "。！？；，,!?;「『“" }) return null
+            return CandidateKind.WEAK_ARABIC to m.groupValues[1].toIntOrNull()
+        }
+        reBareCnHeading.matchEntire(t)?.let { m ->
+            val sep = m.groupValues[2]
+            val body = m.groupValues[3].trim()
+            if (body.isEmpty() || body.length > 32) return null
+            if (body.any { it in "。！？；，,!?;「『“" }) return null
+            // 无顿号纯空格分隔时更严格防误伤（如 `三 天后` / `一 个人`）
+            if (!sep.contains('、') && (body.contains(' ') || body.length > 16)) return null
+            return CandidateKind.WEAK_CN to parseCnNumeral(m.groupValues[1])
+        }
+        return CandidateKind.STRONG to null
+    }
+
     fun isChapterTitle(line: String): Boolean = isChapterTitle(line, defaultTocGroup())
 
     fun isChapterTitle(line: String, rules: ChapterRules): Boolean =
         isChapterTitle(line, groupFor(rules))
 
-    /** 结构护栏（长度/结尾句读）所有组共用；真正认不认由规则组的正则决定 */
+    /** 结构护栏（长度/结尾句读含引号内句号/裸数字正文排除）所有组共用；具体匹配由规则组决定 */
     fun isChapterTitle(line: String, group: TocRuleGroup): Boolean {
         val t = line.trim()
         // 标题一般不会太长，但「第12章 关于xx（求月票）」这类也常见，放宽到 60
         if (t.isEmpty() || t.length > 60) return false
-        // 以句读结尾的多半是正文，不是标题
-        if (t.last() in "。！？；，、!?;,") return false
-        return group.regexes.any { it.matches(t) }
+        // 剥掉末尾闭合引号再查句末标点：把 `「十足。」` / `「教程精灵。」` 这类台词行拦在门外，
+        // 同时放行 `第12章 「重逢」`、`关于某某（求月票）`
+        val bareEnd = t.trimEnd { it in "」』”’\"'…~～ " }
+        if (bareEnd.isEmpty() || bareEnd.last() in "。！？；，、!?;,") return false
+        if (group.regexes.none { it.matches(t) }) return false
+        return classifyMatchedHeading(t) != null
+    }
+
+    /**
+     * 流式扫描全书候选标题并做全局一致性校准：
+     * 1) 主导格式锁定：若全书以 `第X章 / Chapter / No.` 为主（>=8 章且占绝对多数），忽略零散混入正文的裸数字列表；
+     * 2) 序号连续性去噪：同一序列中若出现短暂倒退或跳峰（如 `79` 后插了 `1, 2, 5` 又接回 `80`），剔除内部插队编号。
+     */
+    fun scanChapters(
+        lines: Sequence<String>,
+        group: TocRuleGroup = defaultTocGroup(),
+    ): TocScanResult {
+        val candidates = ArrayList<ChapterCandidate>(256)
+        var totalBodyChars = 0
+        lines.forEachIndexed { idx, raw ->
+            val trimmed = (if (idx == 0) raw.trimStart('\uFEFF') else raw).trim()
+            if (trimmed.isEmpty()) return@forEachIndexed
+            val vol = parseVolume(trimmed)
+            if (vol != null) {
+                candidates += ChapterCandidate(idx, trimmed, CandidateKind.STRONG, num = null, isVolume = true)
+                return@forEachIndexed
+            }
+            if (isChapterTitle(trimmed, group)) {
+                val cls = classifyMatchedHeading(trimmed) ?: return@forEachIndexed
+                candidates += ChapterCandidate(idx, trimmed, cls.first, cls.second, isVolume = false)
+                return@forEachIndexed
+            }
+            totalBodyChars += trimmed.length
+            candidates.lastOrNull()?.let { prev ->
+                prev.hasBodyAfter = true
+                prev.bodyChars += trimmed.length
+            }
+        }
+        if (candidates.isEmpty()) return TocScanResult(emptyList(), emptySet())
+
+        val dropIndices = HashSet<Int>()
+        val explicitCount = candidates.count { !it.isVolume && it.kind == CandidateKind.STRONG }
+        val arabicCount = candidates.count { !it.isVolume && it.kind == CandidateKind.WEAK_ARABIC }
+        val cnCount = candidates.count { !it.isVolume && it.kind == CandidateKind.WEAK_CN }
+        val weakCount = arabicCount + cnCount
+
+        // 1) 主导规则竞争锁定（对齐 Legado 规则分流思路）：
+        // 若全书已能由显式章节（第X章 / Chapter / No.）切出合理密度（章均 <= 15000 字）或数量占优，
+        // 锁定显式规则，关闭裸数字/中文编号避免正文列表炸章；
+        // 若全书以纯阿拉伯数字（如 `77.晋升者`）为主，则抑制零星中文序号（如 `一、要点`）。
+        val explicitWins = (explicitCount >= 5 && (explicitCount >= weakCount || totalBodyChars / explicitCount <= 15_000)) ||
+            (explicitCount >= 3 && explicitCount >= weakCount * 2)
+        if (explicitWins) {
+            for (c in candidates) {
+                if (!c.isVolume && c.kind != CandidateKind.STRONG) dropIndices += c.lineIdx
+            }
+        } else if (arabicCount >= 8 && arabicCount >= cnCount * 3) {
+            for (c in candidates) {
+                if (!c.isVolume && c.kind == CandidateKind.WEAK_CN) dropIndices += c.lineIdx
+            }
+        } else if (cnCount >= 8 && cnCount >= arabicCount * 3) {
+            for (c in candidates) {
+                if (!c.isVolume && c.kind == CandidateKind.WEAK_ARABIC) dropIndices += c.lineIdx
+            }
+        }
+
+        val activeList = candidates.filter { it.lineIdx !in dropIndices }
+        val sortedLens = activeList.asSequence()
+            .filter { !it.isVolume && it.bodyChars > 0 }
+            .map { it.bodyChars }
+            .sorted()
+            .toList()
+        val medianBodyChars = if (sortedLens.isNotEmpty()) sortedLens[sortedLens.size / 2] else 0
+
+        for (targetKind in listOf(CandidateKind.WEAK_ARABIC, CandidateKind.WEAK_CN)) {
+            var lastNum: Int? = null
+            for (i in activeList.indices) {
+                val c = activeList[i]
+                if (c.isVolume) {
+                    lastNum = null
+                    continue
+                }
+                if (c.kind != targetKind || c.num == null) continue
+                val n = c.num
+                val prev = lastNum
+                if (prev != null && n < prev) {
+                    var resumes = false
+                    var checked = 0
+                    for (j in (i + 1) until activeList.size) {
+                        val u = activeList[j]
+                        if (u.isVolume) break
+                        if (u.kind == targetKind && u.num != null) {
+                            if (u.num in prev..(prev + 6)) {
+                                resumes = true
+                                break
+                            }
+                            if (++checked >= 12) break
+                        }
+                    }
+                    if (resumes) {
+                        dropIndices += c.lineIdx
+                        continue
+                    }
+                } else if (prev != null && n > prev + 15) {
+                    var resumes = false
+                    var checked = 0
+                    for (j in (i + 1) until activeList.size) {
+                        val u = activeList[j]
+                        if (u.isVolume) break
+                        if (u.kind == targetKind && u.num != null) {
+                            if (u.num in (prev + 1)..(prev + 6)) {
+                                resumes = true
+                                break
+                            }
+                            if (++checked >= 12) break
+                        }
+                    }
+                    if (resumes) {
+                        dropIndices += c.lineIdx
+                        continue
+                    }
+                } else if (medianBodyChars >= 300 && c.bodyChars < 50 && prev != null && n != prev + 1) {
+                    dropIndices += c.lineIdx
+                    continue
+                }
+                lastNum = n
+            }
+        }
+
+        val accepted = candidates.filter { it.lineIdx !in dropIndices }
+        val lineSet = HashSet<Int>(accepted.size)
+        val titles = ArrayList<String>(accepted.size)
+        for (c in accepted) {
+            lineSet += c.lineIdx
+            if (!c.isVolume || c.hasBodyAfter) {
+                titles += c.title
+            }
+        }
+        return TocScanResult(titles, lineSet)
     }
 
     /**
@@ -258,6 +467,7 @@ object TxtParser {
         text: String,
         group: TocRuleGroup,
     ): List<HearChapter> {
+        val accepted = scanChapters(text.lineSequence(), group).acceptedLineIndices
         val result = mutableListOf<HearChapter>()
         var title = "未命名"
         var volume = ""
@@ -267,190 +477,46 @@ object TxtParser {
             if (content.isNotEmpty()) result.add(HearChapter(result.size, title, content, volume))
             buf.clear()
         }
-        text.lineSequence().forEach { raw ->
-            val line = raw.trim()
-            if (line.isEmpty()) return@forEach
-            val vol = parseVolume(line)
-            if (vol != null) {
-                // 卷名一定记下来；纯卷行只记卷，"第X卷 第Y章"按章开，
-                // rest 不是章节（如"第一卷 星尘"）整行当章节标题。
-                // 误判的 prose 短行（≤40 字）本来也会被章节正则吃掉，行为一致。
-                flush()
-                volume = vol.name
-                title = if (vol.rest.isNotEmpty() && isChapterTitle(vol.rest, group)) vol.rest else line
-                return@forEach
-            }
-            if (isChapterTitle(line, group)) {
+        text.lineSequence().forEachIndexed { lineIdx, raw ->
+            val line = (if (lineIdx == 0) raw.trimStart('\uFEFF') else raw).trim()
+            if (line.isEmpty()) return@forEachIndexed
+            if (lineIdx in accepted) {
+                val vol = parseVolume(line)
+                if (vol != null) {
+                    // 卷名一定记下来；纯卷行只记卷，"第X卷 第Y章"按章开，
+                    // rest 不是章节（如"第一卷 星尘"）整行当章节标题。
+                    flush()
+                    volume = vol.name
+                    title = if (vol.rest.isNotEmpty() && isChapterTitle(vol.rest, group)) vol.rest else line
+                    return@forEachIndexed
+                }
                 flush(); title = line
-            } else buf.add(line)
+            } else {
+                buf.add(line)
+            }
         }
         flush()
         return result
     }
 
-    /** 判断一句是不是对白（引号开头）——多角色朗读用 */
-    fun isDialog(s: String): Boolean {
-        val t = s.trimStart()
-        if (t.isEmpty()) return false
-        return when (t[0]) {
-            '“', '「', '"', '‘', '＂' -> true
-            else -> false
-        }
-    }
-
-    /** 一段文本里的引号状态：跨片段/跨句子的长对白，后半段仍算对白 */
-    fun scanQuoteState(inside: Boolean, s: String): Boolean {
-        var q = inside
-        for (c in s) {
-            when (c) {
-                '“', '「', '‘' -> q = true
-                '”', '」', '’' -> q = false
-                '"', '＂' -> q = !q
-            }
-        }
-        return q
-    }
-
-    /** 按引号边界切出来的 [旁白/对白] 片段：合成时各用各的音色 */
-    data class RoleSeg(val text: String, val dialog: Boolean)
-
-    /** 多角色声线角色类型（支持旁白、男角色、女角色及交替区分） */
-    enum class SpeakerRole { NARRATOR, MALE_A, MALE_B, FEMALE_A, FEMALE_B, DIALOG }
-
-    data class SmartRoleSeg(val text: String, val role: SpeakerRole)
-
-    private val maleCues = listOf(
-        "他", "少年", "男子", "男人", "青年", "大汉", "汉子", "大哥", "兄弟",
-        "师兄", "师弟", "老者", "老人", "老头", "老爷", "少爷", "公子", "先生",
-        "父亲", "爸爸", "爷爷", "伯父", "叔叔", "皇上", "王爷", "道长", "和尚",
-        "队长", "老板", "男",
-    )
-
-    private val femaleCues = listOf(
-        "她", "少女", "女子", "女人", "姑娘", "小姐", "丫头", "妹子", "姐姐",
-        "妹妹", "师姐", "师妹", "母亲", "妈妈", "奶奶", "阿姨", "夫人", "公主",
-        "皇后", "仙子", "丫鬟", "闺蜜", "女",
-    )
+    private const val SPEECH_END_PUNCT = "。！？；，、,.!?;:…”」』\"'—…"
 
     /**
-     * 基于上下文人称/称谓与对话轮换的多角色识别切分：
-     * - 引号外固定为 [SpeakerRole.NARRATOR]
-     * - 引号内查看前后各 24 字上下文线索识别男/女说话人，并在连续同性不同人对话时自动轮换 A/B 声线。
+     * 把一组内的多句文本拼成自然停顿的朗读串：
+     * 若前一句末尾没有句读标点（如章节标题、无标点换行、属性行），自动补全逗号防止连字吞音。
      */
-    fun splitSmartRoleSegments(text: String): List<SmartRoleSeg> {
-        val raw = splitRoleSegments(text)
-        if (raw.isEmpty()) return emptyList()
-        val out = ArrayList<SmartRoleSeg>(raw.size)
-        var maleToggle = false
-        var femaleToggle = false
-        var lastGender = 0 // 0 未知，1 男，-1 女
-        for (idx in raw.indices) {
-            val seg = raw[idx]
-            if (!seg.dialog) {
-                out.add(SmartRoleSeg(seg.text, SpeakerRole.NARRATOR))
-                continue
+    fun joinForSpeech(sentences: List<String>, indices: IntRange): String {
+        if (indices.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (idx in indices) {
+            val s = sentences.getOrNull(idx)?.trim().orEmpty()
+            if (s.isEmpty()) continue
+            if (sb.isNotEmpty() && sb[sb.length - 1] !in SPEECH_END_PUNCT) {
+                sb.append('，')
             }
-            val prevNarr = raw.getOrNull(idx - 1)?.takeIf { !it.dialog }?.text?.takeLast(24).orEmpty()
-            val nextNarr = raw.getOrNull(idx + 1)?.takeIf { !it.dialog }?.text?.take(24).orEmpty()
-            // 前句紧邻对白的称呼优先级更高，其次看后句动作提示
-            val clueWindow = prevNarr.takeLast(14) + " " + nextNarr.take(14)
-            var mScore = 0
-            var fScore = 0
-            for (c in maleCues) if (clueWindow.contains(c)) mScore++
-            for (c in femaleCues) if (clueWindow.contains(c)) fScore++
-            val gender = when {
-                mScore > fScore -> 1
-                fScore > mScore -> -1
-                lastGender != 0 -> -lastGender // 两人连续接话通常互为对谈，交替切换
-                else -> 0
-            }
-            val role = when (gender) {
-                1 -> {
-                    val r = if (!maleToggle) SpeakerRole.MALE_A else SpeakerRole.MALE_B
-                    if (lastGender == 1) maleToggle = !maleToggle
-                    lastGender = 1
-                    r
-                }
-                -1 -> {
-                    val r = if (!femaleToggle) SpeakerRole.FEMALE_A else SpeakerRole.FEMALE_B
-                    if (lastGender == -1) femaleToggle = !femaleToggle
-                    lastGender = -1
-                    r
-                }
-                else -> SpeakerRole.DIALOG
-            }
-            out.add(SmartRoleSeg(seg.text, role))
+            sb.append(s)
         }
-        return out
-    }
-
-    /**
-     * 按引号把一段文本切成旁白/对白交替的片段。
-     * - 开引号（“「‘）之后到闭引号（”」’）之前是是 dialog=true 的片段；
-     * - ASCII 引号和全角 ＂ 按 toggle 处理（通常成对出现）；
-     * - 引号没闭合就一直延续到文本末尾（跨句子的长对白不断）；
-     * - 嵌套引号（「“……”」）不特殊处理，内层按外层角色走。
-     */
-    fun splitRoleSegments(text: String): List<RoleSeg> {
-        val out = ArrayList<RoleSeg>()
-        val buf = StringBuilder()
-        var dialog = false
-        var depth = 0
-        fun flush() {
-            if (buf.isNotEmpty()) {
-                out.add(RoleSeg(buf.toString(), dialog))
-                buf.clear()
-            }
-        }
-        for (c in text) {
-            when (c) {
-                '“', '「', '‘' -> {
-                    if (!dialog) {
-                        flush()
-                        dialog = true
-                    }
-                    depth++
-                    buf.append(c)
-                }
-                '”', '」', '’' -> {
-                    buf.append(c)
-                    if (depth > 0) depth--
-                    if (depth == 0 && dialog) {
-                        flush()
-                        dialog = false
-                    }
-                }
-                '"', '＂' -> {
-                    if (dialog) {
-                        buf.append(c)
-                        flush()
-                        dialog = false
-                    } else {
-                        flush()
-                        dialog = true
-                        buf.append(c)
-                    }
-                }
-                else -> buf.append(c)
-            }
-        }
-        flush()
-        return out
-    }
-
-    /**
-     * 整章每句的对白标记：isDialog（引号开头）或上一句有没闭合的引号。
-     * 跨句子的长对白（"第一句。第二句。" 切成两句）后半句也能认出来。
-     */
-    fun sentenceDialogFlags(sentences: List<String>): BooleanArray {
-        val out = BooleanArray(sentences.size)
-        var carry = false
-        for (i in sentences.indices) {
-            val s = sentences[i]
-            out[i] = isDialog(s) || carry
-            carry = scanQuoteState(carry, s)
-        }
-        return out
+        return sb.toString()
     }
 
     /** 括号清理用：编译一次，全局复用（原来每次调用都 new 6 个 Regex） */
@@ -475,33 +541,6 @@ object TxtParser {
             .replace(reBracketTortoise, "")
         out = out.replace(reMultiSpace, " ")
         return out.trim()
-    }
-
-    /**
-     * 按「旁白 / 对白」把已有的分组再切细，保证每组音色一致。
-     * 用整章统一算好的对白标记切（跨句子的长对白不断），而不是每组各自从头算。
-     */
-    fun splitRangesBySpeaker(ranges: List<IntRange>, sentences: List<String>): List<IntRange> {
-        if (ranges.isEmpty()) return ranges
-        val flags = sentenceDialogFlags(sentences)
-        val out = mutableListOf<IntRange>()
-        for (r in ranges) {
-            if (r.first > r.last) continue
-            var start = r.first
-            var curDialog = flags.getOrElse(start) { false }
-            var i = r.first + 1
-            while (i <= r.last) {
-                val d = flags.getOrElse(i) { curDialog }
-                if (d != curDialog) {
-                    out.add(start until i)
-                    start = i
-                    curDialog = d
-                }
-                i++
-            }
-            out.add(start..r.last)
-        }
-        return out
     }
 
     fun splitSentences(content: String, hardMax: Int = 120): List<String> {

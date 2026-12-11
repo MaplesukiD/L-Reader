@@ -32,17 +32,20 @@ class PlaybackController(scope: CoroutineScope) {
      * publishPlay 需要的只读快照：调用时刻的章号、播放列表基址、
      * 每组时长、每组内字数前缀和、分组区间。
      */
+    data class JumpPart(
+        val charStart: Int,
+        val charLen: Int,
+        val durMs: Int,
+    )
+
     data class JumpSlice(
         val bookId: String,
         val chapter: Int,
         val group: Int,
         val startSentence: Int,
         val endSentence: Int,
-        val leadChars: Int,
-        val tailChars: Int,
-        val leadDurMs: Int,
-        val tailDurMs: Int = 0,
         val relCharOffsets: IntArray = IntArray(0),
+        val slices: Map<String, JumpPart> = emptyMap(),
     )
 
     data class PlaybackSnapshot(
@@ -137,6 +140,8 @@ class PlaybackController(scope: CoroutineScope) {
         fun reopenChapterAt(chapter: Int, autoPlayGroup: Int, offsetMs: Int)
         fun jumpStartInCurrentChapter(group: Int)
         fun hasGroupOnDisk(chapter: Int, group: Int): Boolean
+        /** 扫描已落盘组内各句真实起播毫秒并缓存，点击跳转精确到句 */
+        fun scanGroupStarts(chapter: Int, group: Int): IntArray? = null
         fun requestChapter(ch: Int, prio: AudioTaskManager.Prio, startFrom: Int)
         fun invalidateWorkers()
         fun ensureService()
@@ -197,13 +202,10 @@ class PlaybackController(scope: CoroutineScope) {
         val ranges = snap.ranges
         var sentence = -1
         val js = snap.jumpSlice?.takeIf { it.chapter == snap.chapter && it.group == group }
-        if (js != null && (tag == "L" || tag == "T") && js.relCharOffsets.size > 1) {
-            val charPos = if (tag == "L") {
-                if (js.leadDurMs > 0) (pos.toLong() * js.leadChars / js.leadDurMs).toInt() else 0
-            } else {
-                val tailOffset = if (js.tailDurMs > 0) (pos.toLong() * js.tailChars / js.tailDurMs).toInt() else 0
-                js.leadChars + tailOffset
-            }
+        val part = if (js != null && tag.isNotEmpty()) js.slices[tag] else null
+        if (js != null && part != null && js.relCharOffsets.size > 1) {
+            val relChar = if (part.durMs > 0) (pos.toLong() * part.charLen / part.durMs).toInt() else 0
+            val charPos = part.charStart + relChar
             val k = js.relCharOffsets.indexOfLast { it <= charPos }
                 .coerceIn(0, (js.endSentence - js.startSentence).coerceAtLeast(0))
             sentence = js.startSentence + k
@@ -271,7 +273,9 @@ class PlaybackController(scope: CoroutineScope) {
         if (groups.isEmpty()) return
         val g = TxtParser.groupIndexOf(groups, sentence)
         val ch = deps.curCh
-        if (ch >= 0 && !deps.hasGroupOnDisk(ch, g) && !(state.value.chapter == ch && g in base until ready)) {
+        // 目标组在磁盘上还没有正式成品文件（未生成 / 仅极速跳播切片 / 仅首段预览）时，
+        // 一律走极速句级跳播重建本组，绝不落入 resolveItemIndex 误跳回旧 L 条目循环朗读。
+        if (ch >= 0 && !deps.hasGroupOnDisk(ch, g)) {
             if (!deps.hearOn) {
                 deps.reportStatus("请先开启听书模式")
                 return
@@ -305,16 +309,44 @@ class PlaybackController(scope: CoroutineScope) {
             return
         }
         jumpTargetSentence = null
+        jumpSlice = null
         val idx = sentence - groups[g].first
-        // 有采样起点就直接用（量出来的，不要估的）；没有回退字数比例
-        val offsetMs = sampledStarts[g]?.getOrNull(idx) ?: run {
-            val offs = deps.curCharOffsets.getOrNull(g)
-            val charsBefore = offs?.getOrNull(idx) ?: 0
-            val groupChars = offs?.lastOrNull() ?: 0
-            val durMs = deps.curDurations.getOrNull(g) ?: 0
-            if (groupChars > 0 && durMs > 0)
-                (durMs.toLong() * charsBefore / groupChars).toInt() else 0
+        // 有采样起点就直接用（量出来的，不要估的）；未采样时若是组首句直接从 0ms 播，
+        // 若是老缓存 .m4a 的组内后半句，直接走极速句级跳播重建，确保点击文字与实际出声 100% 一致
+        val starts = sampledStarts[g] ?: deps.scanGroupStarts(ch, g)
+        if (starts == null && idx > 0) {
+            if (!deps.hearOn) {
+                deps.reportStatus("请先开启听书模式")
+                return
+            }
+            if (deps.sig.isEmpty()) {
+                deps.reportStatus("本书还没准备好音频签名，重开一次书试试")
+                return
+            }
+            if (!deps.engineReady) {
+                jumpTargetSentence = Triple(deps.bookId, ch, sentence)
+                if (state.value.phase == HearBookSession.PlaybackPhase.Preparing ||
+                    state.value.phase == HearBookSession.PlaybackPhase.WaitingAudio
+                ) {
+                    pendingSeek = g to 0
+                    update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
+                    deps.reportStatus("正在加载语音引擎，准备完成后从此处播放…")
+                } else if (deps.isModelMissing()) {
+                    deps.reportStatus("请先在设置中下载高清语音包或切换系统语音")
+                } else {
+                    deps.reopenChapterAt(ch, g, 0)
+                }
+                return
+            }
+            jumpTargetSentence = Triple(deps.bookId, ch, sentence)
+            if (state.value.chapter == ch && deps.curRanges.isNotEmpty()) {
+                deps.jumpStartInCurrentChapter(g)
+            } else {
+                deps.reopenChapterAt(ch, g, 0)
+            }
+            return
         }
+        val offsetMs = starts?.getOrNull(idx) ?: 0
         playFromGroup(g, offsetMs, deps)
     }
 
@@ -348,26 +380,20 @@ class PlaybackController(scope: CoroutineScope) {
         val ch = deps.curCh
         if (ch < 0) return
 
-        // 播放器被停过 / 刚换章 / 要跳到 playBase 之前：重开本章，列表从该组开始
-        if (state.value.chapter != ch || group < base) {
+        // 播放器被停过 / 刚换章 / 目标组不在当前连续播放区间 [base, ready) 内：
+        // 必须重开本章把播放列表基址对齐到该组，否则 onGroupReady 会因 group != base+loaded 丢弃回调导致永久挂起。
+        if (state.value.chapter != ch || group !in base until ready) {
             deps.reopenChapterAt(ch, group, offsetMs)
             return
         }
 
         val bid = deps.bookId
         deps.scope.launch { deps.progress?.saveAudio(bid, ch, group) }
-        if (group < ready) {
-            deps.player?.seekInGroup(group - base, offsetMs.toLong())
-            deps.player?.play()
-            deps.ensureService()
-            update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
-            deps.reportStatus("正在播放")
-        } else {
-            pendingSeek = group to offsetMs
-            update { it.copy(phase = HearBookSession.PlaybackPhase.WaitingAudio) }
-            deps.reportStatus("正在生成音频，马上开始播放…")
-            deps.requestChapter(ch, AudioTaskManager.Prio.HIGH, group)
-        }
+        deps.player?.seekInGroup(group - base, offsetMs.toLong())
+        deps.player?.play()
+        deps.ensureService()
+        update { it.copy(phase = HearBookSession.PlaybackPhase.Playing) }
+        deps.reportStatus("正在播放")
     }
 
     fun resume(deps: ControlDeps) {

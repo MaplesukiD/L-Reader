@@ -58,7 +58,7 @@ data class BookMeta(
     val id: String,
     val name: String,
     /** 每组字数（首组之外） */
-    val groupSize: Int = 400,
+    val groupSize: Int = 100,
     /** 首组字数：与单次推理上限保持一致，保证首组 1 次推理直出 */
     val firstGroupSize: Int = HearBookTts.DEFAULT_FIRST_GROUP_SIZE,
     val parserV: Int = TxtParser.PARSER_VERSION,
@@ -106,6 +106,7 @@ data class ImportPreview(
     val encodingConfident: Boolean,
     val ruleSet: TxtParser.TocRuleGroup,
     val chapters: List<ImportPlanChapter>,
+    val acceptedLineIndices: Set<Int>? = null,
 )
 
 /**
@@ -497,7 +498,7 @@ class HearBookRepository(
         src: File,
         name: String,
         groupSize: Int,
-        firstGroupSize: Int = 80,
+        firstGroupSize: Int = HearBookTts.DEFAULT_FIRST_GROUP_SIZE,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
         val preview = previewImport(src)
@@ -533,7 +534,7 @@ class HearBookRepository(
     ): ImportPreview {
         val detected = detectCharset(src)
         val charset = detected.charset
-        val titles = withContext(Dispatchers.IO) {
+        val scan = withContext(Dispatchers.IO) {
             collectChapterTitles(src, charset, group)
         }
         return ImportPreview(
@@ -542,7 +543,8 @@ class HearBookRepository(
             encodingLabel = detected.label,
             encodingConfident = detected.confident,
             ruleSet = group,
-            chapters = titles.map { ImportPlanChapter(title = it) }.toMutableList(),
+            chapters = scan.titles.map { ImportPlanChapter(title = it) }.toMutableList(),
+            acceptedLineIndices = scan.acceptedLineIndices,
         )
     }
 
@@ -555,7 +557,7 @@ class HearBookRepository(
         preview: ImportPreview,
         name: String,
         groupSize: Int,
-        firstGroupSize: Int = 80,
+        firstGroupSize: Int = HearBookTts.DEFAULT_FIRST_GROUP_SIZE,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
         val charset = preview.encoding
@@ -598,8 +600,10 @@ class HearBookRepository(
             var curVolume = ""
             val buf = StringBuilder()
 
+            val acceptedLines = preview.acceptedLineIndices
             java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { reader ->
                 var first = true
+                var lineIdx = 0
                 while (true) {
                     coroutineContext.ensureActive()
                     val raw = reader.readLine() ?: break
@@ -608,9 +612,11 @@ class HearBookRepository(
                         line = line.trimStart('\uFEFF')
                         first = false
                     }
+                    val curIdx = lineIdx++
+                    val inAccepted = acceptedLines == null || curIdx in acceptedLines
                     // 卷行优先：卷名一定记下来；纯卷行不开章，
                     // "第X卷 第Y章"按章开；rest 不是章节（如"第一卷 星尘"）整行当章节标题
-                    val vol = TxtParser.parseVolume(line)
+                    val vol = if (inAccepted) TxtParser.parseVolume(line) else null
                     if (vol != null) {
                         if (buf.isNotEmpty()) {
                             assembler.accept(title, buf.toString(), curVolume)
@@ -621,7 +627,7 @@ class HearBookRepository(
                         else line
                         continue
                     }
-                    if (TxtParser.isChapterTitle(line, group)) {
+                    if (inAccepted && (acceptedLines != null || TxtParser.isChapterTitle(line, group))) {
                         if (buf.isNotEmpty()) {
                             assembler.accept(title, buf.toString(), curVolume)
                             buf.setLength(0)
@@ -676,27 +682,15 @@ class HearBookRepository(
         }
     }
 
-    /** 第一遍：只收集章节标题（不写库），给预览和进度分母用 */
+    /** 第一遍：流式扫描候选章节并做全局序号校准（不写库），给预览与提交共用 */
     private fun collectChapterTitles(
         src: File,
         charset: Charset,
         group: TxtParser.TocRuleGroup,
-    ): List<String> {
-        val out = ArrayList<String>(256)
+    ): TxtParser.TocScanResult =
         java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { r ->
-            var first = true
-            while (true) {
-                var line = r.readLine() ?: break
-                if (first) {
-                    line = line.trimStart('\uFEFF')
-                    first = false
-                }
-                line = line.trim()
-                if (TxtParser.isChapterTitle(line, group)) out.add(line)
-            }
+            TxtParser.scanChapters(r.lineSequence(), group)
         }
-        return out
-    }
 
     /**
      * 编码探测：BOM → juniversalchardet → 无 BOM 的 UTF-16 特征 → 严格 UTF-8 采样 → GBK 兜底。

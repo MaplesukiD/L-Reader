@@ -31,6 +31,7 @@ import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
 import com.github.maplesukid.lreader.hearbook.data.HearChapter
 import com.github.maplesukid.lreader.hearbook.audio.PlaybackController
+import com.github.maplesukid.lreader.hearbook.data.ChapterLoader
 import com.github.maplesukid.lreader.hearbook.data.ReplaceRule
 import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
 import com.github.maplesukid.lreader.hearbook.audio.SentenceStartsCache
@@ -276,9 +277,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         val bid = bookId
         if (ch < 0 || bid.isEmpty()) return
         scheduler.invalidate()
-        player?.pause()
-        player?.dropChapter(HearBookPlayer.keyOf(bid, ch))
-        player?.openChapter(HearBookPlayer.keyOf(bid, ch), emptyList(), playback.mediaMeta, 0, 0, group)
+        player?.resetChapterForJump(HearBookPlayer.keyOf(bid, ch), group, curRanges.size)
+        playback.resetSentence()
         playback.base = group
         playback.loaded = 0
         playback.ready = group
@@ -302,6 +302,20 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         if (bookId.isEmpty() || sig.isEmpty()) return false
         val bucket = HearBookRepository.bucketFor(sig)
         return AudioCodec.isReadable(r.resolvedGroupFile(bookId, chapter, group, bucket))
+    }
+
+    override fun scanGroupStarts(chapter: Int, group: Int): IntArray? {
+        val r = repo ?: return null
+        if (bookId.isEmpty() || sig.isEmpty() || chapter != curCh) return null
+        val rg = curRanges.getOrNull(group) ?: return null
+        val n = rg.last - rg.first + 1
+        if (n <= 0) return null
+        val bucket = HearBookRepository.bucketFor(sig)
+        val f = r.resolvedGroupFile(bookId, chapter, group, bucket)
+        if (!f.isFile || !f.extension.equals("wav", ignoreCase = true)) return null
+        val starts = com.github.maplesukid.lreader.hearbook.audio.WavUtils.scanSentenceStarts(f, n) ?: return null
+        playback.sampledStarts = playback.sampledStarts + (group to starts)
+        return starts
     }
 
     override fun requestChapter(ch: Int, prio: AudioTaskManager.Prio, startFrom: Int) {
@@ -477,10 +491,10 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
      * 并发安全靠 HearBookTts.synthesizeTo 的配置快照：一次合成自洽，
      * 中途切配置只影响之后开始的合成。
      */
-    fun sharedTtsFor(model: String, voice: Int, dialog: Int): HearBookTts? {
+    fun sharedTtsFor(model: String, voice: Int, dialog: Int = -1): HearBookTts? {
         val t = tts ?: return null
         if (!t.isReady) return null
-        if (model != ttsModel || voice != ttsVoice || dialog != dialogVoice) return null
+        if (model != ttsModel || voice != ttsVoice) return null
         return t
     }
 
@@ -562,14 +576,14 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     ): BookOpener.SigState {
         val t = tts ?: return BookOpener.SigState("", false)
         val skip = progress?.skipBrackets() ?: true
-        t.configure(ttsModel, ttsVoice, dialogVoice, skip)
+        t.configure(ttsModel, ttsVoice, skip)
         // 纯阅读模式不加载语音模型；开听书/播放时再按需加载
         val ready = hearOn && t.ensure()
         return BookOpener.SigState(
             sig = HearBookRepository.signature(
                 modelId = ttsModel,
                 voiceId = ttsVoice,
-                dialogVoiceId = dialogVoice,
+                dialogVoiceId = -1,
                 // 真实采样率纳入签名：引擎从 24k 换成 44.1k 时旧音频必须作废
                 sampleRate = t.sampleRate,
                 firstSize = first,
@@ -693,6 +707,35 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     fun playFromSentence(sentence: Int) {
         if (!hearOn) applyHearFlag(true)
         playback.playFromSentence(sentence, this)
+    }
+
+    /** 跨章选句直播（例如听书过程中滑到其他章并长按点「从此句朗读」） */
+    fun playFromChapterSentence(chapter: Int, sentence: Int) {
+        if (!hearOn) applyHearFlag(true)
+        if (chapter == curCh && curRanges.isNotEmpty()) {
+            playback.playFromSentence(sentence, this)
+            return
+        }
+        val r = repo ?: return
+        val bid = bookId
+        if (bid.isEmpty() || chapter < 0) return
+        scope.launch {
+            val chData = r.readChapter(bid, chapter) ?: return@launch
+            val parsed = ChapterLoader.parse(chData.title, chData.content, firstGroupSize, groupSize, replaceRules())
+            if (parsed.ranges.isEmpty()) return@launch
+            val safeSent = sentence.coerceIn(0, (parsed.sentences.size - 1).coerceAtLeast(0))
+            val g = TxtParser.groupIndexOf(parsed.ranges, safeSent)
+            val idxInGroup = safeSent - parsed.ranges[g].first
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                val onDisk = hasGroupOnDisk(chapter, g)
+                if (!onDisk || idxInGroup > 0) {
+                    playback.jumpTargetSentence = Triple(bid, chapter, safeSent)
+                } else {
+                    playback.jumpTargetSentence = null
+                }
+                opener.openChapter(chapter, g, 0, navigateToReader = true)
+            }
+        }
     }
 
     fun playFromGroup(group: Int, offsetMs: Int = 0) = playback.playFromGroup(group, offsetMs, this)

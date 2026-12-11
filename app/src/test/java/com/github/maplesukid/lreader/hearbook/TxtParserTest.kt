@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
 import com.github.maplesukid.lreader.hearbook.data.ReadingProgress
 import com.github.maplesukid.lreader.hearbook.data.TxtParser
 
@@ -134,11 +135,20 @@ class TxtParserTest {
     }
 
     @Test
-    fun dialogDetection() {
-        assertTrue(TxtParser.isDialog("“你来了。”"))
-        assertTrue(TxtParser.isDialog("  「嗯」"))
-        assertFalse(TxtParser.isDialog("他说道：“你来了。”"))
-        assertFalse(TxtParser.isDialog(""))
+    fun joinForSpeechInsertsCommaAfterUnpunctuatedLines() {
+        val sents = listOf("第一章 初遇", "他推门进去。", "里面漆黑一片")
+        assertEquals(
+            "第一章 初遇，他推门进去。里面漆黑一片",
+            TxtParser.joinForSpeech(sents, 0..2),
+        )
+    }
+
+    @Test
+    fun cleanForTtsNormalizesNovelPunctuation() {
+        assertEquals(
+            "他停住了，怎么回事…",
+            HearBookTts.cleanForTts("***他停住了——怎么回事……###"),
+        )
     }
 
     @Test
@@ -183,57 +193,6 @@ class TxtParserTest {
         assertEquals("abc12", TxtParser.spaceForFts("ABC12"))
         assertEquals("第 12 章", TxtParser.spaceForFts("第12章"))
         assertEquals("chapter 1 测 试", TxtParser.spaceForFts("Chapter 1 测试"))
-    }
-
-    @Test
-    fun splitRoleSegmentsSeparatesNarrationAndDialog() {
-        val segs = TxtParser.splitRoleSegments("他说：“你好。”然后走了。“再见。”")
-        assertEquals(
-            listOf(
-                TxtParser.RoleSeg("他说：", false),
-                TxtParser.RoleSeg("“你好。”", true),
-                TxtParser.RoleSeg("然后走了。", false),
-                TxtParser.RoleSeg("“再见。”", true),
-            ),
-            segs,
-        )
-    }
-
-    @Test
-    fun splitRoleSegmentsKeepsUnclosedQuote() {
-        // 引号没闭合就延续到末尾（跨句子的长对白不断）
-        val segs = TxtParser.splitRoleSegments("他说：“你好。")
-        assertEquals(2, segs.size)
-        assertEquals(false, segs[0].dialog)
-        assertEquals(true, segs[1].dialog)
-    }
-
-    @Test
-    fun splitRoleSegmentsHandlesAsciiQuotes() {
-        val segs = TxtParser.splitRoleSegments("He said \"hi\" and left.")
-        assertEquals(
-            listOf(
-                TxtParser.RoleSeg("He said ", false),
-                TxtParser.RoleSeg("\"hi\"", true),
-                TxtParser.RoleSeg(" and left.", false),
-            ),
-            segs,
-        )
-    }
-
-    @Test
-    fun sentenceDialogFlagsCarryAcrossSentences() {
-        // 长对白被切成两句，后半句开头没有引号也要认出来
-        val flags = TxtParser.sentenceDialogFlags(listOf("“第一句。", "第二句。”", "他走了。"))
-        assertEquals(listOf(true, true, false), flags.toList())
-    }
-
-    @Test
-    fun splitRangesBySpeakerKeepsOneVoicePerGroup() {
-        val sents = listOf("旁白一句。", "“对白一句。”", "“对白二句。”", "旁白二句。")
-        val ranges = listOf(0..3)
-        val out = TxtParser.splitRangesBySpeaker(ranges, sents)
-        assertEquals(listOf(0..0, 1..2, 3..3), out)
     }
 
     @Test
