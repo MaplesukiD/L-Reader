@@ -671,6 +671,7 @@ internal fun FocusListeningOverlay(
     chapterTitle: String,
     chapterIndex: Int,
     totalChapters: Int,
+    chapterProgressLabel: String = "第 ${chapterIndex + 1}/${totalChapters.coerceAtLeast(1)} 章",
     sentences: List<String>,
     activeSentence: Int,
     palette: ReadPalette,
@@ -775,7 +776,7 @@ internal fun FocusListeningOverlay(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "第 ${chapterIndex + 1}/${totalChapters.coerceAtLeast(1)} 章",
+                        chapterProgressLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.sub,
                     )

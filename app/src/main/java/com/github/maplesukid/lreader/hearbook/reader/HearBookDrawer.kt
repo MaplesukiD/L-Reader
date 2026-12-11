@@ -89,6 +89,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
 import com.github.maplesukid.lreader.hearbook.data.ReadingProgress
 
 /**
@@ -829,13 +830,17 @@ internal fun ReaderProgressBar(
 ) {
     var localScrub by remember { mutableStateOf<Float?>(null) }
     val frac = (localScrub ?: bookFraction).coerceIn(0f, 1f)
-    val curTitle = chapterTitles.getOrNull(chapter)?.let(::splitChapterTitle)
+    val catalog = remember(chapterTitles.size, chapterTitles.firstOrNull(), chapterTitles.lastOrNull()) {
+        if (chapterTitles.isEmpty()) null else ChapterCatalog.build(chapterTitles)
+    }
+    val curTitle = catalog?.displayTitle(chapter)
+        ?: chapterTitles.getOrNull(chapter)?.let(::splitChapterTitle)
         ?: "第 ${chapter + 1} 章"
     val scrubLabel = localScrub?.let { f ->
         if (chapterChars.isNotEmpty()) {
             val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, f)
-            val t = chapterTitles.getOrNull(ch)?.let(::splitChapterTitle)?.take(10).orEmpty()
-            "第${ch + 1}章 $t"
+            catalog?.displayTitle(ch)
+                ?: ("第${ch + 1}章 " + chapterTitles.getOrNull(ch)?.let(::splitChapterTitle)?.take(10).orEmpty())
         } else {
             "全书 ${(f * 100f).roundToInt()}%"
         }

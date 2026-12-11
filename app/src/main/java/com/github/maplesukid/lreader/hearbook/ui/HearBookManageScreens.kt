@@ -41,6 +41,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 import com.github.maplesukid.lreader.hearbook.audio.AudioCodec
+import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
 import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
@@ -53,6 +54,10 @@ import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 fun HearBookQueueScreen() {
     val vm: HearBookViewModel = viewModel()
     val tasks by vm.tasks.collectAsState()
+    val book by vm.book.collectAsState()
+    val catalog = remember(book?.id, book?.chapters?.size, book?.script) {
+        book?.let(ChapterCatalog::forBook)
+    }
 
     Column(Modifier.fillMaxSize()) {
         if (tasks.isEmpty()) {
@@ -66,7 +71,7 @@ fun HearBookQueueScreen() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "第 ${e.key + 1} 章",
+                            catalog?.displayTitle(e.key) ?: "第 ${e.key + 1} 章",
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.weight(1f)
                         )
@@ -124,19 +129,30 @@ private suspend fun scanAllAudio(repo: HearBookRepository): List<AudioItem> {
     for (m in repo.books()) {
         val bookDir = repo.bookDir(m.id)
         val dirs = bookDir.listFiles() ?: continue
+        var catalog: ChapterCatalog? = null
+        var catalogLoaded = false
         for (d in dirs) {
             if (!d.isDirectory || !d.name.startsWith("a")) continue
             val ch = d.name.removePrefix("a").toIntOrNull() ?: continue
             // 只统计分桶内的文件：桶外散文件是旧版本遗留，等池淘汰/清缓存时整章删掉
             val files = repo.bucketAudioFiles(m.id, ch)
             if (files.isEmpty()) continue
+            if (!catalogLoaded) {
+                catalogLoaded = true
+                catalog = repo.readMeta(m.id)?.let(ChapterCatalog::forBook)
+            }
+            val resolvedTitle = catalog?.displayTitle(ch)
+                ?: repo.chapterTitle(m.id, ch)?.let { raw ->
+                    val cleaned = ChapterCatalog.cleanTitle(raw)
+                    if (cleaned.isEmpty()) "第 ${ch + 1} 章" else "第 ${ch + 1} 章 $cleaned"
+                }
+                ?: "第 ${ch + 1} 章"
             out.add(
                 AudioItem(
                     bookId = m.id,
                     bookName = m.name,
                     chapter = ch,
-                    // books() 是轻量列表（不带章节索引），标题走单章查询
-                    title = repo.chapterTitle(m.id, ch) ?: "第 ${ch + 1} 章",
+                    title = resolvedTitle,
                     count = files.size,
                     bytes = files.sumOf { it.length() },
                 )
@@ -251,7 +267,7 @@ fun HearBookAudioScreen() {
                         Spacer(Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "第 ${item.chapter + 1} 章 · ${item.title}",
+                                item.title,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f),
                                 maxLines = 1,
@@ -270,7 +286,7 @@ fun HearBookAudioScreen() {
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.clickable {
                                     vm.playBookChapter(item.bookId, item.chapter)
-                                    tip = "开始播放《${item.bookName}》第 ${item.chapter + 1} 章"
+                                    tip = "开始播放《${item.bookName}》${item.title}"
                                 }
                             )
                             Text(
@@ -323,7 +339,7 @@ fun HearBookAudioScreen() {
         if (del != null) {
             HearConfirmDialog(
                 title = "删除这一章音频？",
-                message = "《${del.bookName}》第 ${del.chapter + 1} 章（${fmtSize(del.bytes)}）将被删除，下次听会重新生成。",
+                message = "《${del.bookName}》${del.title}（${fmtSize(del.bytes)}）将被删除，下次听会重新生成。",
                 confirmText = "删除",
                 onConfirm = {
                     pendingDelete = null
@@ -334,7 +350,7 @@ fun HearBookAudioScreen() {
                         }
                         vm.clearAudioState()
                         reload()
-                        tip = "已删除《${del.bookName}》第 ${del.chapter + 1} 章音频"
+                        tip = "已删除《${del.bookName}》${del.title} 音频"
                     }
                 },
                 onDismiss = { pendingDelete = null }

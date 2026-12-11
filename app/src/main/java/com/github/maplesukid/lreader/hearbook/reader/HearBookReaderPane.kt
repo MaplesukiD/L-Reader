@@ -164,6 +164,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
+import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
 import com.github.maplesukid.lreader.hearbook.data.ChapterContent
 import com.github.maplesukid.lreader.hearbook.data.ChapterLoader
 import com.github.maplesukid.lreader.hearbook.ui.FocusListeningOverlay
@@ -413,11 +414,16 @@ internal fun ReaderPane(
         for (sc in stream) vm.registerChapterSentences(sc.chapter, sc.sentences)
     }
 
+    val catalog = remember(bookMeta?.id, bookMeta?.chapters?.size, bookMeta?.script) {
+        bookMeta?.let(ChapterCatalog::forBook)
+    }
+
     /** 流 item 摊平：每章先一个标题 item，再是段落 item（key 带章号，跨章不冲突） */
-    val streamItems = remember(stream) {
+    val streamItems = remember(stream, catalog) {
         val out = ArrayList<StreamItem>(stream.sumOf { it.paras.size + 1 })
         for (sc in stream) {
-            out.add(StreamItem.Title(sc.chapter, splitChapterTitle(sc.title)))
+            val title = catalog?.displayTitle(sc.chapter) ?: splitChapterTitle(sc.title)
+            out.add(StreamItem.Title(sc.chapter, title))
             sc.paras.forEachIndexed { pi, r -> out.add(StreamItem.Para(sc.chapter, pi, r)) }
         }
         out
@@ -916,7 +922,7 @@ internal fun ReaderPane(
                     b.groupSize.takeIf { it > 0 } ?: 140,
                     rules,
                 )
-                val title = splitChapterTitle(parsed.title)
+                val title = catalog?.displayTitle(i) ?: splitChapterTitle(parsed.title)
                 val key = PagerCache.key(
                     i, parsed.sentences, parsed.paragraphs, fontSize, lineHeight, paraGap,
                     fontFamily, w.toInt(), h.toInt(), title,
@@ -941,8 +947,9 @@ internal fun ReaderPane(
         vm.bumpPageCount()
     }
     // 页头标题：跟随当前可见章（滚动模式下可能已经滚进下一章）
-    val headerTitle = remember(reader.chapter, streamChapter, reader.title, streamData, bookMeta) {
-        if (isPaged) splitChapterTitle(reader.title)
+    val headerTitle = remember(reader.chapter, streamChapter, reader.title, streamData, bookMeta, catalog) {
+        val curCh = if (isPaged) reader.chapter else streamChapter
+        catalog?.displayTitle(curCh) ?: if (isPaged) splitChapterTitle(reader.title)
         else {
             val t = streamData?.title
                 ?: bookMeta?.chapters?.getOrNull(streamChapter)?.title
@@ -1637,13 +1644,18 @@ internal fun ReaderPane(
                 focusFromStream != null -> focusFromStream.sentences
                 else -> fp?.sentences ?: emptyList()
             }
-            val focusTitle = when {
+            val focusTitle = catalog?.displayTitle(focusChapter) ?: when {
                 focusFromReader -> splitChapterTitle(reader.title)
                 focusFromStream != null -> splitChapterTitle(focusFromStream.title)
                 fp != null -> splitChapterTitle(fp.title)
                 else -> bookMeta?.chapters?.getOrNull(focusChapter)?.title?.let(::splitChapterTitle)
                     ?: headerTitle
             }
+            val focusProgressLabel = catalog?.let { cat ->
+                val (bNo, bTotal) = cat.bodyProgress(focusChapter)
+                if (bNo > 0) "正文 $bNo/${bTotal.coerceAtLeast(1)} 章"
+                else "${cat.displayTitle(focusChapter)} · 正文共 ${bTotal.coerceAtLeast(1)} 章"
+            } ?: "第 ${focusChapter + 1}/${totalChapters.coerceAtLeast(1)} 章"
             val focusGroupRange = if (focusFromReader) {
                 reader.groups.getOrNull(play.curGroup)
             } else {
@@ -1660,6 +1672,7 @@ internal fun ReaderPane(
                 chapterTitle = focusTitle,
                 chapterIndex = focusChapter,
                 totalChapters = totalChapters,
+                chapterProgressLabel = focusProgressLabel,
                 sentences = focusSentences,
                 activeSentence = activeFocusSent,
                 palette = palette,

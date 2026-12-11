@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
+import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
 import com.github.maplesukid.lreader.hearbook.data.ChapterMeta
 import com.github.maplesukid.lreader.hearbook.data.HearAnnotation
 import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
@@ -186,10 +187,18 @@ internal fun ChapterPane(
         chapterPercents = progress.chapterPercents(book.id, book.chapters.size)
     }
 
+    val catalog = remember(book.id, book.chapters.size, book.script) {
+        ChapterCatalog.forBook(book)
+    }
+
     Column(Modifier.fillMaxSize()) {
         HearTopBar(
             title = book.name,
-            subtitle = "共 ${book.chapters.size} 章",
+            subtitle = if (catalog.bodyCount != book.chapters.size) {
+                "正文 ${catalog.bodyCount} 章 · 共 ${book.chapters.size} 节"
+            } else {
+                "共 ${book.chapters.size} 章"
+            },
             onBack = onBack,
             actions = {
                 if (hearMode) {
@@ -247,7 +256,7 @@ internal fun ChapterPane(
 
         if (tab == 0 && textProgress != null && !selectMode) {
             val chIdx = textProgress.first
-            val chTitle = book.chapters.getOrNull(chIdx)?.title.orEmpty()
+            val chTitle = catalog.displayTitle(chIdx)
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                 shape = RoundedCornerShape(10.dp),
@@ -270,8 +279,7 @@ internal fun ChapterPane(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (chTitle.isNotBlank()) "继续阅读 · $chTitle"
-                        else "继续阅读 · 第 ${chIdx + 1} 章",
+                        "继续阅读 · $chTitle",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -348,7 +356,7 @@ internal fun ChapterPane(
                                     }
                             ) {
                                 Text(
-                                    "第 ${an.chapter + 1} 章 · 第${an.startParagraph + 1}段",
+                                    "${catalog.displayTitle(an.chapter)} · 第${an.startParagraph + 1}段",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -466,7 +474,7 @@ internal fun ChapterPane(
                                     .padding(vertical = 2.dp),
                             ) {
                                 Text(
-                                    "第 ${bm.chapter + 1} 章",
+                                    catalog.displayTitle(bm.chapter),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -531,9 +539,12 @@ internal fun ChapterPane(
         var collapsed by remember(book.id) { mutableStateOf(setOf<String>()) }
         // 章名搜索：过滤 + 高亮 + 自动定位首个。搜索时平铺，不分组
         val trimmedQuery = titleQuery.trim()
-        val filtered: List<ChapterMeta>? = remember(book.chapters, trimmedQuery) {
+        val filtered: List<ChapterMeta>? = remember(book.chapters, catalog, trimmedQuery) {
             if (trimmedQuery.isEmpty()) null
-            else book.chapters.filter { it.title.contains(trimmedQuery, ignoreCase = true) }
+            else book.chapters.filter {
+                it.title.contains(trimmedQuery, ignoreCase = true) ||
+                    catalog.displayTitle(it.index).contains(trimmedQuery, ignoreCase = true)
+            }
         }
         LaunchedEffect(filtered) {
             if (!filtered.isNullOrEmpty()) runCatching { chapterListState.scrollToItem(0) }
@@ -607,8 +618,7 @@ internal fun ChapterPane(
 
                             ChapterRow(
                                 index = c.index + 1,
-                                // 编号与章节名之间空一格，和阅读页页头一致
-                                title = splitChapterTitle(c.title),
+                                title = catalog.displayTitle(c.index),
                                 state = state,
                                 done = done,
                                 total = total,

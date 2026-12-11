@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.lreader.compose.settings.OtherSettingsScreen
@@ -238,8 +239,10 @@ fun MainPager() {
                 val activeCh = playState.chapter.takeIf { it >= 0 }
                     ?: (route as? HearBookViewModel.ReaderUiState.Reading)?.chapter
                     ?: 0
-                val chapterTitle = openBookId?.chapters?.getOrNull(activeCh)?.title
-                    ?: "第 ${activeCh + 1} 章"
+                val pillCatalog = remember(openBookId?.id, openBookId?.chapters?.size, openBookId?.script) {
+                    openBookId?.let(ChapterCatalog::forBook)
+                }
+                val chapterTitle = pillCatalog?.displayTitle(activeCh) ?: "第 ${activeCh + 1} 章"
                 val bookTitle = openBookId?.name.orEmpty()
                 val bottomExtra = when {
                     subPage == SettingsSubPage.NONE && !hideBottomBar -> 70.dp

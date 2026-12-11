@@ -38,6 +38,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import com.github.maplesukid.lreader.hearbook.data.BookMeta
+import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
 import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
 
@@ -114,14 +115,13 @@ fun HearBookSearchDialog(
             // 索引是按句建的，直接给出 (章, 句)；snippet 自带命中位置。
             // 索引建在原文上，repo 内部已用原文/转换两种写法各查一遍；
             // 这里只把展示用的标题与片段转成当前简繁。
-            val titleOf = book.chapters.associate { it.index to it.title }
+            val catalog = ChapterCatalog.forBook(book)
             for (hit in repo.searchFts(book.id, q, 200)) {
                 coroutineContext.ensureActive()
-                val rawTitle = titleOf[hit.chapter] ?: "第 ${hit.chapter + 1} 章"
                 out.add(
                     SearchHit(
                         chapter = hit.chapter,
-                        chapterTitle = ScriptConverter.convert(rawTitle, book.script),
+                        chapterTitle = catalog.displayTitle(hit.chapter),
                         sentence = hit.sentence,
                         snippet = ScriptConverter.convert(hit.snippet.take(80), book.script),
                     )
@@ -204,7 +204,7 @@ fun HearBookSearchDialog(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "第 ${h.chapter + 1} 章 · ${h.chapterTitle}",
+                                    h.chapterTitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
