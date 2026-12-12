@@ -37,12 +37,18 @@ import com.github.maplesukid.lreader.core.usecase.ObserveAnnotationsUseCase
 import com.github.maplesukid.lreader.core.usecase.ObserveBookmarksUseCase
 import com.github.maplesukid.lreader.core.usecase.ObserveChaptersUseCase
 import com.github.maplesukid.lreader.core.usecase.ObserveReaderAppearanceUseCase
+import com.github.maplesukid.lreader.core.usecase.ObserveReadingStatsUseCase
 import com.github.maplesukid.lreader.core.usecase.ObserveReplaceRulesUseCase
 import com.github.maplesukid.lreader.core.usecase.ObserveSettingsUseCase
 import com.github.maplesukid.lreader.core.usecase.ObserveShelfUseCase
 import com.github.maplesukid.lreader.core.usecase.ObserveThemeUseCase
 import com.github.maplesukid.lreader.core.usecase.OpenBookUseCase
 import com.github.maplesukid.lreader.core.usecase.PreviewImportUseCase
+import com.github.maplesukid.lreader.core.usecase.RecordListeningSecondsUseCase
+import com.github.maplesukid.lreader.core.usecase.RecordReadingSecondsUseCase
+import com.github.maplesukid.lreader.core.usecase.LoadBookCoverUseCase
+import com.github.maplesukid.lreader.core.usecase.SaveBookCoverUseCase
+import com.github.maplesukid.lreader.core.usecase.DeleteBookCoverUseCase
 import com.github.maplesukid.lreader.core.usecase.RestoreProgressUseCase
 import com.github.maplesukid.lreader.core.usecase.SaveListeningProgressUseCase
 import com.github.maplesukid.lreader.core.usecase.SaveReadingProgressUseCase
@@ -98,6 +104,12 @@ class AppGraph(context: Context) {
     val addBookmark = AddBookmarkUseCase(data.bookmarks)
     val deleteBookmark = DeleteBookmarkUseCase(data.bookmarks)
     val observeReplaceRules = ObserveReplaceRulesUseCase(data.replaceRules)
+    val observeReadingStats = ObserveReadingStatsUseCase(data.readingStats)
+    val recordReadingSeconds = RecordReadingSecondsUseCase(data.readingStats)
+    val recordListeningSeconds = RecordListeningSecondsUseCase(data.readingStats)
+    val loadBookCover = LoadBookCoverUseCase(data.covers)
+    val saveBookCover = SaveBookCoverUseCase(data.covers)
+    val deleteBookCover = DeleteBookCoverUseCase(data.covers)
     val saveReplaceRule = SaveReplaceRuleUseCase(data.replaceRules)
     val deleteReplaceRule = DeleteReplaceRuleUseCase(data.replaceRules)
 

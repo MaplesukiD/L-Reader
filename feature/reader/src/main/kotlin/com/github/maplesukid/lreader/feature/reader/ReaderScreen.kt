@@ -5,9 +5,12 @@
 
 package com.github.maplesukid.lreader.feature.reader
 
+import android.content.Intent
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.magnifier
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -57,23 +61,32 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.maplesukid.lreader.core.model.annotation.Annotation
+import com.github.maplesukid.lreader.core.model.stats.ReadingStats
+import com.github.maplesukid.lreader.core.text.ChapterCatalog
 import com.github.maplesukid.lreader.core.text.Pagination
 import com.github.maplesukid.lreader.core.text.RangeMath
 import com.github.maplesukid.lreader.core.text.RangeMath.Pos
+import com.github.maplesukid.lreader.core.ui.input.VolumeKeyDispatcher
 import com.github.maplesukid.lreader.core.usecase.SearchBookUseCase
 import com.github.maplesukid.lreader.feature.reader.background.ReaderBackgroundSurface
 import com.github.maplesukid.lreader.core.ui.text.ReaderFonts
 import com.github.maplesukid.lreader.core.model.settings.PageMode
+import com.github.maplesukid.lreader.feature.reader.drawer.ReaderDrawer
+import com.github.maplesukid.lreader.feature.reader.drawer.ReaderDrawerActions
+import com.github.maplesukid.lreader.feature.reader.drawer.ReaderDrawerModel
+import com.github.maplesukid.lreader.feature.reader.paging.ExactPagination
 import com.github.maplesukid.lreader.feature.reader.paging.SimulationCurlController
 import com.github.maplesukid.lreader.feature.reader.paging.SimulationCurlPaths
 import com.github.maplesukid.lreader.feature.reader.paging.drawSimulationCurl
@@ -110,13 +123,41 @@ fun ReaderScreen(
     onBookmarkSelection: () -> Unit,
     onRemoveBookmark: (Long) -> Unit,
     onRemoveAnnotation: (Long) -> Unit,
+    stats: ReadingStats? = null,
+    onRecordReadingSeconds: suspend (Int) -> Unit = {},
+    onSetFontSize: (Int) -> Unit = {},
+    onSetLineHeight: (Int) -> Unit = {},
+    onSetParagraphGap: (Int) -> Unit = {},
+    onSetPageMode: (Int) -> Unit = {},
+    onSetThemeIndex: (Int) -> Unit = {},
+    onSetBrightness: (Int) -> Unit = {},
+    onSetOrientation: (Int) -> Unit = {},
+    onSetFullscreen: (Boolean) -> Unit = {},
+    onSetVolumeKeys: (Boolean) -> Unit = {},
+    onSpeed: (Float) -> Unit = {},
+    onSleepMinutes: (Int) -> Unit = {},
+    onSleepChapterEnd: () -> Unit = {},
+    onSleepGroupEnd: () -> Unit = {},
+    onOpenListen: () -> Unit = {},
+    onPlayFromSelection: () -> Unit = {},
+    onSelectAllSelection: () -> Unit = {},
+    onShareSelection: ((String) -> Unit)? = null,
 ) {
     val appearance = state.appearance
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val context = LocalContext.current
 
     val paletteBg = MaterialTheme.colorScheme.background
     val textColor = MaterialTheme.colorScheme.onBackground
+    val catalog = remember(state.chapters) {
+        ChapterCatalog.build(state.chapters.map { it.title })
+    }
+    val displayChapterTitle = if (state.chapters.isNotEmpty()) {
+        catalog.displayTitle(state.chapterIndex)
+    } else {
+        state.chapterTitle
+    }
     val isNight = paletteBg.luminance() < 0.5f
     val accent = MaterialTheme.colorScheme.primary
     val followColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.24f)
@@ -134,8 +175,37 @@ fun ReaderScreen(
     val targetChars = remember(appearance.fontSize, appearance.lineHeight) {
         Pagination.targetCharsFor(appearance.fontSize, appearance.lineHeight)
     }
-    val pages = remember(state.paragraphTexts, targetChars) {
-        Pagination.pages(state.paragraphTexts, targetChars)
+    val measurer = rememberTextMeasurer()
+    var viewportWidthPx by remember { mutableStateOf(0) }
+    var viewportHeightPx by remember { mutableStateOf(0) }
+    val pages = remember(
+        state.chapterIndex,
+        state.paragraphTexts,
+        appearance.fontSize,
+        appearance.lineHeight,
+        appearance.paragraphGap,
+        appearance.fontFamily,
+        appearance.fontPath,
+        viewportWidthPx,
+        viewportHeightPx,
+        targetChars,
+    ) {
+        val hPadPx = with(density) { 40.dp.toPx() }.toInt()
+        val vPadPx = with(density) { 32.dp.toPx() }.toInt()
+        val gapPx = with(density) { appearance.paragraphGap.dp.toPx() }
+        val w = (viewportWidthPx - hPadPx).coerceAtLeast(0)
+        val h = (viewportHeightPx - vPadPx).coerceAtLeast(0)
+        val key = "${state.chapterIndex}|${state.paragraphTexts.size}|${appearance.fontSize}|${appearance.lineHeight}|${appearance.paragraphGap}|${appearance.fontFamily}|${appearance.fontPath}|$w|$h"
+        ExactPagination.paginate(
+            cacheKey = key,
+            paragraphTexts = state.paragraphTexts,
+            measurer = measurer,
+            style = bodyStyle,
+            widthPx = w,
+            heightPx = h,
+            blockGapPx = gapPx,
+            fallbackTargetChars = targetChars,
+        )
     }
     val pageStarts = remember(pages, state.paragraphTexts) {
         pages.map { indexes ->
@@ -151,13 +221,53 @@ fun ReaderScreen(
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showBookmarks by rememberSaveable { mutableStateOf(false) }
     var showAnnotations by rememberSaveable { mutableStateOf(false) }
+    var showDrawer by rememberSaveable { mutableStateOf(false) }
     var chromeVisible by rememberSaveable { mutableStateOf(true) }
+
+    ReaderWindowEffects(
+        brightness = appearance.brightness,
+        orientation = appearance.orientation,
+        fullscreen = appearance.fullscreen,
+        nightMode = isNight,
+    )
+
+    // 阅读时长统计：每 10 秒落盘一次
+    LaunchedEffect(state.loading, state.error, state.chapterIndex) {
+        if (state.loading || state.error != null) return@LaunchedEffect
+        while (true) {
+            delay(10_000L)
+            onRecordReadingSeconds(10)
+        }
+    }
 
     val paged = appearance.readMode == 1
     val pageMode = PageMode.of(appearance.pageMode)
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
     val listState = rememberLazyListState()
     val layouts = remember { mutableStateMapOf<Int, BlockLayout>() }
+
+    // 打开章节时恢复到上次阅读段落/页码
+    LaunchedEffect(state.chapterIndex, state.paragraphTexts, paged, pages.size) {
+        if (state.paragraphTexts.isEmpty() || state.initialCharOffset <= 0) return@LaunchedEffect
+        var acc = 0
+        var targetPara = 0
+        for (i in state.paragraphTexts.indices) {
+            val len = state.paragraphTexts[i].length
+            if (acc + len >= state.initialCharOffset) {
+                targetPara = i
+                break
+            }
+            acc += len
+        }
+        if (paged) {
+            val targetPage = pages.indexOfFirst { targetPara in it }.coerceAtLeast(0)
+            if (targetPage > 0 && targetPage != pagerState.currentPage) {
+                pagerState.scrollToPage(targetPage)
+            }
+        } else if (targetPara > 0) {
+            runCatching { listState.scrollToItem(targetPara) }
+        }
+    }
 
     val selection = state.selection
     val selectionRanges = remember(selection, state.paragraphs, state.sentences) {
@@ -213,6 +323,10 @@ fun ReaderScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val screenW = with(density) { maxWidth.toPx() }
         val screenH = with(density) { maxHeight.toPx() }
+        if (viewportWidthPx != screenW.toInt() || viewportHeightPx != screenH.toInt()) {
+            viewportWidthPx = screenW.toInt()
+            viewportHeightPx = screenH.toInt()
+        }
         val curlCtrl = remember(pagerState, pageMode) {
             SimulationCurlController(
                 pagerState = pagerState,
@@ -239,11 +353,27 @@ fun ReaderScreen(
         }
 
         val tapZone: (Float) -> Unit = { fraction ->
-            when {
-                fraction < 0.3f -> turnPage(-1)
-                fraction > 0.7f -> turnPage(1)
-                else -> chromeVisible = !chromeVisible
+            if (showDrawer) {
+                showDrawer = false
+            } else {
+                when {
+                    fraction < 0.3f -> turnPage(-1)
+                    fraction > 0.7f -> turnPage(1)
+                    else -> chromeVisible = !chromeVisible
+                }
             }
+        }
+
+        DisposableEffect(paged, appearance.volumeKeys, state.playing, pages.size) {
+            if (paged && appearance.volumeKeys && !state.playing) {
+                VolumeKeyDispatcher.register { delta ->
+                    turnPage(delta)
+                    true
+                }
+            } else {
+                VolumeKeyDispatcher.unregister()
+            }
+            onDispose { VolumeKeyDispatcher.unregister() }
         }
 
         Scaffold(
@@ -254,8 +384,8 @@ fun ReaderScreen(
                         title = {
                             Column {
                                 Text(state.bookTitle, maxLines = 1)
-                                if (state.chapterTitle.isNotBlank()) {
-                                    Text(state.chapterTitle, style = MaterialTheme.typography.labelMedium)
+                                if (displayChapterTitle.isNotBlank()) {
+                                    Text(displayChapterTitle, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         },
@@ -280,12 +410,19 @@ fun ReaderScreen(
                             TextButton(onClick = onPreviousChapter) { Text("上一章") }
                             TextButton(onClick = onTogglePlay) { Text(if (state.playing) "暂停" else "播放") }
                             TextButton(onClick = onNextChapter) { Text("下一章") }
+                            TextButton(onClick = { showDrawer = !showDrawer }) { Text("设置") }
                         }
                     }
                 }
             },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            var magnifierCenter by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Unspecified) }
+            val magnifierMod = if (Build.VERSION.SDK_INT >= 28 && magnifierCenter != androidx.compose.ui.geometry.Offset.Unspecified) {
+                Modifier.magnifier(sourceCenter = { magnifierCenter }, zoom = 1.45f)
+            } else {
+                Modifier
+            }
+            Box(Modifier.fillMaxSize().padding(padding).then(magnifierMod)) {
                 ReaderBackgroundSurface(
                     bgColor = paletteBg,
                     bgTexture = appearance.backgroundTexture,
@@ -415,6 +552,16 @@ fun ReaderScreen(
                                 onTap = { chromeVisible = !chromeVisible },
                             )
                         }
+                        if (state.chapterIndex + 1 < state.chapters.size) {
+                            item(key = "next-ch-footer") {
+                                TextButton(
+                                    onClick = onNextChapter,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                ) {
+                                    Text("继续阅读下一章 · ${catalog.displayTitle(state.chapterIndex + 1)}")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -428,18 +575,106 @@ fun ReaderScreen(
                         handleColor = accent,
                         modifier = Modifier.fillMaxSize(),
                         onDragHandle = onDragSelection,
+                        onMagnifierCenter = { magnifierCenter = it },
                         onDismiss = onClearSelection,
                     )
                     SelectionActionBar(
                         charCount = selectedCount,
                         modifier = Modifier.align(Alignment.BottomCenter),
+                        showPlay = state.sentences.isNotEmpty(),
                         onUnderline = onUnderlineSelection,
                         onCopy = {
                             onCopySelection(selectedText)
                             onClearSelection()
                         },
                         onBookmark = onBookmarkSelection,
+                        onSelectAll = onSelectAllSelection,
+                        onShare = {
+                            val text = selectedText
+                            if (text.isNotBlank()) {
+                                if (onShareSelection != null) {
+                                    onShareSelection(text)
+                                } else {
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(send, "分享选区"))
+                                    }
+                                }
+                            }
+                            onClearSelection()
+                        },
+                        onPlayFrom = onPlayFromSelection,
                         onCancel = onClearSelection,
+                    )
+                }
+
+                if (showDrawer) {
+                    val pageCount = pages.size.coerceAtLeast(1)
+                    val curPage = if (paged) pagerState.currentPage.coerceIn(0, pageCount - 1) else 0
+                    val pct = if (paged) {
+                        ((curPage + 1) * 100 / pageCount).coerceIn(0, 100)
+                    } else {
+                        val totalP = state.paragraphTexts.size.coerceAtLeast(1)
+                        ((listState.firstVisibleItemIndex + 1) * 100 / totalP).coerceIn(0, 100)
+                    }
+                    ReaderDrawer(
+                        model = ReaderDrawerModel(
+                            appearance = appearance,
+                            pageIndex = curPage,
+                            pageCount = pageCount,
+                            chapterPercent = pct,
+                            chapters = state.chapters,
+                            chapterIndex = state.chapterIndex,
+                            bookmarkCount = state.bookmarks.size,
+                            annotationCount = state.annotations.size,
+                            stats = stats,
+                            playing = state.playing,
+                            speed = state.speed,
+                            chromeVisible = chromeVisible,
+                        ),
+                        actions = ReaderDrawerActions(
+                            onSeekPage = { p ->
+                                if (paged) scope.launch { pagerState.scrollToPage(p.coerceIn(0, pageCount - 1)) }
+                            },
+                            onTogglePlay = onTogglePlay,
+                            onPreviousChapter = onPreviousChapter,
+                            onNextChapter = onNextChapter,
+                            onSpeed = onSpeed,
+                            onSleepMinutes = onSleepMinutes,
+                            onSleepChapterEnd = onSleepChapterEnd,
+                            onSleepGroupEnd = onSleepGroupEnd,
+                            onOpenListen = onOpenListen,
+                            onFontSize = onSetFontSize,
+                            onLineHeight = onSetLineHeight,
+                            onParagraphGap = onSetParagraphGap,
+                            onPageMode = onSetPageMode,
+                            onThemeIndex = onSetThemeIndex,
+                            onBrightness = onSetBrightness,
+                            onOrientation = onSetOrientation,
+                            onFullscreen = onSetFullscreen,
+                            onVolumeKeys = onSetVolumeKeys,
+                            onOpenChapter = { idx ->
+                                showDrawer = false
+                                onChapterSelected(idx)
+                            },
+                            onOpenBookmarks = {
+                                showDrawer = false
+                                showBookmarks = true
+                            },
+                            onOpenAnnotations = {
+                                showDrawer = false
+                                showAnnotations = true
+                            },
+                            onClose = { showDrawer = false },
+                            onImmersive = {
+                                showDrawer = false
+                                chromeVisible = !chromeVisible
+                            },
+                        ),
+                        modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
             }
@@ -459,7 +694,7 @@ fun ReaderScreen(
                             onChapterSelected(chapter.index)
                         },
                     ) {
-                        Text("${chapter.index + 1}. ${chapter.title}")
+                        Text(catalog.displayTitle(chapter.index))
                     }
                 }
             }
@@ -475,7 +710,8 @@ fun ReaderScreen(
                     items(state.bookmarks) { mark ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { showBookmarks = false; onChapterSelected(mark.chapterIndex) }) {
-                                Text(mark.snippet.ifBlank { "第 ${mark.chapterIndex + 1} 章" })
+                                val chLabel = catalog.displayTitle(mark.chapterIndex)
+                                Text(if (mark.snippet.isBlank()) chLabel else "$chLabel · ${mark.snippet}")
                             }
                             TextButton(onClick = { onRemoveBookmark(mark.id) }) { Text("删除") }
                         }
@@ -507,6 +743,7 @@ fun ReaderScreen(
     if (showSearch) {
         SearchDialog(
             results = state.searchResults,
+            catalog = catalog,
             onSearch = onSearch,
             onDismiss = { showSearch = false },
             onSelect = { hit ->
@@ -680,6 +917,7 @@ private fun annotationParagraphRanges(
 @Composable
 private fun SearchDialog(
     results: List<SearchBookUseCase.Hit>,
+    catalog: ChapterCatalog,
     onSearch: (String) -> Unit,
     onDismiss: () -> Unit,
     onSelect: (SearchBookUseCase.Hit) -> Unit,
@@ -703,7 +941,7 @@ private fun SearchDialog(
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
                     items(results.take(20)) { hit ->
                         TextButton(onClick = { onSelect(hit) }) {
-                            Text("第 ${hit.chapterIndex + 1} 章 · ${hit.snippet}", textAlign = TextAlign.Start)
+                            Text("${catalog.displayTitle(hit.chapterIndex)} · ${hit.snippet}", textAlign = TextAlign.Start)
                         }
                     }
                 }

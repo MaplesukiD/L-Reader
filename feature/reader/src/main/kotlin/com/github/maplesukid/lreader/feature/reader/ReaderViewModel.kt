@@ -24,6 +24,7 @@ import com.github.maplesukid.lreader.core.usecase.OpenBookUseCase
 import com.github.maplesukid.lreader.core.usecase.RestoreProgressUseCase
 import com.github.maplesukid.lreader.core.usecase.SaveReadingProgressUseCase
 import com.github.maplesukid.lreader.core.usecase.SearchBookUseCase
+import com.github.maplesukid.lreader.core.usecase.SettingsCommands
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,9 +43,11 @@ data class ReaderUiState(
     val bookmarks: List<Bookmark> = emptyList(),
     val annotations: List<Annotation> = emptyList(),
     val chapterIndex: Int = 0,
+    val initialCharOffset: Int = 0,
     val appearance: ReaderAppearance = ReaderAppearance(),
     val selection: Selection? = null,
     val playing: Boolean = false,
+    val speed: Float = 1f,
     val loading: Boolean = false,
     val error: String? = null,
 ) {
@@ -71,6 +74,7 @@ class ReaderViewModel(
     private val addAnnotationUseCase: AddAnnotationUseCase,
     private val deleteAnnotationUseCase: DeleteAnnotationUseCase,
     appearance: Flow<ReaderAppearance>,
+    private val settingsCommands: SettingsCommands,
     private val onChapterLoaded: (ReaderState, BookSummary?) -> Unit,
 ) : ViewModel() {
 
@@ -92,6 +96,7 @@ class ReaderViewModel(
                     it.copy(
                         chapterTitle = state.title,
                         chapterIndex = state.chapter,
+                        initialCharOffset = state.charOffset,
                         sentences = state.sentences,
                         paragraphs = paragraphs,
                         paragraphTexts = paragraphs.map { range ->
@@ -187,6 +192,25 @@ class ReaderViewModel(
 
     fun clearSelection() = _ui.update { it.copy(selection = null) }
 
+    fun selectAll() {
+        val ui = _ui.value
+        val lastPara = ui.paragraphs.lastIndex
+        if (lastPara < 0) return
+        val lastLen = ui.paragraphTexts.getOrElse(lastPara) { "" }.length
+        val endOffset = (lastLen - 1).coerceAtLeast(0)
+        _ui.update {
+            it.copy(
+                selection = ReaderUiState.Selection(
+                    start = RangeMath.Pos(0, 0),
+                    end = RangeMath.Pos(lastPara, endOffset),
+                ),
+            )
+        }
+    }
+
+    /** 选区起点所在的句子下标（用于“从此句朗读”）。 */
+    fun firstSelectedSentence(): Int? = selectionRange()?.startSentence
+
     /** 选区 → 持久化区间；无选区返回 null。 */
     fun selectionRange(): TextRange? {
         val ui = _ui.value
@@ -269,6 +293,48 @@ class ReaderViewModel(
             val hits = runCatching { searchBook.hits(bookId, query) }.getOrDefault(emptyList())
             _ui.update { it.copy(searchResults = hits) }
         }
+    }
+
+    // ---- 抽屉里的快捷设置 ----
+
+    fun setFontSize(value: Int) {
+        viewModelScope.launch { settingsCommands.setFontSize(value) }
+    }
+
+    fun setLineHeight(value: Int) {
+        viewModelScope.launch { settingsCommands.setLineHeight(value) }
+    }
+
+    fun setParagraphGap(value: Int) {
+        viewModelScope.launch { settingsCommands.setParagraphGap(value) }
+    }
+
+    fun setPageMode(value: Int) {
+        viewModelScope.launch { settingsCommands.setPageMode(value) }
+    }
+
+    fun setReadMode(value: Int) {
+        viewModelScope.launch { settingsCommands.setReadMode(value) }
+    }
+
+    fun setThemeIndex(value: Int) {
+        viewModelScope.launch { settingsCommands.setThemeIndex(value) }
+    }
+
+    fun setBrightness(value: Int) {
+        viewModelScope.launch { settingsCommands.setBrightness(value) }
+    }
+
+    fun setOrientation(value: Int) {
+        viewModelScope.launch { settingsCommands.setOrientation(value) }
+    }
+
+    fun setFullscreen(value: Boolean) {
+        viewModelScope.launch { settingsCommands.setFullscreen(value) }
+    }
+
+    fun setVolumeKeys(value: Boolean) {
+        viewModelScope.launch { settingsCommands.setVolumeKeys(value) }
     }
 
     fun previousChapter() {

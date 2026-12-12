@@ -43,5 +43,12 @@ data class ReaderAppearance(
     val readMode: Int = 0,
     val autoPage: Boolean = false,
     val autoPageSeconds: Int = 30,
+    /** 亮度百分比 1..100；-1 = 跟随系统。 */
+    val brightness: Int = -1,
+    /** 0 跟随系统 / 1 竖屏 / 2 横屏。 */
+    val orientation: Int = 0,
+    val fullscreen: Boolean = false,
+    val volumeKeys: Boolean = true,
+    val themeIndex: Int = 1,
 )
 

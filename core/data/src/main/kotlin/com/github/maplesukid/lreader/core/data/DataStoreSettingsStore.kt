@@ -50,6 +50,10 @@ class DataStoreSettingsStore(
             autoPage = p[K_AUTO_PAGE] ?: false,
             autoPageSeconds = p[K_AUTO_PAGE_SEC] ?: 30,
             autoScrollSpeed = p[K_AUTO_SCROLL_SPEED] ?: 1f,
+            brightness = p[K_BRIGHTNESS] ?: -1,
+            orientation = p[K_ORIENTATION] ?: 0,
+            fullscreen = p[K_FULLSCREEN] ?: false,
+            volumeKeys = p[K_VOLUME_KEYS] ?: true,
         )
     }.stateIn(scope, SharingStarted.Eagerly, ReaderPreferences())
 
@@ -91,6 +95,10 @@ class DataStoreSettingsStore(
             p[K_AUTO_PAGE] = next.autoPage
             p[K_AUTO_PAGE_SEC] = next.autoPageSeconds
             p[K_AUTO_SCROLL_SPEED] = next.autoScrollSpeed
+            p[K_BRIGHTNESS] = next.brightness
+            p[K_ORIENTATION] = next.orientation
+            p[K_FULLSCREEN] = next.fullscreen
+            p[K_VOLUME_KEYS] = next.volumeKeys
         }
     }
 
@@ -132,6 +140,10 @@ class DataStoreSettingsStore(
         val K_AUTO_PAGE = booleanPreferencesKey("auto_page")
         val K_AUTO_PAGE_SEC = intPreferencesKey("auto_page_sec")
         val K_AUTO_SCROLL_SPEED = floatPreferencesKey("auto_scroll_speed")
+        val K_BRIGHTNESS = intPreferencesKey("read_brightness")
+        val K_ORIENTATION = intPreferencesKey("read_orientation")
+        val K_FULLSCREEN = booleanPreferencesKey("read_fullscreen")
+        val K_VOLUME_KEYS = booleanPreferencesKey("read_volume_keys")
         val K_SPEED = floatPreferencesKey("speed")
         val K_SKIP_BRACKETS = booleanPreferencesKey("skip_brackets")
         val K_AUTO_NEXT = booleanPreferencesKey("auto_next")

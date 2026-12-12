@@ -27,15 +27,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.github.maplesukid.lreader.core.model.settings.ReplaceRule
+import com.github.maplesukid.lreader.core.tts.api.PackProgress
 import com.github.maplesukid.lreader.core.ui.theme.ThemeKey
+import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.FilterChip
@@ -69,14 +73,49 @@ fun SettingsScreen(
     onTextureOpacity: (Int) -> Unit = {},
     onBackgroundImage: (String) -> Unit = {},
     onBackgroundOpacity: (Int) -> Unit = {},
+    onBrightness: (Int) -> Unit = {},
+    onOrientation: (Int) -> Unit = {},
+    onFullscreen: (Boolean) -> Unit = {},
+    onVolumeKeys: (Boolean) -> Unit = {},
     onCheckUpdate: () -> Unit = {},
     onAddRule: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteRule: (Long) -> Unit = {},
+    showBackButton: Boolean = false,
+    voicePacks: List<VoicePackInfo> = emptyList(),
+    packProgress: Map<String, PackProgress> = emptyMap(),
+    audioBytes: Long = 0L,
+    modelBytes: Long = 0L,
+    onRefreshCacheInfo: () -> Unit = {},
+    onSelectModel: (String) -> Unit = {},
+    onDownloadModel: (String) -> Unit = {},
+    onCancelDownload: (String) -> Unit = {},
+    onDeleteVoiceAndAudio: (String) -> Unit = {},
+    onClearAudioOnly: () -> Unit = {},
+    onClearAllCache: () -> Unit = {},
+    loadCachedAudio: suspend () -> List<CachedAudioEntry> = { emptyList() },
+    onDeleteChapterAudio: suspend (String, Int) -> Unit = { _, _ -> },
+    loadLogs: suspend () -> List<String> = { emptyList() },
+    onClearLogs: suspend () -> Unit = {},
 ) {
     var addingRule by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showFontPicker by remember { mutableStateOf(false) }
+    var showVoicePacks by remember { mutableStateOf(false) }
+    var showClearCache by remember { mutableStateOf(false) }
+    var showChapterAudio by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+    var cachedAudios by remember { mutableStateOf<List<CachedAudioEntry>>(emptyList()) }
+    var logLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    LaunchedEffect(Unit) { onRefreshCacheInfo() }
+    LaunchedEffect(showChapterAudio) {
+        if (showChapterAudio) cachedAudios = loadCachedAudio()
+    }
+    LaunchedEffect(showLogs) {
+        if (showLogs) logLines = loadLogs()
+    }
     val fontImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching { ReaderFonts.importFont(context, uri, null) }.getOrNull()?.let { file ->
@@ -130,17 +169,82 @@ fun SettingsScreen(
             onDismiss = { showThemePicker = false },
         )
     }
+    if (showVoicePacks) {
+        VoicePacksDialog(
+            currentModelId = state.ttsModelId,
+            packs = voicePacks,
+            progressMap = packProgress,
+            onSelectModel = onSelectModel,
+            onDownloadModel = onDownloadModel,
+            onCancelDownload = onCancelDownload,
+            onDeleteVoiceAndAudio = onDeleteVoiceAndAudio,
+            onDismiss = { showVoicePacks = false },
+        )
+    }
+    if (showClearCache) {
+        ClearCacheDialog(
+            audioBytes = audioBytes,
+            modelBytes = modelBytes,
+            onClearAudioOnly = {
+                showClearCache = false
+                onClearAudioOnly()
+            },
+            onClearAll = {
+                showClearCache = false
+                onClearAllCache()
+            },
+            onDismiss = { showClearCache = false },
+        )
+    }
+    if (showChapterAudio) {
+        ChapterAudioDialog(
+            items = cachedAudios,
+            onRefresh = { scope.launch { cachedAudios = loadCachedAudio() } },
+            onDeleteChapter = { bid, ch ->
+                scope.launch {
+                    onDeleteChapterAudio(bid, ch)
+                    cachedAudios = loadCachedAudio()
+                    onRefreshCacheInfo()
+                }
+            },
+            onClearAllAudio = {
+                onClearAudioOnly()
+                scope.launch {
+                    cachedAudios = loadCachedAudio()
+                    onRefreshCacheInfo()
+                }
+            },
+            onDismiss = { showChapterAudio = false },
+        )
+    }
+    if (showLogs) {
+        LogsDialog(
+            lines = logLines,
+            onRefresh = { scope.launch { logLines = loadLogs() } },
+            onClear = {
+                scope.launch {
+                    onClearLogs()
+                    logLines = loadLogs()
+                }
+            },
+            onDismiss = { showLogs = false },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("设置") },
-                navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
+                navigationIcon = {
+                    if (showBackButton) {
+                        TextButton(onClick = onBack) { Text("返回") }
+                    }
+                },
             )
         },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             item {
@@ -232,6 +336,39 @@ fun SettingsScreen(
             }
 
             item {
+                SectionTitle("阅读环境")
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("亮度：${if (state.brightness < 0) "跟随系统" else "${state.brightness}%"}")
+                    TextButton(onClick = { onBrightness(-1) }) { Text("跟随系统") }
+                }
+                IntSlider(
+                    label = "亮度",
+                    value = if (state.brightness < 0) 50 else state.brightness,
+                    range = 5f..100f,
+                    onChange = onBrightness,
+                )
+                Text("屏幕方向", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(0 to "跟随系统", 1 to "竖屏", 2 to "横屏").forEach { (value, label) ->
+                        FilterChip(
+                            selected = state.orientation == value,
+                            onClick = { onOrientation(value) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                SwitchRow("全屏阅读", state.fullscreen, onFullscreen)
+                SwitchRow("音量键翻页", state.volumeKeys, onVolumeKeys)
+            }
+
+            item {
                 SectionTitle("阅读")
                 IntSlider(
                     label = "字号",
@@ -295,6 +432,51 @@ fun SettingsScreen(
                     RuleRow(rule = rule, onDelete = { onDeleteRule(rule.id) })
                 }
                 TextButton(onClick = { addingRule = true }) { Text("新增规则") }
+            }
+
+            item {
+                SectionTitle("音色与缓存管理")
+                TextButton(
+                    onClick = {
+                        onRefreshCacheInfo()
+                        showVoicePacks = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "离线语音包管理" + if (modelBytes > 0L) "（已占 ${fmtBytesMb(modelBytes)}）" else "",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                TextButton(
+                    onClick = { showChapterAudio = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "章节音频管理" + if (audioBytes > 0L) "（已占 ${fmtBytesMb(audioBytes)}）" else "",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        onRefreshCacheInfo()
+                        showClearCache = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    val total = audioBytes + modelBytes
+                    Text(
+                        if (total > 0L) "清理缓存（音频 ${fmtBytesMb(audioBytes)} · 语音包 ${fmtBytesMb(modelBytes)}）"
+                        else "清理缓存（暂无缓存）",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                TextButton(
+                    onClick = { showLogs = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("运行日志", modifier = Modifier.fillMaxWidth())
+                }
             }
 
             item {

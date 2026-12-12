@@ -24,6 +24,11 @@ class ObserveReaderAppearanceUseCase(
             readMode = reader.readMode,
             autoPage = reader.autoPage,
             autoPageSeconds = reader.autoPageSeconds,
+            brightness = reader.brightness,
+            orientation = reader.orientation,
+            fullscreen = reader.fullscreen,
+            volumeKeys = reader.volumeKeys,
+            themeIndex = reader.themeIndex,
         )
     }
 }

@@ -28,6 +28,10 @@ data class SettingsUiState(
     val textureOpacity: Int = 55,
     val backgroundImage: String = "",
     val backgroundOpacity: Int = 25,
+    val brightness: Int = -1,
+    val orientation: Int = 0,
+    val fullscreen: Boolean = false,
+    val volumeKeys: Boolean = true,
     val autoPage: Boolean = false,
     val speed: Float = 1f,
     val skipBrackets: Boolean = true,
@@ -65,6 +69,10 @@ class SettingsViewModel(
             textureOpacity = s.textureOpacity,
             backgroundImage = s.backgroundImage,
             backgroundOpacity = s.backgroundOpacity,
+            brightness = s.brightness,
+            orientation = s.orientation,
+            fullscreen = s.fullscreen,
+            volumeKeys = s.volumeKeys,
             autoPage = s.autoPage,
             speed = s.speed,
             skipBrackets = s.skipBrackets,
@@ -90,6 +98,10 @@ class SettingsViewModel(
     fun setTextureOpacity(value: Int) = update { commands.setTextureOpacity(value) }
     fun setBackgroundImage(path: String) = update { commands.setBackgroundImage(path) }
     fun setBackgroundOpacity(value: Int) = update { commands.setBackgroundOpacity(value) }
+    fun setBrightness(value: Int) = update { commands.setBrightness(value) }
+    fun setOrientation(value: Int) = update { commands.setOrientation(value) }
+    fun setFullscreen(value: Boolean) = update { commands.setFullscreen(value) }
+    fun setVolumeKeys(value: Boolean) = update { commands.setVolumeKeys(value) }
     fun setSpeed(value: Float) = update { commands.setSpeed(value) }
     fun setSkipBrackets(value: Boolean) = update { commands.setSkipBrackets(value) }
     fun setAutoNext(value: Boolean) = update { commands.setAutoNext(value) }

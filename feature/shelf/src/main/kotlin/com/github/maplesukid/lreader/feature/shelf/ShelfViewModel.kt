@@ -14,21 +14,50 @@ class ShelfViewModel(
 ) : ViewModel() {
 
     private val selectedGroup = MutableStateFlow<String?>(null)
+    private val searchQuery = MutableStateFlow("")
+    private val sortMode = MutableStateFlow(0)
 
     val state: StateFlow<ShelfUiState> = combine(
         observeShelf(),
         selectedGroup,
-    ) { books, group ->
+        searchQuery,
+        sortMode,
+    ) { books, group, query, sort ->
         val groups = books.map { it.group }.filter { it.isNotBlank() }.distinct()
+        val byGroup = if (group == null) books else books.filter { it.group == group }
+        val q = query.trim()
+        val filtered = if (q.isEmpty()) {
+            byGroup
+        } else {
+            byGroup.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.author.contains(q, ignoreCase = true)
+            }
+        }
+        val sorted = when (sort) {
+            1 -> filtered.sortedBy { it.title }
+            2 -> filtered.sortedByDescending { it.chapterCount }
+            else -> filtered
+        }
         ShelfUiState(
-            books = if (group == null) books else books.filter { it.group == group },
+            books = sorted,
             groups = groups,
             selectedGroup = group,
+            query = query,
+            sortMode = sort,
             loading = false,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ShelfUiState())
 
     fun selectGroup(group: String?) {
         selectedGroup.value = group
+    }
+
+    fun setQuery(value: String) {
+        searchQuery.value = value
+    }
+
+    fun setSortMode(mode: Int) {
+        sortMode.value = mode
     }
 }

@@ -19,6 +19,7 @@ interface BookCommands {
     suspend fun setGroup(id: BookId, group: String)
     suspend fun setScript(id: BookId, script: Script)
     suspend fun touch(id: BookId, atEpochMillis: Long)
+    suspend fun setHasCover(id: BookId, hasCover: Boolean)
     suspend fun delete(id: BookId)
 }
 

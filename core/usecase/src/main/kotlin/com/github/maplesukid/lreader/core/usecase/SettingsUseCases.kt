@@ -27,6 +27,10 @@ data class SettingsSnapshot(
     val textureOpacity: Int,
     val backgroundImage: String,
     val backgroundOpacity: Int,
+    val brightness: Int,
+    val orientation: Int,
+    val fullscreen: Boolean,
+    val volumeKeys: Boolean,
 )
 
 class ObserveSettingsUseCase(
@@ -59,6 +63,10 @@ class ObserveSettingsUseCase(
             textureOpacity = reader.textureOpacity,
             backgroundImage = reader.backgroundImage,
             backgroundOpacity = reader.backgroundOpacity,
+            brightness = reader.brightness,
+            orientation = reader.orientation,
+            fullscreen = reader.fullscreen,
+            volumeKeys = reader.volumeKeys,
         )
     }
 }
@@ -83,6 +91,10 @@ class SettingsCommands(
     suspend fun setTextureOpacity(value: Int) = settings.updateReader { it.copy(textureOpacity = value) }
     suspend fun setBackgroundImage(path: String) = settings.updateReader { it.copy(backgroundImage = path) }
     suspend fun setBackgroundOpacity(value: Int) = settings.updateReader { it.copy(backgroundOpacity = value) }
+    suspend fun setBrightness(value: Int) = settings.updateReader { it.copy(brightness = value.coerceIn(-1, 100)) }
+    suspend fun setOrientation(value: Int) = settings.updateReader { it.copy(orientation = value.coerceIn(0, 2)) }
+    suspend fun setFullscreen(value: Boolean) = settings.updateReader { it.copy(fullscreen = value) }
+    suspend fun setVolumeKeys(value: Boolean) = settings.updateReader { it.copy(volumeKeys = value) }
     suspend fun setSpeed(value: Float) = settings.updatePlayback { it.copy(speed = value) }
     suspend fun setSkipBrackets(value: Boolean) = settings.updatePlayback { it.copy(skipBrackets = value) }
     suspend fun setAutoNext(value: Boolean) = settings.updatePlayback { it.copy(autoNext = value) }

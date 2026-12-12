@@ -246,6 +246,7 @@ fun SelectionLayer(
     handleColor: Color,
     modifier: Modifier = Modifier,
     onDragHandle: (isStart: Boolean, pos: Pos) -> Unit,
+    onMagnifierCenter: (Offset) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -268,6 +269,7 @@ fun SelectionLayer(
     val parasNow = rememberUpdatedState(paras)
     val sentencesNow = rememberUpdatedState(sentences)
     val onDragHandleNow = rememberUpdatedState(onDragHandle)
+    val onMagnifierNow = rememberUpdatedState(onMagnifierCenter)
     val onDismissNow = rememberUpdatedState(onDismiss)
 
     Canvas(
@@ -310,12 +312,16 @@ fun SelectionLayer(
                         val ev = awaitPointerEvent()
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                         ch.consume()
-                        if (!ch.pressed) break
+                        if (!ch.pressed) {
+                            onMagnifierNow.value(Offset.Unspecified)
+                            break
+                        }
                         val textLocal = if (which == 0) {
                             ch.position + Offset(knobR * 0.35f, knobGap + knobR + startLineHalfH)
                         } else {
                             ch.position - Offset(knobR * 0.35f, knobGap + knobR + endLineHalfH)
                         }
+                        onMagnifierNow.value(textLocal)
                         val textRoot = textLocal + layerRootNow.value
                         hitTestText(textRoot, layoutsNow.value, parasNow.value, sentencesNow.value)?.let {
                             onDragHandleNow.value(which == 0, it)
@@ -348,7 +354,7 @@ fun SelectionLayer(
     }
 }
 
-/** 选区操作条：划线 / 复制 / 书签 / 朗读 / 取消。 */
+/** 选区操作条：划线 / 复制 / 书签 / 全选 / 分享 / 朗读 / 取消。 */
 @Composable
 fun SelectionActionBar(
     charCount: Int,
@@ -357,6 +363,8 @@ fun SelectionActionBar(
     onUnderline: () -> Unit,
     onCopy: () -> Unit,
     onBookmark: () -> Unit,
+    onSelectAll: () -> Unit = {},
+    onShare: () -> Unit = {},
     onPlayFrom: () -> Unit = {},
     onCancel: () -> Unit,
 ) {
@@ -382,7 +390,11 @@ fun SelectionActionBar(
                 SelAction("划线", onUnderline, Modifier.weight(1f))
                 SelAction("复制", onCopy, Modifier.weight(1f))
                 SelAction("书签", onBookmark, Modifier.weight(1f))
-                if (showPlay) SelAction("朗读", onPlayFrom, Modifier.weight(1f))
+                SelAction("全选", onSelectAll, Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                SelAction("分享", onShare, Modifier.weight(1f))
+                if (showPlay) SelAction("从此句朗读", onPlayFrom, Modifier.weight(1.25f))
                 SelAction("取消", onCancel, Modifier.weight(1f))
             }
         }

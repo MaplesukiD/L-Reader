@@ -7,6 +7,7 @@ dependencies {
     implementation(project(":core:ui"))
     implementation(project(":core:usecase"))
     implementation(project(":core:session"))
+    implementation(project(":core:tts-api"))
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
 }

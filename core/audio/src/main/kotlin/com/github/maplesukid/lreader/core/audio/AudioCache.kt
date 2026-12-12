@@ -179,6 +179,103 @@ class AudioCache(
         bumpGeneration()
     }
 
+    data class CachedChapterAudio(
+        val bookId: String,
+        val chapter: Int,
+        val count: Int,
+        val bytes: Long,
+    )
+
+    private fun modelBucketPrefixes(modelId: String): List<String> {
+        val ids = when (modelId) {
+            "baker_female" -> listOf(
+                "baker_female", "melo", "xiaoya_female", "matcha_female", "kokoro_female", "kokoro_v1_1", "kokoro",
+            )
+            "chaowen_male" -> listOf("chaowen_male", "wnj_male", "kokoro_male")
+            else -> listOf(modelId)
+        }
+        return ids.map { "${it}_" }
+    }
+
+    fun modelAudioBytes(modelId: String): Long {
+        if (modelId == "system" || modelId.isBlank()) return 0L
+        val prefixes = modelBucketPrefixes(modelId)
+        var sum = 0L
+        for (book in root.listFiles().orEmpty()) {
+            if (!book.isDirectory) continue
+            for (chDir in book.listFiles().orEmpty()) {
+                if (!chDir.isDirectory || !chDir.name.startsWith("a")) continue
+                for (bucket in chDir.listFiles().orEmpty()) {
+                    if (bucket.isDirectory && prefixes.any { bucket.name.startsWith(it) }) {
+                        sum += dirBytes(bucket)
+                    }
+                }
+            }
+        }
+        return sum
+    }
+
+    suspend fun clearModelAudio(modelId: String) {
+        if (modelId == "system" || modelId.isBlank()) return
+        val prefixes = modelBucketPrefixes(modelId)
+        for (book in root.listFiles().orEmpty()) {
+            if (!book.isDirectory) continue
+            val bid = book.name
+            for (chDir in book.listFiles().orEmpty()) {
+                if (!chDir.isDirectory || !chDir.name.startsWith("a")) continue
+                val ch = chDir.name.removePrefix("a").toIntOrNull() ?: continue
+                var removed = false
+                for (bucket in chDir.listFiles().orEmpty()) {
+                    if (bucket.isDirectory && prefixes.any { bucket.name.startsWith(it) }) {
+                        bucket.deleteRecursively()
+                        removed = true
+                    }
+                }
+                if (removed) {
+                    val sigModel = metadata.chapter(BookId(bid), ch)?.signature?.substringBefore('|')
+                    if (sigModel != null && prefixes.any { "${sigModel}_" == it }) {
+                        metadata.deleteChapter(BookId(bid), ch)
+                    }
+                    if (chDir.listFiles().isNullOrEmpty()) chDir.deleteRecursively()
+                }
+            }
+        }
+        bumpGeneration()
+    }
+
+    suspend fun clearAll() {
+        for (book in root.listFiles().orEmpty()) {
+            if (!book.isDirectory) continue
+            metadata.deleteBook(BookId(book.name))
+            book.deleteRecursively()
+        }
+        bumpGeneration()
+    }
+
+    fun listCachedChapters(): List<CachedChapterAudio> {
+        val out = ArrayList<CachedChapterAudio>()
+        for (book in root.listFiles().orEmpty()) {
+            if (!book.isDirectory) continue
+            val bid = book.name
+            for (chDir in book.listFiles().orEmpty()) {
+                if (!chDir.isDirectory || !chDir.name.startsWith("a")) continue
+                val ch = chDir.name.removePrefix("a").toIntOrNull() ?: continue
+                val files = chDir.walkTopDown().filter {
+                    it.isFile && it.extension.lowercase() in setOf("m4a", "wav")
+                }.toList()
+                if (files.isNotEmpty()) {
+                    out += CachedChapterAudio(
+                        bookId = bid,
+                        chapter = ch,
+                        count = files.size,
+                        bytes = files.sumOf { it.length() },
+                    )
+                }
+            }
+        }
+        return out.sortedWith(compareBy({ it.bookId }, { it.chapter }))
+    }
+
     fun totalBytes(): Long = dirBytes(root)
 
     private fun dirBytes(dir: File): Long =

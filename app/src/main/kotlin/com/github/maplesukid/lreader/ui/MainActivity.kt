@@ -3,6 +3,7 @@ package com.github.maplesukid.lreader.ui
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -11,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import com.github.maplesukid.lreader.di.AppGraphProvider
 import com.github.maplesukid.lreader.nav.AppNavHost
+import com.github.maplesukid.lreader.core.ui.input.VolumeKeyDispatcher
 import com.github.maplesukid.lreader.core.ui.theme.LReaderTheme
 import com.github.maplesukid.lreader.core.ui.theme.ThemeKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +44,11 @@ class MainActivity : ComponentActivity() {
                 AppNavHost(graph = graph, incoming = incoming)
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (VolumeKeyDispatcher.dispatch(keyCode)) return true
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onNewIntent(intent: Intent) {

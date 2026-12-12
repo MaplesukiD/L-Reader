@@ -41,6 +41,10 @@ class RoomBookStore(
         db.bookDao().updateGroup(id.value, group)
     }
 
+    override suspend fun setHasCover(id: BookId, hasCover: Boolean) {
+        db.bookDao().updateHasCover(id.value, hasCover)
+    }
+
     override suspend fun setScript(id: BookId, script: Script) {
         db.bookDao().updateScript(id.value, script.wireValue)
     }
