@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="close">بستن</string>
-    <string name="desc_seekbar_remove">کاهش دکمه اسکرول</string>
-    <string name="desc_seekbar_add">افزایش دکمه اسکرول</string>
-</resources>

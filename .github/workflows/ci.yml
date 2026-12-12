@@ -1,5 +1,3 @@
-# PR 与主分支门禁：单测 + lint（release 构建见 release-apk.yml）。
-# 目标：10 分钟内跑完（Gradle 缓存 + 按需配置）。
 name: ci
 
 on:
@@ -14,7 +12,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -28,32 +26,34 @@ jobs:
       - name: Gradle wrapper validation
         uses: gradle/wrapper-validation-action@v2
 
-      - name: 缓存 sherpa-onnx AAR
+      - name: Cache sherpa-onnx AAR
         uses: actions/cache@v4
         with:
-          path: lib-tts-local/libs/sherpa-onnx.aar
-          key: tts-aar-sherpa203-v1
+          path: core/tts/libs/sherpa-onnx.aar
+          key: tts-aar-sherpa203-v2
 
-      # AAR 不入库（.gitignore: lib-tts-local/libs/*.aar），缺了 JetifyTransform 直接失败；
-      # 单测只需要 AAR 编类，不需要语音模型 assets。
-      - name: 拉取 sherpa-onnx AAR（不入库，CI 现拉）
+      - name: Fetch sherpa-onnx AAR
         run: |
           set -e
-          mkdir -p lib-tts-local/libs
-          if [ ! -f lib-tts-local/libs/sherpa-onnx.aar ]; then
-            curl -fL --retry 3 --retry-delay 2 -o lib-tts-local/libs/sherpa-onnx.aar \
+          mkdir -p core/tts/libs
+          if [ ! -f core/tts/libs/sherpa-onnx.aar ]; then
+            curl -fL --retry 3 --retry-delay 2 -o core/tts/libs/sherpa-onnx.aar \
               https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
           fi
 
-      - name: Unit tests
-        run: ./gradlew :app:testAppDebugUnitTest --console=plain
+      - name: Architecture check
+        run: |
+          ./gradlew verifyArchitecture --console=plain
+          pwsh -NoProfile -ExecutionPolicy Bypass -File architecture/check.ps1
 
-      - name: Lint
-        run: ./gradlew :app:lintAppDebug --console=plain
+      - name: Final gate
+        run: ./gradlew clean build lint verifyRoborazziAppDebug --console=plain
 
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-reports
-          path: app/build/reports/tests/
+          path: |
+            app/build/reports/tests/
+            */build/reports/tests/

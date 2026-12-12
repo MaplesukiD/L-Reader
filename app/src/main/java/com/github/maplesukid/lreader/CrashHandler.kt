@@ -3,7 +3,7 @@ package com.github.maplesukid.lreader
 import android.content.Context
 import android.os.Build
 import com.github.maplesukid.common.utils.ClipboardUtils
-import com.github.maplesukid.lreader.hearbook.data.AppLog
+import com.github.maplesukid.lreader.applog.AppLog
 import timber.log.Timber
 import java.io.File
 import java.text.SimpleDateFormat

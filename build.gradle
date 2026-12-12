@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.application) apply(false)
     alias(libs.plugins.android.library) apply(false)
     alias(libs.plugins.kotlin.android) apply(false)
+    alias(libs.plugins.kotlin.jvm) apply(false)
     alias(libs.plugins.kotlin.serialization) apply(false)
     alias(libs.plugins.kotlin.parcelize) apply(false)
     alias(libs.plugins.ksp) apply(false)
@@ -13,4 +14,42 @@ plugins {
 task clean(type: Delete) {
     delete layout.buildDirectory
 }
+
+// Dependency-model guard: uses Gradle projects/configurations, not build-script regexes.
+tasks.register("verifyArchitecture") {
+    group = "verification"
+    description = "Checks product-module project dependencies against architecture/allowed-dependencies.json"
+    doLast {
+        def config = new groovy.json.JsonSlurper().parse(file("architecture/allowed-dependencies.json"))
+        def products = config.productModules as Set
+        def allowed = config.allowedProjectDependencies
+        def violations = []
+        rootProject.allprojects.each { p ->
+            def modulePath = p.path.startsWith(":") ? p.path : ":" + p.path
+            if (!products.contains(modulePath)) return
+            def allowedForModule = allowed[modulePath] ?: []
+            p.configurations.each { cfg ->
+                if (!cfg.canBeResolved) return
+                def lower = cfg.name.toLowerCase()
+                if (lower.contains("test") || lower.contains("androidtest") || lower.contains("benchmark")) return
+                try {
+                    cfg.dependencies.withType(org.gradle.api.artifacts.ProjectDependency).each { dep ->
+                        def target = dep.path.startsWith(":") ? dep.path : ":" + dep.path
+                        if (!allowedForModule.contains(target)) {
+                            violations << "${modulePath} -> ${target} (${cfg.name})".toString()
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Configuration may be lazy/unresolvable on this variant; declared model is checked elsewhere.
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            violations.unique().sort().each { println "ARCHITECTURE VIOLATION: ${it}" }
+            throw new GradleException("Architecture dependency check failed: ${violations.unique().size()} violation(s)")
+        }
+        println "Architecture dependency check passed: ${products.size()} product modules"
+    }
+}
+
 

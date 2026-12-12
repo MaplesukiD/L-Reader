@@ -22,10 +22,31 @@ dependencyResolutionManagement {
 
 rootProject.name = "L-Reader"
 include ':app'
-include ':lib-common'
-include ':lib-compose'
-include ':lib-database'
-include ':lib-tts-local'
+
+// 目标产品模块（P1 骨架；旧模块在迁移完成前暂留）
+include ':core:model'
+include ':core:text'
+include ':core:common'
+include ':core:ui'
+include ':core:diagnostics'
+include ':core:data-api'
+include ':core:database'
+include ':core:data'
+include ':core:audio-api'
+include ':core:audio'
+include ':core:tts-api'
+include ':core:tts'
+include ':core:usecase'
+include ':core:session'
+include ':core:update-api'
+include ':core:update'
+include ':feature:shelf'
+include ':feature:reader'
+include ':feature:listen'
+include ':feature:settings'
+include ':feature:update'
+
+// 旧模块：P2–P10 迁移完成后删除
 // 冷启动宏基准：真机 connectedCheck 跑，CI/本地单测不进 gate
 include ':macrobenchmark'
 // 启动基线：真机生成 baseline-prof，随 app 包发布，门禁不进

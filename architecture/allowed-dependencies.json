@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "productModules": [
+    ":app",
+    ":feature:shelf",
+    ":feature:reader",
+    ":feature:listen",
+    ":feature:settings",
+    ":feature:update",
+    ":core:model",
+    ":core:text",
+    ":core:common",
+    ":core:ui",
+    ":core:diagnostics",
+    ":core:data-api",
+    ":core:database",
+    ":core:data",
+    ":core:audio-api",
+    ":core:audio",
+    ":core:tts-api",
+    ":core:tts",
+    ":core:usecase",
+    ":core:session",
+    ":core:update-api",
+    ":core:update"
+  ],
+  "toolingModules": [
+    ":macrobenchmark",
+    ":baselineprofile"
+  ],
+  "legacyModulesToDelete": [
+
+  ],
+  "allowedProjectDependencies": {
+    ":app": [
+      ":feature:shelf", ":feature:reader", ":feature:listen", ":feature:settings", ":feature:update",
+      ":core:usecase", ":core:session", ":core:ui",
+      ":core:data", ":core:audio", ":core:tts", ":core:update",
+      ":core:model", ":core:text", ":core:common", ":core:diagnostics",
+      ":core:data-api", ":core:audio-api", ":core:tts-api", ":core:update-api"
+    ],
+    ":feature:shelf": [":core:model", ":core:ui", ":core:usecase", ":core:session"],
+    ":feature:reader": [":core:model", ":core:text", ":core:ui", ":core:usecase", ":core:session"],
+    ":feature:listen": [":core:model", ":core:ui", ":core:usecase", ":core:session"],
+    ":feature:settings": [":core:model", ":core:ui", ":core:usecase", ":core:session"],
+    ":feature:update": [":core:ui", ":core:update-api"],
+    ":core:session": [":core:model", ":core:usecase", ":core:audio-api", ":core:diagnostics"],
+    ":core:usecase": [":core:model", ":core:text", ":core:data-api", ":core:audio-api", ":core:tts-api", ":core:diagnostics"],
+    ":core:data": [":core:data-api", ":core:database", ":core:model", ":core:common", ":core:diagnostics"],
+    ":core:audio": [":core:audio-api", ":core:data-api", ":core:model", ":core:text", ":core:tts-api", ":core:diagnostics"],
+    ":core:tts": [":core:tts-api"],
+    ":core:update": [":core:update-api", ":core:diagnostics"],
+    ":core:text": [":core:model", ":core:common"],
+    ":core:ui": [],
+    ":core:database": [],
+    ":core:model": [],
+    ":core:common": [],
+    ":core:data-api": [":core:model", ":core:common"],
+    ":core:audio-api": [":core:model", ":core:common"],
+    ":core:tts-api": [":core:model"],
+    ":core:update-api": [],
+    ":core:diagnostics": [":core:common"]
+  }
+}

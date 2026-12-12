@@ -3,7 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("kotlinx-serialization")
     id("kotlin-parcelize")
-    id("com.google.devtools.ksp")
     id("com.mikepenz.aboutlibraries.plugin")
     alias(libs.plugins.compose.compiler)
     // 截图对比：recordRoborazziAppDebug / verifyRoborazziAppDebug
@@ -175,10 +174,32 @@ android {
 
 dependencies {
     coreLibraryDesugaring(libs.desugar)
-    api(project(":lib-common"))
-    implementation(project(":lib-compose"))
-    implementation(project(":lib-database"))
-    implementation(project(":lib-tts-local"))
+    implementation(libs.coil.compose)
+    implementation(files("${rootDir}/core/tts/libs/sherpa-onnx.aar"))
+    implementation(libs.splitties.appctx)
+
+
+    // 目标架构（旧 lib-* 在 P10 删除）
+    implementation(project(":core:model"))
+    implementation(project(":core:text"))
+    implementation(project(":core:common"))
+    implementation(project(":core:ui"))
+    implementation(project(":core:diagnostics"))
+    implementation(project(":core:data-api"))
+    implementation(project(":core:data"))
+    implementation(project(":core:audio-api"))
+    implementation(project(":core:audio"))
+    implementation(project(":core:tts-api"))
+    implementation(project(":core:tts"))
+    implementation(project(":core:usecase"))
+    implementation(project(":core:session"))
+    implementation(project(":core:update-api"))
+    implementation(project(":core:update"))
+    implementation(project(":feature:shelf"))
+    implementation(project(":feature:reader"))
+    implementation(project(":feature:listen"))
+    implementation(project(":feature:settings"))
+    implementation(project(":feature:update"))
 
 
 
