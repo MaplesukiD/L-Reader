@@ -45,6 +45,7 @@ class DataStoreSettingsStore(
             backgroundOpacity = p[K_BG_OPACITY] ?: 25,
             fontFamily = p[K_FONT] ?: 0,
             fontPath = p[K_FONT_PATH] ?: "",
+            pageMode = p[K_PAGE_MODE] ?: 1,
             readMode = p[K_READ_MODE] ?: 0,
             autoPage = p[K_AUTO_PAGE] ?: false,
             autoPageSeconds = p[K_AUTO_PAGE_SEC] ?: 30,
@@ -85,6 +86,7 @@ class DataStoreSettingsStore(
             p[K_BG_OPACITY] = next.backgroundOpacity
             p[K_FONT] = next.fontFamily
             p[K_FONT_PATH] = next.fontPath
+            p[K_PAGE_MODE] = next.pageMode
             p[K_READ_MODE] = next.readMode
             p[K_AUTO_PAGE] = next.autoPage
             p[K_AUTO_PAGE_SEC] = next.autoPageSeconds
@@ -125,6 +127,7 @@ class DataStoreSettingsStore(
         val K_BG_OPACITY = intPreferencesKey("bg_opacity")
         val K_FONT = intPreferencesKey("read_font")
         val K_FONT_PATH = stringPreferencesKey("font_path")
+        val K_PAGE_MODE = intPreferencesKey("page_mode")
         val K_READ_MODE = intPreferencesKey("read_mode")
         val K_AUTO_PAGE = booleanPreferencesKey("auto_page")
         val K_AUTO_PAGE_SEC = intPreferencesKey("auto_page_sec")

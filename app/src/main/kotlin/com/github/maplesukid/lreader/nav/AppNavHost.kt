@@ -12,7 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import com.github.maplesukid.lreader.di.AppGraph
 import com.github.maplesukid.lreader.log.AppLog
 import com.github.maplesukid.lreader.core.audio.api.AudioPriority
@@ -46,6 +48,7 @@ fun AppNavHost(
     val destination = AppDestination.decode(route)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
 
     var showUpdate by remember { mutableStateOf(false) }
     var importPreview by remember { mutableStateOf<ImportPreview?>(null) }
@@ -94,6 +97,8 @@ fun AppNavHost(
             deleteAnnotation = graph.deleteAnnotation,
             appearance = graph.observeAppearance(),
             play = graph.playbackSession.play.collectAsState().value,
+            currentSentence = graph.playbackSession.currentSentence.collectAsState().value,
+            onCopySelection = { text -> clipboard.setText(AnnotatedString(text)) },
             onBack = { route = AppDestination.encode(AppDestination.Shelf) },
             onTogglePlay = {
                 val session = graph.playbackSession

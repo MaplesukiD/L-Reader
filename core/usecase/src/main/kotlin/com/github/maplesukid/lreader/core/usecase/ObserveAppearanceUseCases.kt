@@ -5,7 +5,7 @@ import com.github.maplesukid.lreader.core.model.settings.ReaderAppearance
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-/** 阅读外观参数（字号/行高/段距/翻页方式/自动翻页），供 feature:reader 消费。 */
+/** 阅读外观参数（排版/字体/背景/翻页方式），供 feature:reader 消费。 */
 class ObserveReaderAppearanceUseCase(
     private val settings: SettingsStore,
 ) {
@@ -14,6 +14,13 @@ class ObserveReaderAppearanceUseCase(
             fontSize = reader.fontSize,
             lineHeight = reader.lineHeight,
             paragraphGap = reader.paragraphGap,
+            fontFamily = reader.fontFamily,
+            fontPath = reader.fontPath,
+            backgroundTexture = reader.backgroundTexture,
+            textureOpacity = reader.textureOpacity,
+            backgroundImage = reader.backgroundImage,
+            backgroundOpacity = reader.backgroundOpacity,
+            pageMode = reader.pageMode,
             readMode = reader.readMode,
             autoPage = reader.autoPage,
             autoPageSeconds = reader.autoPageSeconds,

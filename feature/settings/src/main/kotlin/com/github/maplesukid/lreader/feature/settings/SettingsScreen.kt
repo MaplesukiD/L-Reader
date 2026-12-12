@@ -36,6 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.github.maplesukid.lreader.core.model.settings.ReplaceRule
 import com.github.maplesukid.lreader.core.ui.theme.ThemeKey
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.platform.LocalContext
+import com.github.maplesukid.lreader.core.model.settings.PageMode
+import com.github.maplesukid.lreader.core.ui.text.ReaderFonts
+import java.io.File
 
 
 import kotlin.ranges.ClosedFloatingPointRange
@@ -56,12 +63,55 @@ fun SettingsScreen(
     onAutoNext: (Boolean) -> Unit,
     onPrefetchAhead: (Int) -> Unit,
     onPoolChapters: (Int) -> Unit,
+    onPageMode: (Int) -> Unit = {},
+    onFontFamily: (Int, String) -> Unit = { _, _ -> },
+    onBackgroundTexture: (Int) -> Unit = {},
+    onTextureOpacity: (Int) -> Unit = {},
+    onBackgroundImage: (String) -> Unit = {},
+    onBackgroundOpacity: (Int) -> Unit = {},
     onCheckUpdate: () -> Unit = {},
     onAddRule: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteRule: (Long) -> Unit = {},
 ) {
     var addingRule by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
+    var showFontPicker by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val fontImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { ReaderFonts.importFont(context, uri, null) }.getOrNull()?.let { file ->
+                onFontFamily(3, file.absolutePath)
+            }
+        }
+    }
+    val imageImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val path = runCatching {
+                val dir = java.io.File(context.filesDir, "background").apply { mkdirs() }
+                val out = java.io.File(dir, "custom_bg.jpg")
+                context.contentResolver.openInputStream(uri)?.use { ins ->
+                    out.outputStream().use { ins.copyTo(it) }
+                }
+                out.takeIf { it.length() > 0 }?.absolutePath
+            }.getOrNull()
+            if (path != null) onBackgroundImage(path)
+        }
+    }
+    if (showFontPicker) {
+        FontPickerDialog(
+            currentFamily = state.fontFamily,
+            currentPath = state.fontPath,
+            onSelect = { index, path ->
+                onFontFamily(index, path)
+                showFontPicker = false
+            },
+            onImport = {
+                showFontPicker = false
+                fontImport.launch(arrayOf("*/*"))
+            },
+            onDismiss = { showFontPicker = false },
+        )
+    }
     if (addingRule) {
         ReplaceRuleDialog(
             onDismiss = { addingRule = false },
@@ -104,9 +154,80 @@ fun SettingsScreen(
                     TextButton(onClick = { showThemePicker = true }) { Text("更换") }
                 }
                 SwitchRow("跟随系统深色", state.themeAuto, onThemeAuto)
-                SwitchRow("自动翻页", state.autoPage, onAutoPage)
+            }
+
+            item {
+                SectionTitle("翻页与字体")
+                Text("翻页方式", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PAGE_MODE_LABELS.forEach { (value, label) ->
+                        FilterChip(
+                            selected = state.pageMode == value,
+                            onClick = { onPageMode(value) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
                 SwitchRow("上下分页（关闭为滚动）", state.readMode == 1) { paged ->
                     onReadMode(if (paged) 1 else 0)
+                }
+                SwitchRow("自动翻页", state.autoPage, onAutoPage)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("正文字体：${fontLabel(state.fontFamily, state.fontPath)}")
+                    TextButton(onClick = { showFontPicker = true }) { Text("更换") }
+                }
+            }
+
+            item {
+                SectionTitle("背景")
+                Text("纸质纹理", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    READ_BG_TEXTURES.forEachIndexed { index, label ->
+                        FilterChip(
+                            selected = state.backgroundTexture == index,
+                            onClick = { onBackgroundTexture(index) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (state.backgroundTexture > 0) {
+                    IntSlider(
+                        label = "纹理透明度",
+                        value = state.textureOpacity,
+                        range = 5f..100f,
+                        onChange = onTextureOpacity,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (state.backgroundImage.isBlank()) "自定义背景图：未设置" else "自定义背景图：已设置")
+                    Row {
+                        TextButton(onClick = { imageImport.launch(arrayOf("image/*")) }) { Text("选择") }
+                        if (state.backgroundImage.isNotBlank()) {
+                            TextButton(onClick = { onBackgroundImage("") }) { Text("清除") }
+                        }
+                    }
+                }
+                if (state.backgroundImage.isNotBlank()) {
+                    IntSlider(
+                        label = "背景图透明度",
+                        value = state.backgroundOpacity,
+                        range = 5f..95f,
+                        onChange = onBackgroundOpacity,
+                    )
                 }
             }
 
@@ -290,4 +411,71 @@ private fun ThemePickerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
+}
+private val PAGE_MODE_LABELS = listOf(
+    PageMode.COVER.value to "覆盖",
+    PageMode.SLIDE.value to "平移",
+    PageMode.NONE.value to "无动画",
+    PageMode.VERTICAL.value to "上下",
+    PageMode.CURL.value to "仿真",
+)
+
+private val READ_BG_TEXTURES = listOf("纯净", "柔光书页", "宣纸微噪")
+
+private fun fontLabel(family: Int, path: String): String = when {
+    path.isNotBlank() -> File(path).nameWithoutExtension.ifBlank { "已导入字体" }
+    family == 1 -> "衬线"
+    family == 2 -> "等宽"
+    else -> "默认"
+}
+
+@Composable
+private fun FontPickerDialog(
+    currentFamily: Int,
+    currentPath: String,
+    onSelect: (Int, String) -> Unit,
+    onImport: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val systemFonts = remember { ReaderFonts.systemFonts() }
+    val importedFonts = remember { ReaderFonts.importedFonts(context) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("正文字体") },
+        text = {
+            LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                item {
+                    FontRow("默认", currentFamily == 0 && currentPath.isBlank()) { onSelect(0, "") }
+                }
+                item {
+                    FontRow("衬线", currentFamily == 1 && currentPath.isBlank()) { onSelect(1, "") }
+                }
+                item {
+                    FontRow("等宽", currentFamily == 2 && currentPath.isBlank()) { onSelect(2, "") }
+                }
+                if (importedFonts.isNotEmpty()) {
+                    item { SectionTitle("已导入") }
+                    items(importedFonts) { font ->
+                        FontRow(font.label, currentPath == font.path) { onSelect(3, font.path) }
+                    }
+                }
+                if (systemFonts.isNotEmpty()) {
+                    item { SectionTitle("系统字体") }
+                    items(systemFonts.take(30)) { font ->
+                        FontRow(font.label, currentPath == font.path) { onSelect(3, font.path) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onImport) { Text("导入字体") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+@Composable
+private fun FontRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Text(if (selected) "✓ $label" else label, modifier = Modifier.fillMaxWidth())
+    }
 }

@@ -26,8 +26,8 @@ import com.github.maplesukid.lreader.core.usecase.SearchBookUseCase
 import kotlinx.coroutines.flow.Flow
 
 /**
- * 阅读路由：把用例装配成 ReaderViewModel，并把会话事件上报给 :app。
- * 页面不感知导航与播放实现，只接收 state + 回调。
+ * 阅读路由：装配 ReaderViewModel，把会话事件上报给 :app。
+ * 页面不感知导航与播放实现；剪贴板等平台能力由 :app 注入。
  */
 @Composable
 fun ReaderRoute(
@@ -46,8 +46,10 @@ fun ReaderRoute(
     deleteAnnotation: DeleteAnnotationUseCase,
     appearance: Flow<ReaderAppearance>,
     play: PlayState?,
+    currentSentence: Int,
     onBack: () -> Unit,
     onTogglePlay: () -> Unit,
+    onCopySelection: (String) -> Unit,
     onChapterLoaded: (ReaderState, BookSummary?) -> Unit,
 ) {
     val vm: ReaderViewModel = viewModel(
@@ -77,6 +79,7 @@ fun ReaderRoute(
     val state by vm.ui.collectAsState()
     ReaderScreen(
         state = state.copy(playing = play?.playing == true),
+        currentSentence = currentSentence,
         onBack = {
             vm.close()
             onBack()
@@ -87,9 +90,13 @@ fun ReaderRoute(
         onPositionChanged = vm::onPositionChanged,
         onSearch = vm::search,
         onTogglePlay = onTogglePlay,
-        onAddBookmark = vm::addBookmark,
+        onStartSelection = vm::startSelection,
+        onDragSelection = vm::dragSelection,
+        onClearSelection = vm::clearSelection,
+        onUnderlineSelection = vm::underlineSelection,
+        onCopySelection = onCopySelection,
+        onBookmarkSelection = vm::bookmarkSelection,
         onRemoveBookmark = vm::removeBookmark,
-        onAddAnnotation = vm::addAnnotation,
         onRemoveAnnotation = vm::removeAnnotation,
     )
 }

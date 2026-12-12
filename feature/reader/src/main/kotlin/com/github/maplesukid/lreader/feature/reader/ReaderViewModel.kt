@@ -7,10 +7,12 @@ import com.github.maplesukid.lreader.core.model.annotation.Bookmark
 import com.github.maplesukid.lreader.core.model.annotation.TextRange
 import com.github.maplesukid.lreader.core.model.book.BookId
 import com.github.maplesukid.lreader.core.model.book.BookSummary
+import com.github.maplesukid.lreader.core.model.chapter.ChapterSummary
 import com.github.maplesukid.lreader.core.model.playback.ReaderState
 import com.github.maplesukid.lreader.core.model.progress.ReadingPosition
 import com.github.maplesukid.lreader.core.model.settings.ReaderAppearance
 import com.github.maplesukid.lreader.core.session.ReaderSession
+import com.github.maplesukid.lreader.core.text.RangeMath
 import com.github.maplesukid.lreader.core.usecase.AddAnnotationUseCase
 import com.github.maplesukid.lreader.core.usecase.AddBookmarkUseCase
 import com.github.maplesukid.lreader.core.usecase.DeleteAnnotationUseCase
@@ -32,21 +34,27 @@ import kotlinx.coroutines.launch
 data class ReaderUiState(
     val bookTitle: String = "",
     val chapterTitle: String = "",
-    val paragraphs: List<String> = emptyList(),
-    val chapters: List<com.github.maplesukid.lreader.core.model.chapter.ChapterSummary> = emptyList(),
+    val sentences: List<String> = emptyList(),
+    val paragraphs: List<IntRange> = emptyList(),
+    val paragraphTexts: List<String> = emptyList(),
+    val chapters: List<ChapterSummary> = emptyList(),
     val searchResults: List<SearchBookUseCase.Hit> = emptyList(),
     val bookmarks: List<Bookmark> = emptyList(),
     val annotations: List<Annotation> = emptyList(),
     val chapterIndex: Int = 0,
     val appearance: ReaderAppearance = ReaderAppearance(),
+    val selection: Selection? = null,
     val playing: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
-)
+) {
+    /** 选区端点：段落下标 + 段内字符偏移。 */
+    data class Selection(val start: RangeMath.Pos, val end: RangeMath.Pos)
+}
 
 /**
- * 阅读页状态持有者：只做“会话状态 → 页面状态”的映射与用户动作分发。
- * 分页、排版、手势都在 Composable 内，业务动作全部走 usecase。
+ * 阅读页状态：只做“会话快照 → 页面状态”的映射与用户动作分发。
+ * 排版/分页/手势在 Composable 内，选区数学在 core:text，业务动作走 usecase。
  */
 class ReaderViewModel(
     private val bookId: BookId,
@@ -79,12 +87,17 @@ class ReaderViewModel(
                 if (state == null) return@collect
                 onChapterLoaded(state, summary)
                 persistProgress(state)
+                val paragraphs = state.paragraphs.ifEmpty { listOf(state.sentences.indices) }
                 _ui.update {
                     it.copy(
                         chapterTitle = state.title,
                         chapterIndex = state.chapter,
-                        paragraphs = paragraphsOf(state),
-                        playing = it.playing,
+                        sentences = state.sentences,
+                        paragraphs = paragraphs,
+                        paragraphTexts = paragraphs.map { range ->
+                            range.mapNotNull { i -> state.sentences.getOrNull(i) }.joinToString("")
+                        },
+                        selection = null,
                     )
                 }
             }
@@ -107,7 +120,7 @@ class ReaderViewModel(
     fun open(index: Int, charOffset: Int = 0) {
         chapter = index
         lastSavedOffset = -1
-        _ui.update { it.copy(loading = true, error = null) }
+        _ui.update { it.copy(loading = true, error = null, selection = null) }
         viewModelScope.launch {
             val result = runCatching {
                 withSummary()
@@ -129,7 +142,7 @@ class ReaderViewModel(
         summary = runCatching { openBook(bookId) }.getOrNull()?.book?.summary
     }
 
-    /** 记录当前章内位置：偏移/句号/百分比一起写，避免百分比恒为 0。 */
+    /** 章内位置变化：写进度（偏移 / 句号 / 百分比一起写）。 */
     fun onPositionChanged(charOffset: Int) {
         val state = session.state.value ?: return
         if (charOffset == lastSavedOffset) return
@@ -149,55 +162,86 @@ class ReaderViewModel(
         }
     }
 
-    fun search(query: String) {
-        if (query.isBlank()) {
-            _ui.update { it.copy(searchResults = emptyList()) }
-            return
-        }
-        viewModelScope.launch {
-            val hits = runCatching { searchBook.hits(bookId, query) }.getOrDefault(emptyList())
-            _ui.update { it.copy(searchResults = hits) }
+    // ---- 选区 ----
+
+    fun startSelection(pos: RangeMath.Pos) {
+        val ui = _ui.value
+        if (pos.paragraph !in ui.paragraphs.indices) return
+        val (start, end) = RangeMath.sentenceSelectionAt(
+            pos.paragraph,
+            pos.char,
+            ui.paragraphs,
+            ui.sentences,
+        )
+        _ui.update { it.copy(selection = ReaderUiState.Selection(start, end)) }
+    }
+
+    fun dragSelection(isStart: Boolean, pos: RangeMath.Pos) {
+        _ui.update { ui ->
+            val current = ui.selection ?: return@update ui
+            ui.copy(
+                selection = if (isStart) current.copy(start = pos) else current.copy(end = pos),
+            )
         }
     }
 
-    fun addBookmark() {
-        val current = _ui.value
+    fun clearSelection() = _ui.update { it.copy(selection = null) }
+
+    /** 选区 → 持久化区间；无选区返回 null。 */
+    fun selectionRange(): TextRange? {
+        val ui = _ui.value
+        val selection = ui.selection ?: return null
+        return RangeMath.toSentenceRange(
+            chapterIndex = ui.chapterIndex,
+            start = selection.start,
+            end = selection.end,
+            paras = ui.paragraphs,
+            sentences = ui.sentences,
+        )
+    }
+
+    fun selectionText(): String {
+        val ui = _ui.value
+        val selection = ui.selection ?: return ""
+        return RangeMath.posRangesInParas(selection.start, selection.end, ui.paragraphs, ui.sentences)
+            .joinToString("\n") { (pi, range) ->
+                ui.paragraphTexts.getOrElse(pi) { "" }
+                    .substring(range.first.coerceAtLeast(0), range.last.coerceAtMost(ui.paragraphTexts.getOrElse(pi) { "" }.length) + 1)
+            }
+    }
+
+    fun selectionCharCount(): Int {
+        val ui = _ui.value
+        val selection = ui.selection ?: return 0
+        return RangeMath.posRangesInParas(selection.start, selection.end, ui.paragraphs, ui.sentences)
+            .sumOf { (_, range) -> range.last - range.first + 1 }
+    }
+
+    fun underlineSelection() {
+        val range = selectionRange() ?: return
+        val text = selectionText()
+        viewModelScope.launch {
+            runCatching { addAnnotationUseCase(bookId, Annotation(range = range, text = text)) }
+            clearSelection()
+            refreshSideData()
+        }
+    }
+
+    fun bookmarkSelection() {
+        val ui = _ui.value
+        val range = selectionRange()
+        val sentence = range?.startSentence ?: return
+        val state = session.state.value ?: return
+        val charOffset = state.sentenceStarts.getOrElse(sentence) { state.charOffset }
+        val snippet = ui.sentences.getOrElse(sentence) { ui.chapterTitle }
         viewModelScope.launch {
             runCatching {
                 addBookmarkUseCase(
                     bookId,
-                    Bookmark(
-                        chapterIndex = current.chapterIndex,
-                        charOffset = session.state.value?.charOffset ?: 0,
-                        snippet = current.chapterTitle,
-                    ),
+                    Bookmark(chapterIndex = ui.chapterIndex, charOffset = charOffset, snippet = snippet),
                 )
             }
-            refreshSideData()
-        }
-    }
-
-    fun removeBookmark(id: Long) {
-        viewModelScope.launch {
-            runCatching { deleteBookmarkUseCase(id) }
-            refreshSideData()
-        }
-    }
-
-    fun addAnnotation(note: String) {
-        val current = _ui.value
-        val offset = session.state.value?.charOffset ?: 0
-        viewModelScope.launch {
-            runCatching {
-                addAnnotationUseCase(
-                    bookId,
-                    Annotation(
-                        range = TextRange(current.chapterIndex, offset, offset, offset, offset),
-                        text = current.chapterTitle,
-                        note = note,
-                    ),
-                )
-            }
+            clearSelection()
             refreshSideData()
         }
     }
@@ -209,13 +253,29 @@ class ReaderViewModel(
         }
     }
 
+    fun removeBookmark(id: Long) {
+        viewModelScope.launch {
+            runCatching { deleteBookmarkUseCase(id) }
+            refreshSideData()
+        }
+    }
+
+    fun search(query: String) {
+        if (query.isBlank()) {
+            _ui.update { it.copy(searchResults = emptyList()) }
+            return
+        }
+        viewModelScope.launch {
+            val hits = runCatching { searchBook.hits(bookId, query) }.getOrDefault(emptyList())
+            _ui.update { it.copy(searchResults = hits) }
+        }
+    }
+
     fun previousChapter() {
         if (chapter > 0) open(chapter - 1)
     }
 
-    fun nextChapter() {
-        open(chapter + 1)
-    }
+    fun nextChapter() = open(chapter + 1)
 
     private fun refreshSideData() {
         viewModelScope.launch {
@@ -224,14 +284,6 @@ class ReaderViewModel(
             val annotations = runCatching { observeAnnotationsUseCase(bookId, chapterIndex) }
                 .getOrDefault(emptyList())
             _ui.update { it.copy(bookmarks = bookmarks, annotations = annotations) }
-        }
-    }
-
-    private fun paragraphsOf(state: ReaderState): List<String> {
-        val ranges = state.paragraphs.ifEmpty { listOf(state.sentences.indices) }
-        return ranges.mapNotNull { range ->
-            val text = range.mapNotNull { state.sentences.getOrNull(it) }.joinToString("")
-            text.ifBlank { null }
         }
     }
 

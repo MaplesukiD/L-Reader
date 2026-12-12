@@ -18,6 +18,8 @@ data class ReaderPreferences(
     val backgroundOpacity: Int = 25,
     val fontFamily: Int = 0,
     val fontPath: String = "",
+    /** 1 覆盖 / 2 平移 / 3 无动画 / 4 上下 / 5 仿真。 */
+    val pageMode: Int = 1,
     val readMode: Int = 0,
     val autoPage: Boolean = false,
     val autoPageSeconds: Int = 30,
