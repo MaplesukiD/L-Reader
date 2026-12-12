@@ -4,8 +4,8 @@ name: 发布 APK 到 Release
 #   1. git tag v1.1.2 && git push origin v1.1.2
 #   → 自动打出签名 Release 包并创建 GitHub Release，APK 名 L-Reader.apk（版本号 1.1.2）
 #
-# 版本号自动取自 tag（app/build.gradle 里读 GITHUB_REF_NAME 解析），
-# 不用手动改 build.gradle，tag 与版本号天然一致。
+# 版本号自动取自 tag（app/build.gradle.kts 里读 GITHUB_REF_NAME 解析），
+# 不用手动改构建脚本，tag 与版本号天然一致。
 #
 # 需要的 Secrets（仓库 Settings → Secrets and variables → Actions）：
 #   KEY_STORE      keystore 文件的 Base64（无换行）：base64 -w0 app/key.jks
@@ -45,20 +45,20 @@ jobs:
       - name: 缓存 sherpa AAR
         uses: actions/cache@v4
         with:
-          path: lib-tts-local/libs/sherpa-onnx.aar
-          key: tts-sherpa203-aar-v1
+          path: core/tts/libs/sherpa-onnx.aar
+          key: tts-sherpa203-aar-v2
 
       # 语音模型不再内置进包：应用内按需从镜像下载到私有存储（TtsModelStorage），
       # 这里只拉引擎 AAR（含 so），包体 ~60MB。
       - name: 拉取 sherpa AAR（不入库，CI 现拉）
         run: |
           set -e
-          mkdir -p lib-tts-local/libs
-          if [ ! -f lib-tts-local/libs/sherpa-onnx.aar ]; then
-            curl -fL --retry 3 --retry-delay 2 -o lib-tts-local/libs/sherpa-onnx.aar \
+          mkdir -p core/tts/libs
+          if [ ! -f core/tts/libs/sherpa-onnx.aar ]; then
+            curl -fL --retry 3 --retry-delay 2 -o core/tts/libs/sherpa-onnx.aar \
               https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
           fi
-          du -sh lib-tts-local/libs/sherpa-onnx.aar
+          du -sh core/tts/libs/sherpa-onnx.aar
 
       # 版本号由 tag 决定（build.gradle 读 GITHUB_REF_NAME），这里只打印确认
       - name: 版本号（自动取自 tag）

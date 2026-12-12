@@ -22,22 +22,15 @@
         android:theme="@style/Theme.LReader"
         tools:ignore="UnusedAttribute">
         <activity
-            android:name=".ui.AppHelpDocumentActivity"
-            android:exported="true" />
-        <activity android:name=".compose.LibrariesActivity" />
-        <activity
-            android:name=".compose.MainActivity"
+            android:name=".ui.MainActivity"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 文件管理器 / 微信「用其他应用打开」：外部 TXT 直接进导入 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
-
                 <category android:name="android.intent.category.DEFAULT" />
                 <data
                     android:mimeType="text/plain"
@@ -45,7 +38,6 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
-
                 <category android:name="android.intent.category.DEFAULT" />
                 <data
                     android:mimeType="text/plain"
@@ -53,12 +45,18 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
-
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-
+        <service
+            android:name=".service.PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
         <service
             android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
             android:enabled="false"
@@ -66,17 +64,6 @@
             <meta-data
                 android:name="autoStoreLocales"
                 android:value="false" /> <!-- 禁用Android自动存储语言 -->
-        </service>
-
-        <!-- 听书：后台/锁屏播放 + 通知栏控制 -->
-        <service
-            android:name=".hearbook.audio.HearBookPlaybackService"
-            android:exported="true"
-            android:foregroundServiceType="mediaPlayback"
-            tools:ignore="ExportedService,Instantiatable">
-            <intent-filter>
-                <action android:name="androidx.media3.session.MediaSessionService" />
-            </intent-filter>
         </service>
 
         <!-- 整本后台生成：WorkManager 的前台服务要声明 dataSync 类型，

@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="close">关闭</string>
-    <string name="desc_seekbar_remove">滑动条减少</string>
-    <string name="desc_seekbar_add">滑动条增加</string>
-</resources>
-

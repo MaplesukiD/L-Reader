@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="close">Close</string>
-    <string name="desc_seekbar_remove">Decrease Seekbar</string>
-    <string name="desc_seekbar_add">Increase Seekbar</string>
-</resources>

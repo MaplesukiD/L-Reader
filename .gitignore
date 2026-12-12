@@ -3,7 +3,7 @@
 .gradle
 .DS_Store
 
-# 构建产物（任意层级）
+# 构建产物
 build/
 captures/
 .externalNativeBuild
@@ -11,15 +11,11 @@ captures/
 local.properties
 
 *.jks
-
-.kotlin
-lib-rhino-android
-
 *.apk
 *.aab
 release/
 
-# 本地 TTS 二进制资源（用 fetch-assets.ps1 拉取，不入库）
-lib-tts-local/libs/*.aar
+# 本地 TTS 二进制依赖（tools/fetch-assets.ps1 拉取，不入库）
+core/tts/libs/*.aar
 app/src/main/assets/tts/
 build*.log

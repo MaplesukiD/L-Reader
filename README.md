@@ -1,66 +1,84 @@
 # L-Reader
 
-一款聚焦**本地 TXT 沉浸阅读与离线听书**的 Android 应用(Kotlin + Jetpack Compose + Material 3)。  
-默认以轻快纯粹的**阅读模式**进入，也可随时进入**听书模式**，配合应用内按需下载的中文离线语音包与 M4A 压缩音频缓存，兼顾小巧安装包体积、丝滑翻页手感与自然流畅的本地语音朗读体验。
+本地 TXT 阅读与离线听书的 Android 应用（Kotlin + Jetpack Compose + Material 3）。
+
+阅读为默认模式，可切换到听书模式：离线语音包按需下载，音频按章生成并缓存。
 
 ---
 
-## 核心特色与功能
+## 功能概览
 
-### 1. 书架与智能分章导入
-- **免繁琐配置导入**: 自动识别 UTF-8 / GBK / GB18030 等编码，支持多本 TXT 批量入队导入、实时进度展示与随时取消。
-- **Legado 风格智能分章引擎**: 内置多套目录正则规则与规则竞争机制，有效过滤引号对白、正文中夹杂的序号列表与过短伪章;导入前和书籍详情页均支持重命名、拆分、删除与**重新分章**。
-- **书架管理**: 支持自定义封面、书架分组、排序、长按批量清理或彻底删除书籍及对应音频缓存。
+### 书架与导入
+- 导入 TXT：正则目录规则分章，导入前预览章节；空章/丢弃章节在装配阶段跳过。
+- 书架：按最近阅读排序、按分组筛选；书名重命名、删除书籍与其音频缓存。
+- 书籍详情：查看章节列表，选择阅读或听书。
 
-### 2. 沉浸式阅读体验
-- **6 种翻页方式**: `滚动`/ `上下` / `仿真`/ `覆盖`/ `平移` / `无动画`;支持统一点击分区、音量键翻页与跨章无缝衔接。
-- **精细排版与简繁同源**: 支持字号、行距、段距、字体自定义;支持转换`简体`/ `繁体`，并按书籍持久化，支持正文、全文检索与语音朗读同步转换。
-- **精准选词与全书检索**: 长按正文可拖动两端角标精准划词，提供 `划线 | 复制 | 书签`;目录支持按卷折叠、标注汇总与基于 Room FTS4 的全书毫秒级检索。
+### 阅读
+- 两种阅读方式：滚动与上下分页，跟随设置即时生效。
+- 排版可调：字号、行高、段间距。
+- 主题：11 套配色（含动态取色）与跟随系统深色；自动翻页（秒数可配）。
+- 定位与批注：按章内字符偏移保存进度、书签、划线标注备注。
+- 全书检索：Room FTS4 索引，命中定位到章/句。
 
-### 3. 离线 AI 听书与播控体验
-- **阅读与听书模式分离**: 冷启动默认进入纯阅读模式，点击开启听书后再按需加载语音引擎，不拖慢日常看书。
-- **三大精简音色引擎**: 
-  1. **系统语音**: `0 MB`，免下载开箱即用，调用系统自带 `TextToSpeech`。
-  2. **标贝清朗(女)**: 22.05kHz Matcha + Vocos 标贝录音棚纯中文女声，结巴分词前端，无洋腔底噪。
-  3. **超文清朗(男)**: 22.05kHz Piper 清朗男声，纯中文拼音前端，带自然换气停顿。
-- **国内镜像加速与独立管理**: 支持阿里云 ModelScope 镜像、HF 镜像与官方源，支持 HTTP Range 断点续传;各语音包独立下载、独立进度条、独立移除，「清理缓存」提供二次确认并明确区分仅清音频缓存或连同语音包一并清除。
-- **极速跳播与流畅断句**: 单次推理上限放宽至 110 字减少句中割裂，首组保持 50 字轻量化起播;点击 **「从此句朗读」** 若目标位置未合成，将优先切出极速起头包秒出声再流式补齐后续音频;支持后台 WorkManager 整本离线预生成。
-- **专注听书与人性化交互**: 
-  - **专注听书页**: 支持轻触任意句子直接跳读;顶部展示当前章名与「退出专注 / 退出听书」;配备 **0.5x–3.0x 磁性吸附倍速滑杆**(关键节点防抖吸附)及睡眠定时(倒计时 / 本章播完停 / 本段播完停)。
-  - **自动居中跟读与防误打断**: 朗读当前句高亮并自动居中;长按选词时自动定格界面、取消选中立即回正;手动滑走浏览短时间无操作后自动归位。
-  - **统一悬浮窗 & 系统媒体控制**: 离开正文切换至目录、书架或设置页时自动浮现底部药丸播控条，回到正文自动隐身且播放不断;锁屏与系统通知栏集成 Media3 `MediaSessionService` 持续播控。
-- **M4A 高压缩音频缓存**: 合成 PCM 经软限幅峰值归一化消除削波杂音后编码为 `96kbps` AAC-LC (`.m4a`)，兼顾清亮语音频响与小体积存储，并支持按章导出分享。
+### 听书
+- 离线 TTS：系统语音 + 本地 sherpa-onnx 语音包，按音量/模型独立下载与删除。
+- 播放：Media3 `MediaSessionService`（锁屏/通知栏控制）、上一章/下一章、按句起播。
+- 生成：按章排队、优先级抢占、预取与缓存池淘汰；合成结果落盘复用。
+- 睡眠定时：按分钟 / 本章完 / 本段完。
 
+### 其它
+- 简繁转换（原文 / 简体 / 繁体，按书保存）。
+- 文本替换规则（显示 / 朗读 / 索引统一入口）。
+- 应用内更新（检查版本、断点下载、校验后调起安装）。
 
 ---
 
-## 技术栈与模块结构
+## 模块结构（22 个产品模块）
 
-| 类别 / 模块 | 说明 |
+依赖方向：`app → feature / usecase / session → data-api / audio-api / tts-api → 实现模块`。
+产品模块依赖白名单由 `build-logic` 的 `lreader.architecture` 插件在构建期校验。
+
+| 模块 | 职责 |
 |---|---|
-| 语言与界面 | Kotlin 2.1.10 · Jetpack Compose (BOM 2025.02.00) · Material 3 |
-| 系统要求 | `minSdk 26` (Android 8.0+) · `compileSdk / targetSdk 35` · `arm64-v8a` |
-| 媒体与语音 | AndroidX Media3 1.5.1 (`ExoPlayer` + `MediaSessionService`) · `sherpa-onnx` v2.0.3 · `MediaCodec` / `MediaMuxer` |
-| 数据与后台 | Room 2.6.1 (FTS4 全文检索) · Jetpack DataStore · WorkManager 2.9.1 |
-| `app` | UI 界面、阅读引擎(分页/滚动/仿真翻页)、听书会话、播放控制、应用内更新与仓库管理 |
-| `lib-tts-local` | 本地 TTS 抽象、`sherpa-onnx` JNI 封装、语音包目录定义与镜像断点下载器 |
-| `lib-database` | Room 数据库、Migration 与书籍/章节/进度/标注/替换规则 DAO |
-| `lib-common` / `lib-compose` | 通用工具、音频电平计算与共享 Compose 基础组件 |
-| `baselineprofile` / `macrobenchmark` | 启动基线配置文件与真机冷启动性能基准模块 |
+| `:app` | Application、Activity、导航壳、前台播放服务、组合根 `AppGraph`、日志与崩溃处理 |
+| `:feature:shelf` / `reader` / `listen` / `settings` / `update` | 各页面 UI、页面状态（ViewModel）与用户动作；只依赖契约与用例 |
+| `:core:model` | 领域值对象（书/章/进度/标注/播放/设置值） |
+| `:core:text` | 编码探测外的纯文本能力：目录规则、分章、分句、替换、简繁、分页与锚点 |
+| `:core:common` | 纯 Kotlin 通用小件（调度器/时钟抽象） |
+| `:core:ui` | Compose 设计系统与主题（`ThemeKey` + 配色方案） |
+| `:core:diagnostics` | 诊断事件模型与 sink 契约 |
+| `:core:data-api` | 数据端口（书目/章节/进度/标注/书签/设置/音频元数据/搜索索引） |
+| `:core:database` | Room 实体、拆分后的 DAO、schema（pre-release 基线 v1） |
+| `:core:data` | 端口实现：Room 适配、DataStore 设置、事务 |
+| `:core:audio-api` / `:core:audio` | 播放与生成契约 / Media3+编解码实现、缓存池与调度 |
+| `:core:tts-api` / `:core:tts` | 合成与语音包契约 / 系统 TTS、sherpa-onnx、模型存储 |
+| `:core:usecase` | 导入、搜索、进度、标注、设置等应用用例 |
+| `:core:session` | 进程级阅读/播放会话状态与命令门面（无 Android/UI 依赖） |
+| `:core:update-api` / `:core:update` | 更新契约 / HTTP 下载、校验与安装适配 |
+| `:baselineprofile`、`:macrobenchmark` | 启动基线与真机性能基准（工具模块，不参与产品依赖白名单） |
+
+构建脚本统一为 Kotlin DSL，版本集中在 `gradle/libs.versions.toml`；
+公共 Android/Kotlin 配置由 `build-logic` 约定插件提供，模块只声明差异部分。
 
 ---
 
 ## 构建说明
 
-- **环境要求**: JDK 17、Android SDK 35、`minSdk 26`
+环境要求：JDK 17、Android SDK 35（`minSdk 26`）。
 
 ```powershell
-# 1. 拉取 sherpa-onnx 运行时 AAR(约 50MB，不入库，仅首次需要)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1
+# 1) 拉取 sherpa-onnx 运行时 AAR（约 50MB，不入库，仅首次需要）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\fetch-assets.ps1
 
-# 2. 构建 Debug / Release APK
-.\gradlew : app: assembleAppDebug
+# 2) 编译 Debug APK
+.\gradlew.bat :app:assembleAppDebug
+
+# 3) 全量门禁：架构校验 + 编译 + 单测 + lint + 截图比对
+.\gradlew.bat verifyArchitecture clean build lint verifyRoborazziAppDebug
 ```
+
+截图基线记录：`.\gradlew.bat recordRoborazziAppDebug`（产物在 `app/screenshot`）。
+
 ---
 
 ## 致谢
@@ -74,7 +92,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\fetch-assets.ps1
 
 ## License
 
-本项目采用 [MIT License](LICENSE) 开源协议: 
+本项目采用 [MIT License](LICENSE) 开源协议:
 
 ```text
 Copyright (c) 2025-2026 MaplesukiD (L-Reader)
