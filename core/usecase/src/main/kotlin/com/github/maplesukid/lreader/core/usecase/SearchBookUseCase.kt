@@ -19,6 +19,17 @@ class SearchBookUseCase(
     private val rules: ReplaceRuleStore,
     private val search: SearchStore,
 ) {
+    data class Hit(
+        val chapterIndex: Int,
+        val sentenceIndex: Int,
+        val snippet: String,
+    )
+
+    suspend fun hits(bookId: BookId, query: String, limit: Int = 80): List<Hit> =
+        invoke(bookId, query, limit).map {
+            Hit(it.chapterIndex, it.sentenceIndex, it.snippet)
+        }
+
     suspend operator fun invoke(bookId: BookId, query: String, limit: Int = 200): List<SearchHit> {
         val raw = query.trim()
         if (raw.isEmpty()) return emptyList()

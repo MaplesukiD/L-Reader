@@ -17,7 +17,7 @@ class ReaderSession(
     private val _state = MutableStateFlow<ReaderState?>(null)
     val state: StateFlow<ReaderState?> = _state.asStateFlow()
 
-    suspend fun open(bookId: BookId, chapterIndex: Int): Boolean {
+    suspend fun open(bookId: BookId, chapterIndex: Int, charOffset: Int = 0): Boolean {
         val loaded = loadChapter(bookId, chapterIndex) ?: return false
         _state.value = ReaderState(
             chapter = chapterIndex,
@@ -25,6 +25,7 @@ class ReaderSession(
             sentences = loaded.parsed.sentences,
             groups = loaded.parsed.groups,
             paragraphs = loaded.parsed.paragraphs,
+            charOffset = charOffset,
         )
         return true
     }

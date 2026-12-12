@@ -20,8 +20,10 @@ class RoomReplaceRuleStore(
     override suspend fun all(): List<ReplaceRule> =
         db.replaceRuleDao().all().map { it.toModel() }
 
-    override suspend fun save(rule: ReplaceRule): Long =
+    override suspend fun save(rule: ReplaceRule): Long {
         db.replaceRuleDao().upsert(rule.toEntity())
+        return rule.id
+    }
 
     override suspend fun delete(id: Long) {
         db.replaceRuleDao().delete(id)

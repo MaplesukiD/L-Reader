@@ -79,6 +79,7 @@ fun MigratedRoot(
     when (destination) {
         Destination.SHELF -> ShelfRoute(
             observeShelf = graph.observeShelf,
+            observeChapters = graph.observeChapters,
             onBookClick = {
                 selectedBook = it.id
                 selectedSummary = it
@@ -100,6 +101,14 @@ fun MigratedRoot(
                     bookId = bookId,
                     session = graph.readerSession,
                     saveReading = graph.saveReading,
+                    observeChapters = graph.observeChapters,
+                    searchBook = graph.searchBook,
+                    observeBookmarks = graph.observeBookmarks,
+                    addBookmark = graph.addBookmark,
+                    deleteBookmark = graph.deleteBookmark,
+                    observeAnnotations = graph.observeAnnotations,
+                    addAnnotation = graph.addAnnotation,
+                    deleteAnnotation = graph.deleteAnnotation,
                     restoreProgress = graph.restoreProgress,
                     play = play,
                     onBack = { destination = Destination.SHELF },
@@ -142,6 +151,8 @@ fun MigratedRoot(
                     bookId = bookId,
                     chapters = graph.observeChapters,
                     playback = graph.playbackSession,
+                    packs = graph.packManager,
+                    sleep = graph.sleepController,
                     onBack = { destination = Destination.SHELF },
                 )
             }
@@ -149,6 +160,9 @@ fun MigratedRoot(
 
         Destination.SETTINGS -> SettingsRoute(
             observeSettings = graph.observeSettings,
+            observeRules = graph.observeReplaceRules,
+            saveRule = graph.saveReplaceRule,
+            deleteRule = graph.deleteReplaceRule,
             commands = graph.settingsCommands,
             onBack = { destination = Destination.SHELF },
             onCheckUpdate = { showUpdate = true },

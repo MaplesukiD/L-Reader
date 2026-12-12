@@ -18,9 +18,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.github.maplesukid.lreader.core.model.settings.ReplaceRule
 
 
 
@@ -33,13 +38,28 @@ fun SettingsScreen(
     onFontSize: (Int) -> Unit,
     onLineHeight: (Int) -> Unit,
     onParagraphGap: (Int) -> Unit,
+    onThemeIndex: (Int) -> Unit,
+    onThemeAuto: (Boolean) -> Unit,
+    onReadMode: (Int) -> Unit,
+    onAutoPage: (Boolean) -> Unit,
     onSpeed: (Float) -> Unit,
     onSkipBrackets: (Boolean) -> Unit,
     onAutoNext: (Boolean) -> Unit,
     onPrefetchAhead: (Int) -> Unit,
     onPoolChapters: (Int) -> Unit,
     onCheckUpdate: () -> Unit = {},
+    onAddRule: (String, String, String) -> Unit = { _, _, _ -> },
+    onDeleteRule: (Long) -> Unit = {},
 ) {
+    var addingRule by remember { mutableStateOf(false) }
+    if (addingRule) {
+        ReplaceRuleDialog(
+            onDismiss = { addingRule = false },
+            onSave = { name, pattern, replacement ->
+                onAddRule(name, pattern, replacement)
+            },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -112,10 +132,30 @@ fun SettingsScreen(
                 )
             }
             item {
+                SectionTitle("替换规则")
+                state.replaceRules.forEach { rule ->
+                    RuleRow(rule = rule, onDelete = { onDeleteRule(rule.id) })
+                }
+                TextButton(onClick = { addingRule = true }) { Text("新增规则") }
+            }
+
+            item {
                 SectionTitle("更新")
                 TextButton(onClick = onCheckUpdate) { Text("检查更新") }
             }
         }
+    }
+}
+
+@Composable
+private fun RuleRow(rule: ReplaceRule, onDelete: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("${rule.name}: ${rule.pattern} → ${rule.replacement}")
+        TextButton(onClick = onDelete) { Text("删除") }
     }
 }
 

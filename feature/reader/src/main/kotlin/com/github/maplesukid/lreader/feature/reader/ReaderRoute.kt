@@ -14,7 +14,15 @@ fun ReaderRoute(
     bookId: BookId,
     session: ReaderSession,
     saveReading: com.github.maplesukid.lreader.core.usecase.SaveReadingProgressUseCase,
+    observeChapters: com.github.maplesukid.lreader.core.usecase.ObserveChaptersUseCase,
     restoreProgress: com.github.maplesukid.lreader.core.usecase.RestoreProgressUseCase,
+    searchBook: com.github.maplesukid.lreader.core.usecase.SearchBookUseCase,
+    observeBookmarks: com.github.maplesukid.lreader.core.usecase.ObserveBookmarksUseCase,
+    addBookmark: com.github.maplesukid.lreader.core.usecase.AddBookmarkUseCase,
+    deleteBookmark: com.github.maplesukid.lreader.core.usecase.DeleteBookmarkUseCase,
+    observeAnnotations: com.github.maplesukid.lreader.core.usecase.ObserveAnnotationsUseCase,
+    addAnnotation: com.github.maplesukid.lreader.core.usecase.AddAnnotationUseCase,
+    deleteAnnotation: com.github.maplesukid.lreader.core.usecase.DeleteAnnotationUseCase,
     play: com.github.maplesukid.lreader.core.model.playback.PlayState?,
     onBack: () -> Unit,
     onOpenToc: () -> Unit,
@@ -24,7 +32,7 @@ fun ReaderRoute(
     val vm: ReaderViewModel = viewModel(
         key = bookId.value,
         factory = viewModelFactory {
-            initializer { ReaderViewModel(bookId, session, saveReading, restoreProgress, onState) }
+            initializer { ReaderViewModel(bookId, session, saveReading, observeChapters, restoreProgress, searchBook, observeBookmarks, addBookmark, deleteBookmark, observeAnnotations, addAnnotation, deleteAnnotation, onState) }
         },
     )
     val state by vm.ui.collectAsState()
@@ -38,5 +46,11 @@ fun ReaderRoute(
         onTogglePlay = onTogglePlay,
         onPreviousChapter = vm::previousChapter,
         onNextChapter = vm::nextChapter,
+        onChapterSelected = { vm.open(it) },
+        onSearch = vm::search,
+        onAddBookmark = vm::addBookmark,
+        onRemoveBookmark = vm::removeBookmark,
+        onAddAnnotation = vm::addAnnotation,
+        onRemoveAnnotation = vm::removeAnnotation,
     )
 }

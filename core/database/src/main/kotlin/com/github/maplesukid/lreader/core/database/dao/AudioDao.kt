@@ -2,6 +2,7 @@ package com.github.maplesukid.lreader.core.database.dao
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.Upsert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.github.maplesukid.lreader.core.database.entity.AudioChapterEntity
@@ -11,7 +12,7 @@ import com.github.maplesukid.lreader.core.database.entity.ChapterTouchRow
 @Dao
 abstract class AudioDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     abstract suspend fun upsertChapter(chapter: AudioChapterEntity)
 
     @Query("SELECT * FROM audio_chapter WHERE bookId = :bookId AND idx = :idx")
@@ -26,7 +27,7 @@ abstract class AudioDao {
     @Query("DELETE FROM audio_chapter WHERE bookId = :bookId")
     abstract suspend fun deleteChaptersOfBook(bookId: String)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     abstract suspend fun upsertGroups(groups: List<AudioGroupEntity>)
 
     @Query("SELECT * FROM audio_group WHERE bookId = :bookId AND idx = :idx ORDER BY g")

@@ -111,19 +111,27 @@ class GenerationScheduler(
         cancelNative = { deps.tts?.cancel() },
     )
 
-    private val _ready = MutableStateFlow<Set<Int>>(emptySet())
-    val ready: StateFlow<Set<Int>> = _ready
+    private val readyStore = ReadyChapterStore(
+        cache = { deps.cache },
+        bookId = { deps.bookId },
+        signature = { deps.sig },
+    )
+    private val prefetchPolicy = AudioPrefetchPolicy()
+    private val generator = ChapterAudioGenerator { deps.tts }
+    private val evictor = AudioCacheEvictor(
+        scope = scope,
+        cache = { deps.cache },
+        bookId = { deps.bookId },
+    )
+    val ready: StateFlow<Set<Int>> = readyStore.ready
 
     fun clearReady() {
-        _ready.value = emptySet()
+        readyStore.clear()
     }
 
     /** refreshReady 结果缓存：签名和音频版本都没变就不重新读盘 */
-    private var readyCacheKey: String = ""
-    private var readyCacheSet: Set<Int> = emptySet()
 
     /** 池维护丢到后台，不挡界面；30 秒内最多跑一次（批量生成时避免 O(N²)） */
-    private var lastPoolAt = 0L
 
     fun request(chapter: Int, prio: AudioTaskManager.Prio, startFrom: Int = 0) {
         if (deps.sig.isEmpty() || !deps.engineReady) return
@@ -161,7 +169,7 @@ class GenerationScheduler(
         }
         // 批量只生成，绝不自动出声
         playback.pendingSeek = null
-        val list = indices.filter { it >= 0 && !_ready.value.contains(it) }
+        val list = indices.filter { it >= 0 && !readyStore.ready.value.contains(it) }
         list.forEach { request(it, AudioTaskManager.Prio.LOW) }
         deps.diagnostics.info("批量", "加入队列 ${list.size} 章")
         deps.reportStatus("已加入批量队列：${list.size} 章（完成的会自动跳过）")
@@ -169,33 +177,25 @@ class GenerationScheduler(
 
     fun prefetchFrom(chapter: Int) {
         if (!deps.hearOn) return
-        val count = deps.chapterCount
-        if (count <= 0) return
-        if (deps.sig.isEmpty()) return
-        val end = minOf(chapter + (deps.prefetchAhead), count - 1)
-        for (i in (chapter + 1)..end) {
-            if (_ready.value.contains(i)) continue
-            request(i, AudioTaskManager.Prio.NORMAL)
-        }
+        val list = prefetchPolicy.nextChapters(
+            currentChapter = chapter,
+            chapterCount = deps.chapterCount,
+            ahead = deps.prefetchAhead,
+            alreadyReady = readyStore.ready.value,
+        )
+        list.forEach { request(it, AudioTaskManager.Prio.NORMAL) }
     }
 
     fun enforcePoolLater(chapter: Int) {
-        val r = deps.cache ?: return
-        val bid = deps.bookId
-        val ahead = deps.prefetchAhead
-        val maxCh = deps.poolChapters
-        if (maxCh <= 0) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastPoolAt < 30_000L) return
-        lastPoolAt = now
-        scope.launch {
-            val protectCur = deps.curCh.takeIf { it >= 0 } ?: chapter
-            runCatching { r.enforcePool(bid, protectCur, chapter + ahead, maxChapters = maxCh) }
-            // 淘汰会删章；同步刷新「已完成」标记，别让界面还显示已生成
+        evictor.schedule(
+            protectChapter = deps.curCh.takeIf { it >= 0 } ?: chapter,
+            throughChapter = chapter + deps.prefetchAhead,
+            maxChapters = deps.poolChapters,
+        ) {
             refreshReady()
-            playback.retainReady(_ready.value)
-            // 播放列表同步清理：只留已完成 + 当前章，正在播的不动
-            val keep = _ready.value.mapTo(mutableSetOf()) { HearBookPlayer.keyOf(bid, it) }
+            playback.retainReady(readyStore.ready.value)
+            val bid = deps.bookId
+            val keep = readyStore.ready.value.mapTo(mutableSetOf()) { HearBookPlayer.keyOf(bid, it) }
             keep.add(HearBookPlayer.keyOf(bid, deps.curCh))
             deps.player?.trimExcept(keep)
         }
@@ -213,9 +213,8 @@ class GenerationScheduler(
         playback.loaded = 0
         playback.generated = 0
         playback.ready = playback.base
-        _ready.value = emptySet()
-        readyCacheKey = ""
-        readyCacheSet = emptySet()
+        readyStore.clear()
+
         startsCache.clear()
         previewGroups.clear()
         runCatching {
@@ -226,36 +225,14 @@ class GenerationScheduler(
     }
 
     suspend fun refreshReady() {
-        val r = deps.cache ?: return
-        val s = deps.sig
-        val bid = deps.bookId
-        if (s.isEmpty()) {
-            _ready.value = emptySet()
-            return
-        }
-        val key = "$bid|$s|${deps.cache?.generation() ?: 0}"
-        if (key == readyCacheKey) {
-            _ready.value = readyCacheSet
-            return
-        }
-        // 一次列目录，只对已生成过音频的章读 _done，避免按章数 N 次读盘
-        val dirs = runCatching { r.bookDir(bid).listFiles() }.getOrNull()
-        val set = mutableSetOf<Int>()
-        dirs?.forEach { d ->
-            if (!d.isDirectory || !d.name.startsWith("a")) return@forEach
-            val idx = d.name.removePrefix("a").toIntOrNull() ?: return@forEach
-            if (r.isChapterReady(bid, idx, s)) set.add(idx)
-        }
-        readyCacheKey = key
-        readyCacheSet = set
-        _ready.value = set
+        readyStore.refresh()
     }
 
     fun markReady(ch: Int, expectGen: Int, expectBook: String, expectSig: String) {
         // 任务已作废就不再写完成集合，避免清缓存/切书后残留
         if (taskQueue.generation() != expectGen) return
         if (deps.bookId != expectBook || deps.sig != expectSig) return
-        _ready.update { it + ch }
+        readyStore.markReady(ch)
         playback.markReady(ch)
         deps.diagnostics.info("完成", "第 ${ch + 1} 章已生成")
         // 预取/批量生成的章也打一次访问戳：否则 LRU 淘汰会先把刚预取好的章删掉，
@@ -596,7 +573,7 @@ class GenerationScheduler(
                         File(File(r.bookDir(bid), ".jump_tmp"), "${ch}_${i}_P.wav")
                     } else null
                     val groupSents = range.map { sentences.getOrNull(it).orEmpty() }
-                    t.synthesizeGroup(
+                    generator.synthesizeGroup(
                         groupSentences = groupSents,
                         outFile = targetFile,
                         previewFile = previewFile,

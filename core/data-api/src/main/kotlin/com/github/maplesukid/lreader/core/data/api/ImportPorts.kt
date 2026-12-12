@@ -29,6 +29,12 @@ interface ImportStore {
 
     /** Called only after every chapter and search document is committed. */
     suspend fun publish(bookId: BookId)
+
+    /** Deletes an unpublished import and its child rows; safe to retry. */
+    suspend fun cancel(bookId: BookId)
+
+    /** Startup recovery for imports interrupted before publish. */
+    suspend fun cleanupIncomplete(importedBefore: Long)
 }
 
 /** One FTS row; matchText is character-spaced, rawText is original display text. */

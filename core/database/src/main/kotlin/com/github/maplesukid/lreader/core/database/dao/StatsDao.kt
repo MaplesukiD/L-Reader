@@ -2,6 +2,7 @@ package com.github.maplesukid.lreader.core.database.dao
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.Upsert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
@@ -13,7 +14,7 @@ abstract class StatsDao {
     @Query("SELECT * FROM daily_stats WHERE date = :date AND bookId = :bookId")
     abstract suspend fun stats(date: String, bookId: String): DailyStatsEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     abstract suspend fun upsert(stats: DailyStatsEntity)
 
     @Transaction

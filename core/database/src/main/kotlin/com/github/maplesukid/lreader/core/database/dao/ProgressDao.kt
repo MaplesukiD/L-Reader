@@ -2,6 +2,7 @@ package com.github.maplesukid.lreader.core.database.dao
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.Upsert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
@@ -23,7 +24,7 @@ abstract class ProgressDao {
     @Query("SELECT bookId, chapterIndex, charOffset, sentenceIndex FROM progress")
     abstract suspend fun allTextProgress(): List<ProgressTextRow>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     abstract suspend fun upsert(progress: ProgressEntity)
 
     /** Text progress only; audio progress lives in its own table. */
@@ -58,7 +59,7 @@ abstract class ProgressDao {
 
     // chapter_read
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     abstract suspend fun upsertChapterReads(reads: List<ChapterReadEntity>)
 
     @Query("SELECT * FROM chapter_read WHERE bookId = :bookId")
@@ -78,7 +79,7 @@ abstract class ProgressDao {
     @Query("SELECT * FROM audio_progress WHERE bookId = :bookId")
     abstract fun observeListeningProgress(bookId: String): Flow<AudioProgressEntity?>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     abstract suspend fun upsertListeningProgress(entity: AudioProgressEntity)
 
     @Query("DELETE FROM audio_progress WHERE bookId = :bookId")

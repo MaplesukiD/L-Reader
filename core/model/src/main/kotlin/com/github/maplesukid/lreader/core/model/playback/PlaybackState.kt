@@ -18,6 +18,7 @@ data class ReaderState(
     val sentences: List<String>,
     val groups: List<IntRange>,
     val paragraphs: List<IntRange> = emptyList(),
+    val charOffset: Int = 0,
     val atEnd: Boolean = false,
 )
 

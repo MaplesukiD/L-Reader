@@ -41,7 +41,7 @@
     ],
     ":feature:shelf": [":core:model", ":core:ui", ":core:usecase", ":core:session"],
     ":feature:reader": [":core:model", ":core:text", ":core:ui", ":core:usecase", ":core:session"],
-    ":feature:listen": [":core:model", ":core:ui", ":core:usecase", ":core:session"],
+    ":feature:listen": [":core:model", ":core:ui", ":core:usecase", ":core:session", ":core:tts-api", ":core:audio-api"],
     ":feature:settings": [":core:model", ":core:ui", ":core:usecase", ":core:session"],
     ":feature:update": [":core:ui", ":core:update-api"],
     ":core:session": [":core:model", ":core:usecase", ":core:audio-api", ":core:diagnostics"],

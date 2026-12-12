@@ -55,6 +55,23 @@ class RoomImportStore(
     override suspend fun publish(bookId: BookId) {
         db.bookDao().publish(bookId.value)
     }
+
+    override suspend fun cancel(bookId: BookId) {
+        db.withTransaction {
+            if (db.bookDao().isUnpublished(bookId.value) == 0) return@withTransaction
+            db.chapterDao().deleteOfBook(bookId.value)
+            db.searchDao().deleteOfBook(bookId.value)
+            db.audioDao().deleteChaptersOfBook(bookId.value)
+            db.audioDao().deleteGroupsOfBook(bookId.value)
+            db.bookDao().deleteUnpublished(bookId.value)
+        }
+    }
+
+    override suspend fun cleanupIncomplete(importedBefore: Long) {
+        db.bookDao().unpublishedIds(importedBefore).forEach { id ->
+            cancel(BookId(id))
+        }
+    }
 }
 
 class RoomSearchIndexStore(

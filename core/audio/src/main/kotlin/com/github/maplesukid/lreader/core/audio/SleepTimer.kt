@@ -19,7 +19,7 @@ import com.github.maplesukid.lreader.core.model.settings.SleepMode
 class SleepTimer(
     private val scope: CoroutineScope,
     private val deps: Deps,
-) {
+) : com.github.maplesukid.lreader.core.audio.api.SleepController {
 
     interface Deps {
         fun setPlayerVolume(volume: Float)
@@ -36,24 +36,24 @@ class SleepTimer(
     private val _sleepMinutes = MutableStateFlow(0)
 
     /** 剩余定时分钟数，0 = 未开启 */
-    val sleepMinutes: StateFlow<Int> = _sleepMinutes
+    override val sleepMinutes: StateFlow<Int> = _sleepMinutes
 
     /** 睡眠模式：分钟倒计时 / 本章播完停 / 本段播完停 */
     private val _mode = MutableStateFlow(SleepMode.OFF)
-    val mode: StateFlow<SleepMode> = _mode
+    override val mode: StateFlow<SleepMode> = _mode
 
     /** 本段模式的起点组：播到别的组就停 */
     @Volatile
     private var groupStart = -1
 
     /** 用户手动恢复播放：淡出作废 + 音量拉回（原来 resume() 开头两行） */
-    fun disarmForResume() {
+    override fun disarmForResume() {
         fadeGuard++
         deps.setPlayerVolume(1f)
     }
 
     /** 本章播完就停：连播逻辑看到它会先停，不再接下一章 */
-    fun sleepAtChapterEnd() {
+    override fun sleepAtChapterEnd() {
         sleepJob?.cancel()
         sleepJob = null
         fadeGuard++
@@ -63,7 +63,7 @@ class SleepTimer(
     }
 
     /** 本段（组）播完就停：切到别的组即停 */
-    fun sleepAtGroupEnd(fromGroup: Int) {
+    override fun sleepAtGroupEnd(fromGroup: Int) {
         sleepJob?.cancel()
         sleepJob = null
         fadeGuard++
@@ -93,7 +93,7 @@ class SleepTimer(
     }
 
     /** minutes <= 0 表示取消 */
-    fun setSleepTimer(minutes: Int) {
+    override fun setSleepTimer(minutes: Int) {
         sleepJob?.cancel()
         sleepJob = null
         fadeGuard++

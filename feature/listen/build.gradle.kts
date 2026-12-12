@@ -34,6 +34,8 @@ dependencies {
     implementation(project(":core:ui"))
     implementation(project(":core:usecase"))
     implementation(project(":core:session"))
+    implementation(project(":core:tts-api"))
+    implementation(project(":core:audio-api"))
     implementation(libs.bundles.lifecycle)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)

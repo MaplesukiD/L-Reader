@@ -53,6 +53,7 @@ fun ShelfScreen(
     onRefresh: () -> Unit,
     onOpenListen: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onBookDetails: (BookSummary) -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -113,7 +114,7 @@ fun ShelfScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     items(state.books, key = { it.id.value }) { book ->
-                        BookCard(book = book, onClick = { onBookClick(book) })
+                        BookCard(book = book, onClick = { onBookClick(book) }, onDetails = { onBookDetails(book) })
                     }
                 }
             }
@@ -122,7 +123,7 @@ fun ShelfScreen(
 }
 
 @Composable
-private fun BookCard(book: BookSummary, onClick: () -> Unit) {
+private fun BookCard(book: BookSummary, onClick: () -> Unit, onDetails: () -> Unit) {
     Card(onClick = onClick) {
         Column(Modifier.fillMaxWidth()) {
             Box(
@@ -154,6 +155,7 @@ private fun BookCard(book: BookSummary, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                TextButton(onClick = onDetails) { Text("详情") }
             }
         }
     }

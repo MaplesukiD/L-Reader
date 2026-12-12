@@ -58,6 +58,20 @@ foreach ($module in $pure) {
     }
 }
 
+# 3. Feature packages must not import other features, app or implementation packages.
+Get-ChildItem (Join-Path $Root 'feature') -Directory | ForEach-Object {
+    $featureName = $_.Name
+    $src = Join-Path $_.FullName 'src'
+    if (-not (Test-Path $src)) { return }
+    Get-ChildItem $src -Recurse -File -Include *.kt | ForEach-Object {
+        $pattern = '^import com\.github\.maplesukid\.lreader\.(app|core\.(data|audio|tts|update)\.(?!api))|^import com\.github\.maplesukid\.lreader\.feature\.(?!' + $featureName + ')'
+        $matches = Select-String -Path $_.FullName -Pattern $pattern
+        foreach ($m in $matches) {
+            $failures.Add("forbidden feature import: $($_.FullName):$($m.LineNumber): $($m.Line.Trim())")
+        }
+    }
+}
+
 if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Host "FAIL $_" -ForegroundColor Red }
     exit 1

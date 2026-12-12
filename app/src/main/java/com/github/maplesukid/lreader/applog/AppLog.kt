@@ -20,7 +20,7 @@ import java.util.Locale
  */
 object AppLog {
 
-    private const val FILE_NAME = "hearbook.log"
+    private const val FILE_NAME = "lreader.log"
     private const val MAX_BYTES = 512 * 1024L
     private val HEADER_RE = Regex("""^(\d{2}-\d{2}) \d{2}:\d{2}:\d{2}\.\d{3} ([VDIWE?]) .*""")
 

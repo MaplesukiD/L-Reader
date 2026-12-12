@@ -26,6 +26,11 @@ tasks.register("verifyArchitecture") {
         def violations = []
         rootProject.allprojects.each { p ->
             def modulePath = p.path.startsWith(":") ? p.path : ":" + p.path
+            if ((modulePath.startsWith(":core") || modulePath.startsWith(":feature")) &&
+                modulePath != ":core" && modulePath != ":feature" &&
+                !products.contains(modulePath)) {
+                violations << "unregistered product module: ${modulePath}".toString()
+            }
             if (!products.contains(modulePath)) return
             def allowedForModule = allowed[modulePath] ?: []
             p.configurations.each { cfg ->

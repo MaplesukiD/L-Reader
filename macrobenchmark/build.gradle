@@ -31,3 +31,11 @@ dependencies {
     implementation(libs.benchmark.macro.junit4)
     implementation(libs.ext.junit)
 }
+
+// Device-only benchmark tests are not part of the JVM/build gate.
+tasks.configureEach {
+    if (name.startsWith("connected") && name.endsWith("AndroidTest")) {
+        enabled = false
+    }
+}
+

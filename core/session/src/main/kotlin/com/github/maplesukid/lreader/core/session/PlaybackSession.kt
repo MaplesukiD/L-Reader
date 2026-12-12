@@ -41,7 +41,17 @@ class PlaybackSession(
     private var groupOnDiskResolver: (Int, Int) -> Boolean = groupOnDisk
     private var groupStartsResolver: (Int, Int) -> IntArray? = groupStarts
     private var openChapterCallback: (Int, Int?) -> Unit = openChapter
+    private var disarmSleepAction: () -> Unit = disarmSleepCallback
+    private var chapterFinishedAction: (Int) -> Unit = chapterFinished
     private var reopenChapterCallback: (Int, Int, Int) -> Unit = reopenChapter
+
+    fun setDisarmSleepAction(action: () -> Unit) {
+        disarmSleepAction = action
+    }
+
+    fun setChapterFinishedAction(action: (Int) -> Unit) {
+        chapterFinishedAction = action
+    }
 
     fun setOpenChapterCallback(callback: (Int, Int?) -> Unit) {
         openChapterCallback = callback
@@ -183,7 +193,7 @@ class PlaybackSession(
         audio?.setSpeed(speed)
     }
 
-    override fun disarmSleep() = disarmSleepCallback()
+    override fun disarmSleep() = disarmSleepAction()
 
     override fun isModelMissing(): Boolean = modelMissing()
 
@@ -231,5 +241,5 @@ class PlaybackSession(
 
     override fun ensurePlaybackService() = ensureServiceCallback()
 
-    override fun onChapterFinished(chapter: Int) = chapterFinished(chapter)
+    override fun onChapterFinished(chapter: Int) = chapterFinishedAction(chapter)
 }

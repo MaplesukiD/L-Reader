@@ -2,6 +2,7 @@ package com.github.maplesukid.lreader.core.database.dao
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.Upsert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.github.maplesukid.lreader.core.database.entity.ReplaceRuleEntity
@@ -16,8 +17,8 @@ abstract class ReplaceRuleDao {
     @Query("SELECT * FROM replace_rule ORDER BY sort, id")
     abstract fun observeAll(): Flow<List<ReplaceRuleEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    abstract suspend fun upsert(rule: ReplaceRuleEntity): Long
+    @Upsert
+    abstract suspend fun upsert(rule: ReplaceRuleEntity)
 
     @Query("DELETE FROM replace_rule WHERE id = :id")
     abstract suspend fun delete(id: Long)

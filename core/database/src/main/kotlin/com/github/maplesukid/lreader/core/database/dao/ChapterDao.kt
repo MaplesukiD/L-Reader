@@ -2,6 +2,7 @@ package com.github.maplesukid.lreader.core.database.dao
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.Upsert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.github.maplesukid.lreader.core.database.entity.ChapterEntity
@@ -10,7 +11,7 @@ import com.github.maplesukid.lreader.core.database.entity.ChapterIndexRow
 @Dao
 abstract class ChapterDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     abstract suspend fun upsertAll(chapters: List<ChapterEntity>)
 
     @Query("SELECT idx, title, chars, plannedGroups, volume FROM chapter WHERE bookId = :bookId ORDER BY idx")

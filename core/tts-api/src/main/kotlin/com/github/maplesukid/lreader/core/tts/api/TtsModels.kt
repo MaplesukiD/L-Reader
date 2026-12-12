@@ -21,9 +21,6 @@ object TtsModels {
     /** 男青全文：Piper zh_CN-chaowen-medium 清朗男声（22.05kHz） */
     const val MALE_YOUNG = "chaowen_male"
 
-    // 兼容历史版本与旧持久化键值迁移的别名
-    const val MELO = FEMALE_YOUNG
-
     val all: List<TtsModelInfo> = listOf(
         TtsModelInfo(
             id = SYSTEM,
@@ -54,11 +51,7 @@ object TtsModels {
         ),
     )
 
-    fun normalizeId(id: String): String = when (id) {
-        "melo", "xiaoya_female", "matcha_female", "kokoro_female", "kokoro_v1_1", "kokoro" -> FEMALE_YOUNG
-        "wnj_male", "kokoro_male" -> MALE_YOUNG
-        else -> id
-    }
+    fun normalizeId(id: String): String = id
 
     /** 各语音包独立存放，互不共享目录与下载进度 */
     fun sharedPackId(modelId: String): String = normalizeId(modelId)

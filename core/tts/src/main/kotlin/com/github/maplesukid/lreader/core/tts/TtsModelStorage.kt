@@ -146,7 +146,6 @@ object TtsModelStorage {
         if (pack == TtsModels.SYSTEM) return
         runCatching { modelDir(context, pack).deleteRecursively() }
         // 一并清理不再使用的历史版本模型目录，释放冗余缓存
-        cleanupLegacyDirs(context)
         _progress.value = _progress.value - pack
         _generation.value += 1
     }
@@ -155,13 +154,6 @@ object TtsModelStorage {
         runCatching { rootDir(context).deleteRecursively() }
         _progress.value = emptyMap()
         _generation.value += 1
-    }
-
-    private fun cleanupLegacyDirs(context: Context) {
-        val root = rootDir(context)
-        listOf("kokoro_v1_1", "xiaoya_female", "matcha_female", "wnj_male").forEach { old ->
-            runCatching { File(root, old).deleteRecursively() }
-        }
     }
 
     private fun dirSize(f: File): Long {
@@ -305,7 +297,6 @@ object TtsModelStorage {
         val dir = modelDir(context, pack).apply { mkdirs() }
         val marker = File(dir, READY_MARKER)
         runCatching { marker.delete() }
-        cleanupLegacyDirs(context)
 
         fun emit(p: DownloadProgress) {
             _progress.value = _progress.value + (pack to p)

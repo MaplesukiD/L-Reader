@@ -9,6 +9,10 @@ data class SettingsSnapshot(
     val fontSize: Int,
     val lineHeight: Int,
     val paragraphGap: Int,
+    val themeIndex: Int,
+    val themeAuto: Boolean,
+    val readMode: Int,
+    val autoPage: Boolean,
     val speed: Float,
     val skipBrackets: Boolean,
     val autoNext: Boolean,
@@ -30,6 +34,10 @@ class ObserveSettingsUseCase(
             fontSize = reader.fontSize,
             lineHeight = reader.lineHeight,
             paragraphGap = reader.paragraphGap,
+            themeIndex = reader.themeIndex,
+            themeAuto = reader.themeAuto,
+            readMode = reader.readMode,
+            autoPage = reader.autoPage,
             speed = playback.speed,
             skipBrackets = playback.skipBrackets,
             autoNext = playback.autoNext,
@@ -48,6 +56,10 @@ class SettingsCommands(
     suspend fun setFontSize(value: Int) = settings.updateReader { it.copy(fontSize = value) }
     suspend fun setLineHeight(value: Int) = settings.updateReader { it.copy(lineHeight = value) }
     suspend fun setParagraphGap(value: Int) = settings.updateReader { it.copy(paragraphGap = value) }
+    suspend fun setThemeIndex(value: Int) = settings.updateReader { it.copy(themeIndex = value) }
+    suspend fun setThemeAuto(value: Boolean) = settings.updateReader { it.copy(themeAuto = value) }
+    suspend fun setReadMode(value: Int) = settings.updateReader { it.copy(readMode = value) }
+    suspend fun setAutoPage(value: Boolean) = settings.updateReader { it.copy(autoPage = value) }
     suspend fun setSpeed(value: Float) = settings.updatePlayback { it.copy(speed = value) }
     suspend fun setSkipBrackets(value: Boolean) = settings.updatePlayback { it.copy(skipBrackets = value) }
     suspend fun setAutoNext(value: Boolean) = settings.updatePlayback { it.copy(autoNext = value) }

@@ -10,6 +10,7 @@ import com.github.maplesukid.lreader.core.audio.HearBookTts
 import com.github.maplesukid.lreader.core.audio.PlaybackController
 import com.github.maplesukid.lreader.core.audio.PlaybackCoordinator
 import com.github.maplesukid.lreader.core.audio.SentenceStartsCache
+import com.github.maplesukid.lreader.core.audio.SleepTimer
 import com.github.maplesukid.lreader.core.data.DataGraphFactory
 import com.github.maplesukid.lreader.core.diagnostics.DiagnosticEvent
 import com.github.maplesukid.lreader.core.diagnostics.DiagnosticSink
@@ -20,7 +21,14 @@ import com.github.maplesukid.lreader.core.session.ReaderSession
 import com.github.maplesukid.lreader.core.tts.AndroidSystemVoiceProvider
 import com.github.maplesukid.lreader.core.tts.AndroidTtsEngineFactory
 import com.github.maplesukid.lreader.core.tts.AndroidTtsPackManager
+import com.github.maplesukid.lreader.core.usecase.AddAnnotationUseCase
+import com.github.maplesukid.lreader.core.usecase.AddBookmarkUseCase
 import com.github.maplesukid.lreader.core.usecase.BuildAudioSignatureUseCase
+import com.github.maplesukid.lreader.core.usecase.DeleteAnnotationUseCase
+import com.github.maplesukid.lreader.core.usecase.DeleteBookmarkUseCase
+import com.github.maplesukid.lreader.core.usecase.ObserveAnnotationsUseCase
+import com.github.maplesukid.lreader.core.usecase.ObserveBookmarksUseCase
+import com.github.maplesukid.lreader.core.usecase.CancelImportUseCase
 import com.github.maplesukid.lreader.core.usecase.CommitImportUseCase
 import com.github.maplesukid.lreader.core.usecase.DeleteReplaceRuleUseCase
 import com.github.maplesukid.lreader.core.usecase.LoadChapterUseCase
@@ -54,6 +62,8 @@ class AppGraph(context: Context) {
 
     val data = DataGraphFactory.create(appContext)
     val books = data.bookQueries
+    val bookmarks = data.bookmarks
+    val annotations = data.annotations
     val progress = data.progress
     val replaceRules = data.replaceRules
     val search = data.search
@@ -92,6 +102,13 @@ class AppGraph(context: Context) {
     val searchBook = SearchBookUseCase(books, replaceRules, search)
     val previewImport = PreviewImportUseCase()
     val commitImport = CommitImportUseCase(imports, searchIndex)
+    val cancelImport = CancelImportUseCase(imports)
+    val observeAnnotations = ObserveAnnotationsUseCase(annotations)
+    val addAnnotation = AddAnnotationUseCase(annotations)
+    val deleteAnnotation = DeleteAnnotationUseCase(annotations)
+    val observeBookmarks = ObserveBookmarksUseCase(bookmarks)
+    val addBookmark = AddBookmarkUseCase(bookmarks)
+    val deleteBookmark = DeleteBookmarkUseCase(bookmarks)
     val observeReplaceRules = ObserveReplaceRulesUseCase(replaceRules)
     val saveReplaceRule = SaveReplaceRuleUseCase(replaceRules)
     val deleteReplaceRule = DeleteReplaceRuleUseCase(replaceRules)
@@ -100,9 +117,21 @@ class AppGraph(context: Context) {
 
     val audioCache = AudioCache(appContext, audioMetadata)
     val player = HearBookPlayer(appContext)
+    val sleepTimer = SleepTimer(
+        scope = scope,
+        deps = object : SleepTimer.Deps {
+            override fun setPlayerVolume(volume: Float) = player.setVolume(volume)
+            override fun pausePlayback() = player.pause()
+            override fun reportStatus(text: String) {
+                Log.i("LReader", "SleepTimer: $text")
+            }
+        },
+    )
+    val packManager = AndroidTtsPackManager(appContext)
+    val sleepController: com.github.maplesukid.lreader.core.audio.api.SleepController = sleepTimer
     val tts = HearBookTts(
         engines = AndroidTtsEngineFactory(appContext),
-        packManager = AndroidTtsPackManager(appContext),
+        packManager = packManager,
         voiceProvider = AndroidSystemVoiceProvider(appContext),
         diagnostics = diagnostics,
     )
@@ -128,6 +157,8 @@ class AppGraph(context: Context) {
     )
 
     init {
+        playbackSession.setDisarmSleepAction { sleepTimer.disarmForResume() }
+        playbackSession.setChapterFinishedAction { if (sleepTimer.consumeChapterEnd()) player.pause() }
         playbackSession.setOpenChapterCallback { chapter, autoPlayGroup ->
             openForPlayback(chapter, autoPlayGroup)
         }
@@ -155,6 +186,7 @@ class AppGraph(context: Context) {
         )
         scope.launch {
             playbackSession.setEngineReady(tts.ensure())
+            data.imports.cleanupIncomplete(System.currentTimeMillis() - 24 * 60 * 60 * 1000L)
         }
     }
 
