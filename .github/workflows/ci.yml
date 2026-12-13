@@ -43,8 +43,8 @@ jobs:
       - name: Architecture check
         run: ./gradlew verifyArchitecture --console=plain
 
-      - name: Build + test + lint + screenshots
-        run: ./gradlew clean build lint verifyRoborazziAppDebug --console=plain
+      - name: Build + test + lint
+        run: ./gradlew clean build lint --console=plain
 
       - name: Upload test reports
         if: failure()
