@@ -128,8 +128,6 @@ roborazzi {
 tasks.withType<Test>().configureEach {
     // Robolectric SQLite 固定 LEGACY，与 core 模块保持一致
     systemProperty("robolectric.sqliteMode", "LEGACY")
-    // 截图基线在 Windows 录制，CI(Linux) 渲染不同会误报，截图验证已弃用，不参与测试。
-    exclude("**/ScreensScreenshotTest*")
 }
 
 dependencies {
