@@ -1,0 +1,33 @@
+plugins {
+    id("com.android.test")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.github.maplesukid.lreader.macrobenchmark"
+    compileSdk = libs.versions.compileSdk.get().toInteger()
+
+    defaultConfig {
+        // benchmark 库要求 28+；只影响这个真机测试模块，不影响 app 的 minSdk 26
+        minSdk = 28
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // app 有 app/dev 双风味：基准跑正式包风味，消解 targetProjectPath 的歧义
+        missingDimensionStrategy("version", "app")
+    }
+
+    targetProjectPath = ":app"
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation(libs.benchmark.macro.junit4)
+    implementation(libs.ext.junit)
+}
