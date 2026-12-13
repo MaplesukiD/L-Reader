@@ -146,9 +146,6 @@ dependencies {
     implementation(project(":core:audio"))
     implementation(project(":core:tts-api"))
     implementation(project(":core:tts"))
-    // sherpa-onnx 由 core:tts 以 compileOnly 引（编译可见），AAR 在此真正打进 APK。
-    // 本地 AAR 只能由 application 模块打包，library 模块打会触发 bundleAar 报错。
-    implementation(files("../core/tts/libs/sherpa-onnx.aar"))
     implementation(project(":core:usecase"))
     implementation(project(":core:session"))
     implementation(project(":core:update-api"))
