@@ -12,7 +12,6 @@ import com.github.maplesukid.lreader.core.model.settings.Script
 import com.github.maplesukid.lreader.core.model.settings.rulesVersion
 import com.github.maplesukid.lreader.core.text.ChapterParser
 import com.github.maplesukid.lreader.core.text.ReplaceEngine
-import com.github.maplesukid.lreader.core.text.TextChapter
 import com.github.maplesukid.lreader.core.text.TocParser
 import com.github.maplesukid.lreader.core.text.TocParser.TocRuleGroup
 import java.util.UUID
@@ -28,7 +27,6 @@ data class ImportPreview(
     val bookTitle: String,
     val totalChars: Int,
     val chapters: List<ImportPreviewChapter>,
-    val rawChapters: List<TextChapter> = emptyList(),
 )
 
 data class ImportOptions(
@@ -51,7 +49,6 @@ class PreviewImportUseCase {
             chapters = chapters.mapIndexed { index, chapter ->
                 ImportPreviewChapter(index, chapter.title, chapter.content.length, chapter.volume)
             },
-            rawChapters = chapters,
         )
     }
 }
@@ -60,10 +57,8 @@ class CommitImportUseCase(
     private val importStore: ImportStore,
     private val searchIndex: SearchIndexStore,
 ) {
-    suspend operator fun invoke(text: String, options: ImportOptions): BookId =
-        commitChapters(TocParser.splitChapters(text, options.toc), options)
-
-    suspend fun commitChapters(chapters: List<TextChapter>, options: ImportOptions): BookId {
+    suspend operator fun invoke(text: String, options: ImportOptions): BookId {
+        val chapters = TocParser.splitChapters(text, options.toc)
         val bookId = BookId(UUID.randomUUID().toString())
         val newChapters = chapters.mapIndexed { index, chapter ->
             val parsed = ChapterParser.parse(
