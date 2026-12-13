@@ -1,7 +1,10 @@
 package com.github.maplesukid.lreader.hearbook
 
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.github.maplesukid.database.hearbook.HearBookDatabase
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -21,15 +24,27 @@ import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
 @Config(sdk = [34])
 class ImportEncodingTest {
 
+    private val appCtx
+        get() = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+    private lateinit var db: HearBookDatabase
+    private lateinit var repo: HearBookRepository
+
     // 自给自足：别依赖别的测试类先注入 splitties 全局 appCtx。
     // record/verify 任务的执行顺序/分叉和普通单测不同，跨类全局状态靠不住。
     @Before
     fun setUp() {
-        ApplicationProvider.getApplicationContext<android.content.Context>().injectAsAppCtx()
+        appCtx.injectAsAppCtx()
+        // 内存库隔离：commit 会开事务，共用 hdb 文件单例在 Robolectric 下会 connection pointer 错乱
+        db = Room.inMemoryDatabaseBuilder(appCtx, HearBookDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repo = HearBookRepository(appCtx, db)
     }
 
-    private val repo by lazy {
-        HearBookRepository(ApplicationProvider.getApplicationContext())
+    @After
+    fun tearDown() {
+        runCatching { db.close() }
     }
 
     private fun tmpFile(bytes: ByteArray): File {
@@ -82,5 +97,31 @@ class ImportEncodingTest {
         // 自动探测能正确读出来（手动指定编码的入口已删除，只走自动识别）
         val auto = repo.previewImport(file)
         assertEquals(listOf("第一章 引子"), auto.chapters.map { it.title })
+    }
+
+    /** 首章标题前的正文要单独成「前言」章，预览里必须能看到这一行（否则计划整体错位一章） */
+    private val preambleText =
+        "作者：某某\n简介：这一段是前言正文。\n第一章 启程\n正文一。\n第二章 深入\n正文二。\n"
+
+    @Test
+    fun previewKeepsPreambleAsFirstChapter() = runBlocking {
+        val preview = repo.previewImport(tmpFile(preambleText.toByteArray(Charsets.UTF_8)))
+        assertEquals(listOf("前言", "第一章 启程", "第二章 深入"), preview.chapters.map { it.title })
+    }
+
+    @Test
+    fun commitWritesPreambleChapterWithItsOwnTitle() = runBlocking {
+        val file = tmpFile(preambleText.toByteArray(Charsets.UTF_8))
+        val preview = repo.previewImport(file)
+        val book = repo.commitImport(file, preview, "前言测试书", groupSize = 100)
+        try {
+            assertEquals(preview.chapters.size, book.chapters.size)
+            assertEquals(
+                listOf("前言", "第一章 启程", "第二章 深入"),
+                (0 until book.chapters.size).map { repo.chapterTitle(book.id, it) },
+            )
+        } finally {
+            repo.deleteBook(book.id)
+        }
     }
 }

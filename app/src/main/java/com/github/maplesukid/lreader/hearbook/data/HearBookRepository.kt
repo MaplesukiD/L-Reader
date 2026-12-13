@@ -547,6 +547,10 @@ class HearBookRepository(
     /**
      * 导入预览：只做编码自动探测 + 第一遍标题收集，不写库。
      * [group] 为空 = 默认规则；手动换规则就按指定的重跑一遍。
+     *
+     * 首个标题之前有正文时，计划里先塞一行「前言」当第 0 章：
+     * [TxtParser.splitChapters] / [commitImport] 都会把这段收成"前言"章，
+     * 预览若漏掉它，[ImportAssembler] 按序号取计划就会整体错位一章。
      */
     suspend fun previewImport(
         src: File,
@@ -557,13 +561,17 @@ class HearBookRepository(
         val scan = withContext(Dispatchers.IO) {
             collectChapterTitles(src, charset, group)
         }
+        val plans = buildList {
+            if (scan.hasPreamble) add(ImportPlanChapter(title = "前言"))
+            scan.titles.forEach { add(ImportPlanChapter(title = it)) }
+        }
         return ImportPreview(
             file = src,
             encoding = charset,
             encodingLabel = detected.label,
             encodingConfident = detected.confident,
             ruleSet = group,
-            chapters = scan.titles.map { ImportPlanChapter(title = it) }.toMutableList(),
+            chapters = plans.toMutableList(),
             acceptedLineIndices = scan.acceptedLineIndices,
         )
     }

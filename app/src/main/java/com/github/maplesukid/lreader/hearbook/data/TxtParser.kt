@@ -189,6 +189,14 @@ object TxtParser {
     data class TocScanResult(
         val titles: List<String>,
         val acceptedLineIndices: Set<Int>,
+        /**
+         * 首个「被接受」的章节行之前还有没有非空行（= 会多出一章「前言」）。
+         *
+         * [splitChapters] 用缺省标题 "前言" 收着这段；流式导入那边靠它决定
+         * 预览计划要不要补第 0 行「前言」，否则计划与解析顺序错位一章。
+         * 被序号去噪丢掉的候选行也算正文，所以判据是"第一个非空行 vs 第一个被接受的行"。
+         */
+        val hasPreamble: Boolean = false,
     )
 
     private val reExplicitHeading = Regex(
@@ -277,9 +285,12 @@ object TxtParser {
     ): TocScanResult {
         val candidates = ArrayList<ChapterCandidate>(256)
         var totalBodyChars = 0
+        // 第一个非空行：和首个「被接受」的行比较，就能知道中间那段会不会被收成「前言」章
+        var firstNonEmptyIdx = -1
         lines.forEachIndexed { idx, raw ->
             val trimmed = (if (idx == 0) raw.trimStart('\uFEFF') else raw).trim()
             if (trimmed.isEmpty()) return@forEachIndexed
+            if (firstNonEmptyIdx < 0) firstNonEmptyIdx = idx
             val vol = parseVolume(trimmed)
             if (vol != null) {
                 candidates += ChapterCandidate(idx, trimmed, CandidateKind.STRONG, num = null, isVolume = true)
@@ -296,7 +307,7 @@ object TxtParser {
                 prev.bodyChars += trimmed.length
             }
         }
-        if (candidates.isEmpty()) return TocScanResult(emptyList(), emptySet())
+        if (candidates.isEmpty()) return TocScanResult(emptyList(), emptySet(), firstNonEmptyIdx >= 0)
 
         val dropIndices = HashSet<Int>()
         val explicitCount = candidates.count { !it.isVolume && it.kind == CandidateKind.STRONG }
@@ -396,7 +407,9 @@ object TxtParser {
                 titles += c.title
             }
         }
-        return TocScanResult(titles, lineSet)
+        val firstAcceptedIdx = accepted.firstOrNull()?.lineIdx ?: Int.MAX_VALUE
+        // 首个被接受的行之前只要还有非空行，提交导入就会多出一章「前言」；预览计划要与之对齐
+        return TocScanResult(titles, lineSet, firstNonEmptyIdx in 0 until firstAcceptedIdx)
     }
 
     /**

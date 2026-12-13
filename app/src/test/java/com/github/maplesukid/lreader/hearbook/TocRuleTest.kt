@@ -173,4 +173,39 @@ class TocRuleTest {
         assertEquals(6, explicitChapters.size)
         assertTrue(explicitChapters.first().content.contains("1. 无标点条目甲"))
     }
+
+    @Test
+    fun scanReportsPreambleBeforeFirstTitle() {
+        // 首个标题之前有正文 → 会多出一章「前言」，预览计划必须跟着补第 0 行
+        val withPreamble = "作者：某某\n简介：这是开头的说明文字。\n第一章 启程\n正文一。\n"
+        val s1 = TxtParser.scanChapters(withPreamble.lineSequence(), web)
+        assertTrue(s1.hasPreamble)
+        assertEquals(listOf("第一章 启程"), s1.titles)
+        // 纯函数口径：splitChapters 确实把这段收成「前言」章
+        assertEquals(listOf("前言", "第一章 启程"), TxtParser.splitChapters(withPreamble, web).map { it.title })
+
+        // 第一行就是标题 → 没有前言
+        val noPreamble = "第一章 启程\n正文一。\n第二章 深入\n正文二。\n"
+        val s2 = TxtParser.scanChapters(noPreamble.lineSequence(), web)
+        assertFalse(s2.hasPreamble)
+        assertEquals(listOf("第一章 启程", "第二章 深入"), s2.titles)
+
+        // 开头的空白行不算前言
+        assertFalse(TxtParser.scanChapters("\n\n第一章 启程\n正文。\n".lineSequence(), web).hasPreamble)
+
+        // 整本没有标题：整本都是前言（splitChapters 收成单独一章）
+        val noTitles = "只有正文，没有任何章节标题。\n还有一行。\n"
+        assertTrue(TxtParser.scanChapters(noTitles.lineSequence(), web).hasPreamble)
+        assertEquals(listOf("前言"), TxtParser.splitChapters(noTitles, web).map { it.title })
+
+        // 首行是被序号去噪丢掉的候选（裸数字列表）：它照样落进正文，仍会多出一章前言
+        val droppedFirst = buildString {
+            append("1. 无标点条目甲\n")
+            for (i in 1..6) append("第${i}章 章节${i}\n正文${i}。\n")
+        }
+        val s3 = TxtParser.scanChapters(droppedFirst.lineSequence(), web)
+        assertTrue(s3.hasPreamble)
+        assertEquals(6, s3.titles.size)
+        assertEquals("前言", TxtParser.splitChapters(droppedFirst, web).first().title)
+    }
 }
