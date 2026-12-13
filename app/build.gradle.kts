@@ -69,7 +69,11 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            // 只有配置了签名密钥才挂签名：ci.yml 无密钥时应能构建未签名 release 包
+            // （R8 仍照常验证）；真正发布由 release-apk.yml 注入密钥后签名。
+            if (signingConfigs.getByName("release").storeFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
