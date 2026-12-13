@@ -75,9 +75,9 @@
 # ---- sherpa-onnx（二期本地 TTS）----
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -keepclassmembers class com.k2fsa.sherpa.onnx.** { *; }
--keep class com.github.maplesukid.lreader.core.tts.SherpaTtsEngine$PcmCallback {
+-keep class com.github.maplesukid.tts.local.SherpaTtsEngine$PcmCallback {
     java.lang.Integer invoke(float[]);
 }
--keepclassmembers class com.github.maplesukid.lreader.core.tts.** {
+-keepclassmembers class com.github.maplesukid.tts.local.** {
     java.lang.Integer invoke(float[]);
 }
