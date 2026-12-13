@@ -12,7 +12,6 @@ data class SettingsSnapshot(
     val themeIndex: Int,
     val themeAuto: Boolean,
     val readMode: Int,
-    val pageMode: Int,
     val autoPage: Boolean,
     val speed: Float,
     val skipBrackets: Boolean,
@@ -21,12 +20,6 @@ data class SettingsSnapshot(
     val poolChapters: Int,
     val ttsModelId: String,
     val ttsVoiceId: Int,
-    val fontFamily: Int,
-    val fontPath: String,
-    val backgroundTexture: Int,
-    val textureOpacity: Int,
-    val backgroundImage: String,
-    val backgroundOpacity: Int,
 )
 
 class ObserveSettingsUseCase(
@@ -44,7 +37,6 @@ class ObserveSettingsUseCase(
             themeIndex = reader.themeIndex,
             themeAuto = reader.themeAuto,
             readMode = reader.readMode,
-            pageMode = reader.pageMode,
             autoPage = reader.autoPage,
             speed = playback.speed,
             skipBrackets = playback.skipBrackets,
@@ -53,12 +45,6 @@ class ObserveSettingsUseCase(
             poolChapters = playback.poolChapters,
             ttsModelId = tts.modelId,
             ttsVoiceId = tts.voiceId,
-            fontFamily = reader.fontFamily,
-            fontPath = reader.fontPath,
-            backgroundTexture = reader.backgroundTexture,
-            textureOpacity = reader.textureOpacity,
-            backgroundImage = reader.backgroundImage,
-            backgroundOpacity = reader.backgroundOpacity,
         )
     }
 }
@@ -73,16 +59,7 @@ class SettingsCommands(
     suspend fun setThemeIndex(value: Int) = settings.updateReader { it.copy(themeIndex = value) }
     suspend fun setThemeAuto(value: Boolean) = settings.updateReader { it.copy(themeAuto = value) }
     suspend fun setReadMode(value: Int) = settings.updateReader { it.copy(readMode = value) }
-    suspend fun setPageMode(value: Int) = settings.updateReader { it.copy(pageMode = value) }
     suspend fun setAutoPage(value: Boolean) = settings.updateReader { it.copy(autoPage = value) }
-    suspend fun setFontFamily(value: Int, path: String = "") = settings.updateReader {
-        it.copy(fontFamily = value, fontPath = path)
-    }
-    suspend fun setBackgroundTexture(value: Int) =
-        settings.updateReader { it.copy(backgroundTexture = value) }
-    suspend fun setTextureOpacity(value: Int) = settings.updateReader { it.copy(textureOpacity = value) }
-    suspend fun setBackgroundImage(path: String) = settings.updateReader { it.copy(backgroundImage = path) }
-    suspend fun setBackgroundOpacity(value: Int) = settings.updateReader { it.copy(backgroundOpacity = value) }
     suspend fun setSpeed(value: Float) = settings.updatePlayback { it.copy(speed = value) }
     suspend fun setSkipBrackets(value: Boolean) = settings.updatePlayback { it.copy(skipBrackets = value) }
     suspend fun setAutoNext(value: Boolean) = settings.updatePlayback { it.copy(autoNext = value) }

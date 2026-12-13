@@ -90,20 +90,11 @@ class ScreensScreenshotTest {
                 state = ReaderUiState(
                     bookTitle = "长夜余火",
                     chapterTitle = "第一章 起点",
-                    sentences = listOf(
-                        "灰烬落在铁皮屋顶上，发出细碎的响声。",
-                        "他抬头看向天边，那里有一道裂缝正在扩大。",
-                    ),
-                    paragraphs = listOf(0..0, 1..1),
-                    paragraphTexts = listOf(
-                        "灰烬落在铁皮屋顶上，发出细碎的响声。",
-                        "他抬头看向天边，那里有一道裂缝正在扩大。",
-                    ),
+                    paragraphs = listOf("灰烬落在铁皮屋顶上，发出细碎的响声。", "他抬头看向天边，那里有一道裂缝正在扩大。"),
                     chapters = chapters,
                     appearance = ReaderAppearance(),
                     playing = true,
                 ),
-                currentSentence = 0,
                 onBack = {},
                 onPreviousChapter = {},
                 onNextChapter = {},
@@ -111,13 +102,9 @@ class ScreensScreenshotTest {
                 onPositionChanged = {},
                 onSearch = {},
                 onTogglePlay = {},
-                onStartSelection = {},
-                onDragSelection = { _, _ -> },
-                onClearSelection = {},
-                onUnderlineSelection = {},
-                onCopySelection = {},
-                onBookmarkSelection = {},
+                onAddBookmark = {},
                 onRemoveBookmark = {},
+                onAddAnnotation = {},
                 onRemoveAnnotation = {},
             )
         }
