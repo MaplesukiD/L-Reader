@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -47,12 +49,14 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -72,7 +76,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -261,9 +268,10 @@ internal fun DrawerSwitchRow(
 
 /**
  * 唯一全书阅读进度条 + 上/下一章切换按钮。
- * 拖动期间仅在本组件内部更新临时预览位置，松手再触发外部跳转与章节重算，
- * 避免拖滑时每像素重组整页阅读界面。
+ * 常态隐藏章节名与百分比，保持极简；拖动期间在进度条上方弹出轻量浮窗展示规范章节名前几个字 + 百分比，
+ * 松手再触发外部跳转与章节重算，避免拖滑时每像素重组整页阅读界面。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReaderProgressBar(
     chapter: Int = 0,
@@ -278,42 +286,57 @@ internal fun ReaderProgressBar(
     modifier: Modifier = Modifier,
 ) {
     var localScrub by remember { mutableStateOf<Float?>(null) }
+    val isDragging = localScrub != null
     val frac = (localScrub ?: bookFraction).coerceIn(0f, 1f)
-    val curTitle = catalog?.displayTitle(chapter)
-        ?: chapterTitles.getOrNull(chapter)?.let(::splitChapterTitle)
-        ?: "第 ${chapter + 1} 章"
-    val scrubLabel = localScrub?.let { f ->
+    val scrubTitle = localScrub?.let { f ->
         if (chapterChars.isNotEmpty()) {
             val (ch, _) = ReadingProgress.locateBookPosition(chapterChars, f)
             catalog?.displayTitle(ch)
-                ?: ("第${ch + 1}章 " + chapterTitles.getOrNull(ch)?.let(::splitChapterTitle)?.take(10).orEmpty())
+                ?: chapterTitles.getOrNull(ch)?.let(::splitChapterTitle)
+                ?: "第 ${ch + 1} 章"
         } else {
-            "全书 ${(f * 100f).roundToInt()}%"
+            catalog?.displayTitle(chapter)
+                ?: chapterTitles.getOrNull(chapter)?.let(::splitChapterTitle)
+                ?: "第 ${chapter + 1} 章"
         }
     }
-    val labelText = scrubLabel ?: curTitle
     val pctText = "${(frac * 100f).roundToInt()}%"
+    val thumbSize by animateDpAsState(if (isDragging) 18.dp else 14.dp, label = "progressThumb")
+    val density = LocalDensity.current
 
-    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = labelText,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (scrubLabel != null) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = pctText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Box(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        if (scrubTitle != null) {
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = IntOffset(0, -with(density) { 46.dp.roundToPx() }),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+                    shadowElevation = 4.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = scrubTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 170.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = pctText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.85f),
+                        )
+                    }
+                }
+            }
         }
         Row(
             Modifier.fillMaxWidth(),
@@ -335,6 +358,22 @@ internal fun ReaderProgressBar(
                     val f = localScrub
                     localScrub = null
                     if (f != null) onBookScrubEnd(f)
+                },
+                thumb = {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        shadowElevation = if (isDragging) 4.dp else 2.dp,
+                        modifier = Modifier.size(thumbSize),
+                    ) {}
+                },
+                track = { sliderState ->
+                    SliderDefaults.Track(
+                        sliderState = sliderState,
+                        drawStopIndicator = null,
+                        thumbTrackGapSize = 0.dp,
+                        modifier = Modifier.height(4.dp),
+                    )
                 },
                 modifier = Modifier.weight(1f),
             )

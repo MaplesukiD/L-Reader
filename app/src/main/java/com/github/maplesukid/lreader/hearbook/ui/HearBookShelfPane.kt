@@ -269,12 +269,43 @@ internal fun ShelfPane(
         }
 
         if (books.isEmpty()) {
-            EmptyHint(
-                icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null, Modifier.size(52.dp)) },
-                title = "书架是空的",
-                subtitle = "点右上角 + 导入 TXT 书籍",
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.MenuBook,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                    modifier = Modifier.size(56.dp),
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "开始你的本地阅读",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "支持 TXT 自动分章与离线听书，长按文件可多选批量导入",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Spacer(Modifier.height(20.dp))
+                androidx.compose.material3.Button(
+                    onClick = onImport,
+                    enabled = importing == null,
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("导入第一本书")
+                }
+            }
         } else {
             val shelfContext = LocalContext.current
             val shelfSettings = remember(shelfContext) { AppSettings.get(shelfContext) }

@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,6 +119,8 @@ fun HearBookScreen(
     // 必须 remember：在组合里直接调 booksFlow() 每次重组都是新 Flow，订阅重启会重查整张表
     val booksFlow = remember(repo) { repo.booksFlow() }
     val books by booksFlow.collectAsState(initial = emptyList())
+    /** 乐观删除队列：点确认瞬间即刻从书架隐藏，后台静默完成库与磁盘清理 */
+    val deletingBookIds = remember { mutableStateListOf<String>() }
     /** 书架「继续第 X 章」：reloadBooks 时一次性预取，别在 item 里查库 */
     var lastReadMap by remember { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
     /** 书架分组过滤：空 = 全部；长按书卡可改分组 */
@@ -271,6 +274,11 @@ fun HearBookScreen(
 
     fun deleteBooksNow(targets: List<BookMeta>) {
         if (targets.isEmpty()) return
+        val ids = targets.map { it.id }
+        deletingBookIds.addAll(ids)
+        if (detailBookId != null && ids.any { it == detailBookId }) detailBookId = null
+        ids.forEach { shelfSelected.remove(it) }
+        if (shelfSelected.isEmpty()) shelfSelectMode = false
         scope.launch {
             val err = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 runCatching {
@@ -286,9 +294,7 @@ fun HearBookScreen(
                 }.exceptionOrNull()
             }
             if (err != null) HearBookLog.error("书架", "删除失败：$err")
-            if (detailBookId != null && targets.any { it.id == detailBookId }) detailBookId = null
-            targets.forEach { shelfSelected.remove(it.id) }
-            if (shelfSelected.isEmpty()) shelfSelectMode = false
+            deletingBookIds.removeAll(ids.toSet())
             reloadReads()
             toast = if (err == null) {
                 if (targets.size == 1) "已删除「${targets[0].name}」" else "已删除 ${targets.size} 本书"
@@ -350,31 +356,75 @@ fun HearBookScreen(
         job.start()
     }
 
-    val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch(Dispatchers.IO) {
-            var tmp: File? = null
+    val pickTxt = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (uris.size == 1) {
+            val uri = uris.first()
+            scope.launch(Dispatchers.IO) {
+                var tmp: File? = null
+                try {
+                    if (importJob == null) {
+                        val cutoff = System.currentTimeMillis() - 3600_000
+                        context.cacheDir.listFiles { f ->
+                            f.isFile && f.name.startsWith("import_") && f.lastModified() < cutoff
+                        }?.forEach { runCatching { it.delete() } }
+                    }
+                    tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
+                    context.contentResolver.openInputStream(uri)?.use { ins ->
+                        tmp.outputStream().use { ins.copyTo(it) }
+                    }
+                    val name = bookNameFromUri(context, uri) ?: tmp.nameWithoutExtension
+                    withContext(Dispatchers.Main) { runPreview(tmp, name) }
+                } catch (e: Exception) {
+                    runCatching { tmp?.delete() }
+                    HearBookLog.error("导入", e.message ?: "未知错误")
+                    withContext(Dispatchers.Main) { toast = "导入失败：${e.message}" }
+                }
+            }
+            return@rememberLauncherForActivityResult
+        }
+        // 多选批量导入：逐本按默认规则解析并入库，更新进度条
+        val job = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var ok = 0
+            var fail = 0
             try {
-                // 旋转导致预览对话框丢失时，tmp 会 orphan 在 cache 里：
-                // 没有导入任务在跑就顺手清掉超过 1 小时的（正在进行的导入不受影响）
-                if (importJob == null) {
-                    val cutoff = System.currentTimeMillis() - 3600_000
-                    context.cacheDir.listFiles { f ->
-                        f.isFile && f.name.startsWith("import_") && f.lastModified() < cutoff
-                    }?.forEach { runCatching { it.delete() } }
+                uris.forEachIndexed { idx, uri ->
+                    var tmp: File? = null
+                    try {
+                        importProgress = idx to uris.size
+                        tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}_$idx.txt")
+                        context.contentResolver.openInputStream(uri)?.use { ins ->
+                            tmp.outputStream().use { ins.copyTo(it) }
+                        }
+                        val name = bookNameFromUri(context, uri) ?: tmp.nameWithoutExtension
+                        val preview = repo.previewImport(tmp)
+                        commitOne(tmp, preview, name) { _, _ -> }
+                        ok++
+                        importProgress = (idx + 1) to uris.size
+                    } catch (e: CancellationException) {
+                        runCatching { tmp?.delete() }
+                        throw e
+                    } catch (e: Exception) {
+                        runCatching { tmp?.delete() }
+                        fail++
+                        HearBookLog.error("批量导入", e.message ?: "未知错误")
+                    }
                 }
-                tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}.txt")
-                context.contentResolver.openInputStream(uri)?.use { ins ->
-                    tmp.outputStream().use { ins.copyTo(it) }
+            } finally {
+                importJob = null
+                importProgress = null
+                withContext(Dispatchers.Main) {
+                    reloadReads()
+                    toast = when {
+                        fail == 0 -> "已批量导入 $ok 本书"
+                        ok == 0 -> "批量导入失败（$fail 本）"
+                        else -> "已导入 $ok 本，失败 $fail 本"
+                    }
                 }
-                val name = bookNameFromUri(context, uri) ?: tmp.nameWithoutExtension
-                withContext(Dispatchers.Main) { runPreview(tmp, name) }
-            } catch (e: Exception) {
-                runCatching { tmp?.delete() }
-                HearBookLog.error("导入", e.message ?: "未知错误")
-                withContext(Dispatchers.Main) { toast = "导入失败：${e.message}" }
             }
         }
+        importJob = job
+        job.start()
     }
 
     val hint = if (toast.isNotEmpty()) toast else status
@@ -415,7 +465,7 @@ fun HearBookScreen(
                 }
                 ShelfPane(
                 // repo.booksFlow() 已经按 book.lastReadAt DESC 排序，不用再在这里重排
-                books = books,
+                books = books.filterNot { it.id in deletingBookIds },
                 hint = hint,
                 importing = importing,
                 onCancelImport = {

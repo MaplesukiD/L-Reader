@@ -89,6 +89,7 @@ import com.github.maplesukid.lreader.hearbook.audio.SleepTimer
  * - 居中滚动歌词式句子高亮（支持点击任意句直接从此句朗读）；
  * - 大号播放/暂停/上下章按钮，零误触，适合通勤/闭眼/睡前场景。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun FocusListeningOverlay(
     bookName: String,
@@ -345,6 +346,9 @@ internal fun FocusListeningOverlay(
 
             val maxSent = (sentences.size - 1).coerceAtLeast(1)
             var scrubbing by remember { mutableStateOf<Float?>(null) }
+            val displaySent = scrubbing?.let { f ->
+                if (sentences.isNotEmpty()) (f * maxSent).toInt().coerceIn(0, sentences.lastIndex) else curSent
+            } ?: curSent
             Slider(
                 value = scrubbing ?: (curSent.toFloat() / maxSent),
                 onValueChange = { scrubbing = it },
@@ -355,13 +359,29 @@ internal fun FocusListeningOverlay(
                         onPlaySentence((f * maxSent).toInt().coerceIn(0, sentences.lastIndex))
                     }
                 },
+                thumb = {
+                    Surface(
+                        shape = CircleShape,
+                        color = accent,
+                        shadowElevation = if (scrubbing != null) 4.dp else 2.dp,
+                        modifier = Modifier.size(if (scrubbing != null) 18.dp else 14.dp),
+                    ) {}
+                },
+                track = { sliderState ->
+                    SliderDefaults.Track(
+                        sliderState = sliderState,
+                        drawStopIndicator = null,
+                        thumbTrackGapSize = 0.dp,
+                        modifier = Modifier.height(4.dp),
+                    )
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    "第 ${curSent + 1} 句",
+                    "第 ${displaySent + 1} 句",
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.sub,
+                    color = if (scrubbing != null) accent else palette.sub,
                 )
                 Text(
                     "共 ${sentences.size.coerceAtLeast(1)} 句",
