@@ -144,6 +144,7 @@ fun HearBookScreen(
     /** 正在导入：任务 + (已导入章数, 总章数)，null = 没在导入 */
     var importJob by remember { mutableStateOf<Job?>(null) }
     var importProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var importUnit by remember { mutableStateOf("章") }
     // 音色弹窗开关：旋转/进程重建后保持打开，不把用户踢出去
     var showEnginePicker by rememberSaveable { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
@@ -331,6 +332,7 @@ fun HearBookScreen(
             try {
                 val meta = commitOne(tmp, preview, name) { done, total ->
                     // 导入进度：大书要好几秒，让用户知道在干嘛、能取消
+                    importUnit = "章"
                     importProgress = done to total
                 }
                 importJob = null
@@ -391,6 +393,7 @@ fun HearBookScreen(
                 uris.forEachIndexed { idx, uri ->
                     var tmp: File? = null
                     try {
+                        importUnit = "本"
                         importProgress = idx to uris.size
                         tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}_$idx.txt")
                         context.contentResolver.openInputStream(uri)?.use { ins ->
@@ -468,6 +471,7 @@ fun HearBookScreen(
                 books = books.filterNot { it.id in deletingBookIds },
                 hint = hint,
                 importing = importing,
+                importUnit = importUnit,
                 onCancelImport = {
                     importJob?.cancel()
                     importJob = null

@@ -301,7 +301,7 @@ internal fun ReaderProgressBar(
         }
     }
     val pctText = "${(frac * 100f).roundToInt()}%"
-    val thumbSize by animateDpAsState(if (isDragging) 18.dp else 14.dp, label = "progressThumb")
+    val thumbSize by animateDpAsState(if (isDragging) 22.dp else 18.dp, label = "progressThumb")
     val density = LocalDensity.current
 
     Box(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -364,7 +364,9 @@ internal fun ReaderProgressBar(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
                         shadowElevation = if (isDragging) 4.dp else 2.dp,
-                        modifier = Modifier.size(thumbSize),
+                        modifier = Modifier
+                            .size(thumbSize)
+                            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
                     ) {}
                 },
                 track = { sliderState ->
@@ -372,7 +374,11 @@ internal fun ReaderProgressBar(
                         sliderState = sliderState,
                         drawStopIndicator = null,
                         thumbTrackGapSize = 0.dp,
-                        modifier = Modifier.height(4.dp),
+                        colors = SliderDefaults.colors(
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        ),
+                        modifier = Modifier.height(8.dp),
                     )
                 },
                 modifier = Modifier.weight(1f),

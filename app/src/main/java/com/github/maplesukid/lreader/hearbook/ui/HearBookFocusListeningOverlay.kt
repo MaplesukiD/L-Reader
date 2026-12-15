@@ -364,7 +364,9 @@ internal fun FocusListeningOverlay(
                         shape = CircleShape,
                         color = accent,
                         shadowElevation = if (scrubbing != null) 4.dp else 2.dp,
-                        modifier = Modifier.size(if (scrubbing != null) 18.dp else 14.dp),
+                        modifier = Modifier
+                            .size(if (scrubbing != null) 22.dp else 18.dp)
+                            .border(2.dp, palette.bg, CircleShape),
                     ) {}
                 },
                 track = { sliderState ->
@@ -372,7 +374,11 @@ internal fun FocusListeningOverlay(
                         sliderState = sliderState,
                         drawStopIndicator = null,
                         thumbTrackGapSize = 0.dp,
-                        modifier = Modifier.height(4.dp),
+                        colors = SliderDefaults.colors(
+                            activeTrackColor = accent,
+                            inactiveTrackColor = accent.copy(alpha = 0.20f),
+                        ),
+                        modifier = Modifier.height(8.dp),
                     )
                 },
                 modifier = Modifier.fillMaxWidth(),

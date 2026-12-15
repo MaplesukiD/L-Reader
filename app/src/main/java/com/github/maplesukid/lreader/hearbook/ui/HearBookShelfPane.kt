@@ -112,8 +112,9 @@ internal fun ReadingEmptyHint() {
 internal fun ShelfPane(
     books: List<BookMeta>,
     hint: String,
-    /** 导入中：(已导入章数, 总章数)；null = 没在导入 */
+    /** 导入中：(已完成数, 总数)；null = 没在导入 */
     importing: Pair<Int, Int>? = null,
+    importUnit: String = "章",
     onCancelImport: () -> Unit = {},
     footer: @Composable () -> Unit = {},
     lastReadOf: (String) -> Pair<Int, Int>? = { null },
@@ -219,7 +220,7 @@ internal fun ShelfPane(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "正在导入 ${imp.first}/${imp.second} 章…",
+                        "正在导入 ${imp.first}/${imp.second} $importUnit…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.weight(1f),
