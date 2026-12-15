@@ -37,8 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.github.maplesukid.lreader.hearbook.data.ImportPlanChapter
-import com.github.maplesukid.lreader.hearbook.data.ImportPreview
+import com.github.maplesukid.lreader.core.data.ImportPlanChapter
+import com.github.maplesukid.lreader.core.data.ImportPreview
 
 /**
  * 导入预览：自动分章，只允许改书名、给章节改名或排除，确认后才真正写库。

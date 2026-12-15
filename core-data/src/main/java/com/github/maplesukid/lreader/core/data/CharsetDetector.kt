@@ -1,4 +1,4 @@
-package com.github.maplesukid.lreader.hearbook.data
+package com.github.maplesukid.lreader.core.data
 
 import org.mozilla.universalchardet.UniversalDetector
 import java.io.File

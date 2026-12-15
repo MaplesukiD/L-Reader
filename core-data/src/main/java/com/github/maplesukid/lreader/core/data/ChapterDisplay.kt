@@ -1,4 +1,4 @@
-package com.github.maplesukid.lreader.hearbook.data
+package com.github.maplesukid.lreader.core.data
 
 /**
  * 章节三态分类 + 自编号 + 标题清洗（纯函数现算，不改库、不迁移缓存）。

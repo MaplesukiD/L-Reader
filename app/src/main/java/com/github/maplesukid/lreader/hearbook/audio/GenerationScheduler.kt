@@ -10,14 +10,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import com.github.maplesukid.lreader.hearbook.data.ChapterLoader
-import com.github.maplesukid.lreader.hearbook.data.GroupMeta
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.ChapterLoader
+import com.github.maplesukid.lreader.core.data.GroupMeta
+import com.github.maplesukid.lreader.core.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
-import com.github.maplesukid.lreader.hearbook.data.ReplaceRule
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
+import com.github.maplesukid.lreader.core.data.ReplaceRule
+import com.github.maplesukid.lreader.core.data.TxtParser
 
 /**
  * 音频生成调度器：排队 / 抢占 / 合成 / 落盘 / 预取 / 池淘汰，全部收敛在这里。

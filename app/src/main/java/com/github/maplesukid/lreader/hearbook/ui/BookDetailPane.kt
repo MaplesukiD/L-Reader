@@ -46,9 +46,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
-import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
+import com.github.maplesukid.lreader.core.data.BookMeta
+import com.github.maplesukid.lreader.core.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.ScriptConverter
 
 /**
  * 书籍详情页（书架覆盖层）：信息 + 导出 + 分组/封面/清理/删除。

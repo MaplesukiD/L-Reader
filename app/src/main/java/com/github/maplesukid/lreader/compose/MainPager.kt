@@ -61,7 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
+import com.github.maplesukid.lreader.core.data.ChapterCatalog
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.lreader.compose.settings.OtherSettingsScreen

@@ -182,7 +182,7 @@ composeCompiler {
 
 dependencies {
     coreLibraryDesugaring(libs.desugar)
-    api(project(":core-data"))
+    implementation(project(":core-data"))
     api(project(":lib-common"))
     implementation(project(":lib-compose"))
     implementation(project(":lib-database"))

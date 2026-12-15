@@ -1,4 +1,4 @@
-package com.github.maplesukid.lreader.hearbook.data
+package com.github.maplesukid.lreader.core.data
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

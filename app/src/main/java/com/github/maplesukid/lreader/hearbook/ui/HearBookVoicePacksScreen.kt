@@ -43,7 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels

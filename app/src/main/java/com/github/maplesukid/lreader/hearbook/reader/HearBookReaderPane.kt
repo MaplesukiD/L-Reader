@@ -2,7 +2,7 @@
 
 package com.github.maplesukid.lreader.hearbook.reader
 
-import com.github.maplesukid.lreader.hearbook.data.AppSettings
+import com.github.maplesukid.lreader.core.data.AppSettings
 import android.Manifest
 import android.net.Uri
 import android.os.Build
@@ -164,23 +164,23 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
-import com.github.maplesukid.lreader.hearbook.data.ChapterContent
-import com.github.maplesukid.lreader.hearbook.data.ChapterLoader
+import com.github.maplesukid.lreader.core.data.BookMeta
+import com.github.maplesukid.lreader.core.data.ChapterCatalog
+import com.github.maplesukid.lreader.core.data.ChapterContent
+import com.github.maplesukid.lreader.core.data.ChapterLoader
 import com.github.maplesukid.lreader.hearbook.ui.FocusListeningOverlay
-import com.github.maplesukid.lreader.hearbook.data.HearAnnotation
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearAnnotation
+import com.github.maplesukid.lreader.core.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.HearBookProgress
 import com.github.maplesukid.lreader.hearbook.ui.HearBookSearchDialog
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
-import com.github.maplesukid.lreader.hearbook.data.HearBookmark
-import com.github.maplesukid.lreader.hearbook.data.ReadingProgress
-import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
-import com.github.maplesukid.lreader.hearbook.data.TextPos
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
+import com.github.maplesukid.lreader.core.data.HearBookmark
+import com.github.maplesukid.lreader.core.data.ReadingProgress
+import com.github.maplesukid.lreader.core.data.ScriptConverter
+import com.github.maplesukid.lreader.core.data.TextPos
+import com.github.maplesukid.lreader.core.data.TxtParser
 import com.github.maplesukid.lreader.hearbook.ui.cycleSleepTimer
 import com.github.maplesukid.lreader.hearbook.ui.sleepLabelOf
 

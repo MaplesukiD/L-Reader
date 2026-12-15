@@ -1,6 +1,6 @@
 package com.github.maplesukid.lreader.hearbook.ui
 
-import com.github.maplesukid.lreader.hearbook.data.AppSettings
+import com.github.maplesukid.lreader.core.data.AppSettings
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -79,7 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.debounce
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
+import com.github.maplesukid.lreader.core.data.BookMeta
 
 @Composable
 internal fun ReadingEmptyHint() {

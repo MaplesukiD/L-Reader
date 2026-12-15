@@ -4,10 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import com.github.maplesukid.lreader.hearbook.data.ChapterLoader
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
-import com.github.maplesukid.lreader.hearbook.data.ReplaceRule
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
+import com.github.maplesukid.lreader.core.data.ChapterLoader
+import com.github.maplesukid.lreader.core.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.ReplaceRule
+import com.github.maplesukid.lreader.core.data.TxtParser
 import com.github.maplesukid.lreader.hearbook.ui.highlightTitle
 
 class ChapterLoaderTest {

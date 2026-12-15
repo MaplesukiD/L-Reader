@@ -1,4 +1,4 @@
-package com.github.maplesukid.lreader.hearbook.data
+package com.github.maplesukid.lreader.core.data
 
 import android.content.Context
 import com.github.maplesukid.database.entities.hearbook.AudioChapterEntity
@@ -155,6 +155,18 @@ class HearBookRepository(
     private val ctx = context.applicationContext
 
     private val storage = HearBookAudioStorage(ctx.filesDir)
+
+    private val searchRepo = ChapterSearchRepository(
+        daoProvider = { dao },
+        rulesProvider = { replaceRules() },
+        rulesVersionProvider = { rulesVersion() },
+    )
+
+    private val audioPoolRepo = AudioPoolRepository(
+        daoProvider = { dao },
+        storage = storage,
+        bumpGeneration = { bumpAudioGeneration() },
+    )
 
     private val dao get() = db.dao()
 
@@ -645,81 +657,12 @@ class HearBookRepository(
         title: String,
         content: String,
         rules: List<ReplaceRule> = emptyList(),
-    ): List<ChapterFtsEntity> {
-        val rt = ReplaceRules.apply(title, ReplaceRules.SCOPE_INDEX, rules)
-        val rc = ReplaceRules.apply(content, ReplaceRules.SCOPE_INDEX, rules)
-        val out = ArrayList<ChapterFtsEntity>(64)
-        out += ChapterFtsEntity(bookId, idx, -1, TxtParser.spaceForFts(rt), rt)
-        val sents = TxtParser.splitSentences(rc)
-        for ((i, sent) in sents.withIndex()) {
-            if (sent.isNotBlank()) out += ChapterFtsEntity(bookId, idx, i, TxtParser.spaceForFts(sent), sent)
-        }
-        return out
-    }
+    ): List<ChapterFtsEntity> = searchRepo.ftsRowsOf(bookId, idx, title, content, rules)
 
-    /**
-     * 索引兜底 + 规则变更重建：没索引、或索引用的规则版本对不上当前，
-     * 就删了重建（先删后建：中途被杀下次进来重新删建，可断点续跑）。
-     * chapterContent 是一章一查，开销和当初导入另一遍流式相当，只在需要时跑。
-     */
-    suspend fun ensureFts(bookId: String) {
-        val rulesV = rulesVersion()
-        val applied = dao.book(bookId)?.ftsRulesV ?: ""
-        if (dao.ftsRowCount(bookId) > 0 && applied == rulesV) return
-        val rules = replaceRules()
-        dao.deleteFtsOfBook(bookId)
-        val count = dao.chapterCount(bookId)
-        if (count <= 0) {
-            dao.updateBookFtsRulesV(bookId, rulesV)
-            return
-        }
-        val batch = ArrayList<ChapterFtsEntity>(512)
-        for (i in 0 until count) {
-            val content = dao.chapterContent(bookId, i) ?: continue
-            val title = dao.chapterTitle(bookId, i) ?: ""
-            batch += ftsRowsOf(bookId, i, title, content, rules)
-            if (batch.size >= 512) {
-                dao.insertFts(batch.toList())
-                batch.clear()
-            }
-        }
-        if (batch.isNotEmpty()) dao.insertFts(batch)
-        dao.updateBookFtsRulesV(bookId, rulesV)
-    }
+    suspend fun ensureFts(bookId: String) = searchRepo.ensureFts(bookId)
 
-    /**
-     * 全书搜索走倒排索引：毫秒级，不再逐章读盘。返回 (章, 句, 片段)。
-     * 索引建在规则后的文本上；查询先过同一套规则再按脚本转写，
-     * 两种写法都查一遍按 (章, 句) 去重（多一次毫秒级查询，无感）。
-     */
-    suspend fun searchFts(bookId: String, rawQuery: String, limit: Int = 200): List<FtsHit> {
-        val script = dao.book(bookId)?.script ?: ScriptConverter.ORIG
-        val ruled = ReplaceRules.apply(rawQuery, ReplaceRules.SCOPE_INDEX, replaceRules())
-        val queries = ScriptConverter.queryVariants(ruled, script)
-            .mapNotNull { TxtParser.buildFtsQuery(it) }
-            .distinct()
-        if (queries.isEmpty()) return emptyList()
-        val seen = HashSet<Pair<Int, Int>>()
-        val out = ArrayList<FtsHit>()
-        for (match in queries) {
-            if (out.size >= limit) break
-            val rows = runCatching { dao.searchFts(bookId, match, limit) }.getOrDefault(emptyList())
-            for (row in rows) {
-                val key = row.idx to row.sent.coerceAtLeast(0)
-                if (seen.add(key)) {
-                    out.add(
-                        FtsHit(
-                            chapter = row.idx,
-                            // 标题行 sent = -1：跳到该章第 0 句
-                            sentence = row.sent.coerceAtLeast(0),
-                            snippet = row.snippet,
-                        )
-                    )
-                }
-            }
-        }
-        return out
-    }
+    suspend fun searchFts(bookId: String, rawQuery: String, limit: Int = 200): List<FtsHit> =
+        searchRepo.searchFts(bookId, rawQuery, limit)
 
     /**
      * 导出整本纯文本：标题 + 正文拼回 txt，写进 App 缓存目录。
@@ -769,76 +712,25 @@ class HearBookRepository(
     }
 
 
-    // ---------------- 签名 / 完成标记 ----------------
+    // ---------------- 签名 / 组元信息 / 音频池（委托给 AudioPoolRepository） ----------------
 
-    /** 该章当前记录的音频签名（代表里面音频是什么引擎/组大小生成的） */
     suspend fun audioSig(bookId: String, chapter: Int): String? =
-        dao.audioChapterSignature(bookId, chapter)
+        audioPoolRepo.audioSig(bookId, chapter)
 
-    /**
-     * 开始生成某章前的准备：按签名分桶存放，多音色/多引擎共存，互不覆盖。
-     * 同一签名第二次进来直接续传（返回 false）；签名变了换新桶从头开始（返回 true），
-     * 旧桶的文件原地保留，切回旧音色时不用重新合成。
-     * 组元信息跟着签名一起作废（库里只记当前签名的组），避免旧组的 s0/s1 对新音频生效。
-     * @return true = 换桶从头开始；false = 可以直接续传
-     */
-    suspend fun beginChapterAudio(bookId: String, chapter: Int, sig: String): Boolean {
-        bumpAudioGeneration()
-        if (audioSig(bookId, chapter) == sig) return false
-        bucketDir(bookId, chapter, bucketFor(sig)).mkdirs()
-        // 组元信息跟着签名一起作废，避免旧组的 s0/s1 对新音频生效
-        resetChapterAudioRows(bookId, chapter)
-        dao.upsertAudioChapter(
-            AudioChapterEntity(
-                bookId = bookId, idx = chapter, signature = sig,
-                done = false, updatedAt = System.currentTimeMillis(),
-            )
-        )
-        HearBookLog.info("音频", "第 ${chapter + 1} 章签名变化，换桶：${bucketFor(sig)}")
-        return true
-    }
+    suspend fun beginChapterAudio(bookId: String, chapter: Int, sig: String): Boolean =
+        audioPoolRepo.beginChapterAudio(bookId, chapter, sig)
 
-    /** 该章是否已按当前签名完整生成（只查一行，列表页可放心调） */
-    suspend fun isChapterReady(bookId: String, chapter: Int, sig: String): Boolean {
-        val e = dao.audioChapter(bookId, chapter) ?: return false
-        return e.done && e.signature == sig
-    }
+    suspend fun isChapterReady(bookId: String, chapter: Int, sig: String): Boolean =
+        audioPoolRepo.isChapterReady(bookId, chapter, sig)
 
-    suspend fun markChapterReady(bookId: String, chapter: Int, sig: String) {
-        bumpAudioGeneration()
-        dao.upsertAudioChapter(
-            AudioChapterEntity(
-                bookId = bookId, idx = chapter, signature = sig,
-                done = true, updatedAt = System.currentTimeMillis(),
-            )
-        )
-    }
+    suspend fun markChapterReady(bookId: String, chapter: Int, sig: String) =
+        audioPoolRepo.markChapterReady(bookId, chapter, sig)
 
-    // ---------------- 组元信息 ----------------
+    suspend fun readGroups(bookId: String, chapter: Int): List<GroupMeta>? =
+        audioPoolRepo.readGroups(bookId, chapter)
 
-    suspend fun readGroups(bookId: String, chapter: Int): List<GroupMeta>? {
-        val rows = dao.audioGroups(bookId, chapter)
-        if (rows.isEmpty()) return null
-        return rows.map { GroupMeta(g = it.g, s0 = it.s0, s1 = it.s1, chars = it.chars, durMs = it.durMs) }
-    }
-
-    /**
-     * 增量落盘：每完成一组写一次，断点续传靠它。
-     * 一期不再有 groups.json 的原子替换问题：Room 的 upsert 本身就是事务级写入。
-     * bytes 按本桶文件实际大小写（同章别的桶不影响这一桶的统计）。
-     */
-    suspend fun writeGroups(bookId: String, chapter: Int, groups: List<GroupMeta>, bucket: String) {
-        if (groups.isEmpty()) return
-        val rows = ArrayList<AudioGroupEntity>(groups.size)
-        for (g in groups) {
-            rows += AudioGroupEntity(
-                bookId = bookId, idx = chapter, g = g.g, s0 = g.s0, s1 = g.s1,
-                chars = g.chars, durMs = g.durMs,
-                bytes = resolvedGroupFile(bookId, chapter, g.g, bucket).length(),
-            )
-        }
-        dao.upsertAudioGroups(rows)
-    }
+    suspend fun writeGroups(bookId: String, chapter: Int, groups: List<GroupMeta>, bucket: String) =
+        audioPoolRepo.writeGroups(bookId, chapter, groups, bucket)
 
     /** 一次查库拿全本章音频信息，避免 openChapter 里连查签名 / 组表 / 逐组 stat */
     data class ChapterAudioInfo(
@@ -848,112 +740,31 @@ class HearBookRepository(
         val existing: Set<Int> = emptySet(),
     )
 
-    suspend fun loadChapterAudio(bookId: String, chapter: Int, sig: String): ChapterAudioInfo {
-        val empty = ChapterAudioInfo(emptyList(), 0)
-        if (sig.isEmpty()) return empty
-        if (audioSig(bookId, chapter) != sig) return empty
-        val metas = readGroups(bookId, chapter) ?: return empty
-        // 一次列目录拿到本桶文件，不再逐组 open 读头。
-        // WAV 都是先写 .tmp 再 rename，出现的 .wav 必然是完整的。
-        // 别桶的文件不管（别的音色/引擎的，混进来会串音）。
-        val existing = bucketDir(bookId, chapter, bucketFor(sig)).listFiles()
-            ?.asSequence()
-            ?.filter {
-                val ext = it.extension.lowercase()
-                it.isFile && (ext == "m4a" || ext == "wav")
-            }
-            ?.mapNotNull { it.nameWithoutExtension.toIntOrNull() }
-            ?.toHashSet()
-            ?: HashSet()
-        var generated = 0
-        for (g in metas.indices) if (existing.contains(g)) generated++
-        return ChapterAudioInfo(metas, generated, existing)
-    }
+    suspend fun loadChapterAudio(bookId: String, chapter: Int, sig: String): ChapterAudioInfo =
+        audioPoolRepo.loadChapterAudio(bookId, chapter, sig)
 
-    // ---------------- 音频池 ----------------
+    suspend fun touchChapter(bookId: String, chapter: Int) =
+        audioPoolRepo.touchChapter(bookId, chapter)
 
-    /**
-     * 打一次访问时间戳，LRU 淘汰用。
-     * 一期不再写 _touch 文件：audio_chapter.updatedAt 就是访问时间。
-     */
-    suspend fun touchChapter(bookId: String, chapter: Int) {
-        if (!audioDir(bookId, chapter).isDirectory) return
-        val row = dao.audioChapter(bookId, chapter) ?: return
-        dao.upsertAudioChapter(row.copy(updatedAt = System.currentTimeMillis()))
-    }
-
-    private data class PoolEntry(val ch: Int, val touch: Long, val size: Long)
-
-    private suspend fun poolEntries(bookId: String): List<PoolEntry> {
-        // 按章列一次 touch 索引，不再按章 N+1 轮询；
-        // 大小直接递归统计磁盘（多桶共存，库内 bytes 只记了当前桶，会漏算）。
-        val touches = dao.audioChapterTouches(bookId)
-        if (touches.isEmpty()) return emptyList()
-        val out = ArrayList<PoolEntry>(touches.size)
-        for (t in touches) {
-            val dir = audioDir(bookId, t.idx)
-            if (!dir.isDirectory) continue
-            out += PoolEntry(t.idx, if (t.updatedAt > 0) t.updatedAt else dir.lastModified(), dirBytes(dir))
-        }
-        return out
-    }
-
-    /**
-     * 音频池维护：只保留最近访问的 maxChapters 章 / maxBytes 字节。
-     * 保护集 [protectFrom, protectTo] 永不淘汰，避免删掉正在听的那一段。
-     */
     suspend fun enforcePool(
         bookId: String,
         protectFrom: Int,
         protectTo: Int,
         maxChapters: Int = 20,
         maxBytes: Long = 300L * 1024 * 1024,
-    ) {
-        val ents = poolEntries(bookId)
-        if (ents.isEmpty()) return
-        var count = ents.size
-        var bytes = ents.sumOf { it.size }
-        if (count <= maxChapters && bytes <= maxBytes) return
+    ) = audioPoolRepo.enforcePool(bookId, protectFrom, protectTo, maxChapters, maxBytes)
 
-        for (e in ents.sortedBy { it.touch }) {
-            if (count <= maxChapters && bytes <= maxBytes) break
-            if (e.ch in protectFrom..protectTo) continue
-            resetChapterAudioRows(bookId, e.ch)
-            deleteTree(audioDir(bookId, e.ch))
-            count--
-            bytes -= e.size
-            HearBookLog.info("池", "清理第 ${e.ch + 1} 章音频（${e.size / 1024}KB）")
-        }
-    }
+    private suspend fun resetChapterAudioRows(bookId: String, chapter: Int) =
+        audioPoolRepo.resetChapterAudioRows(bookId, chapter)
 
-    // ---------------- 清理 ----------------
+    private suspend fun clearAudioRows(bookId: String) =
+        audioPoolRepo.clearAudioRows(bookId)
 
-    private suspend fun resetChapterAudioRows(bookId: String, chapter: Int) {
-        dao.deleteAudioGroupsOfChapter(bookId, chapter)
-        dao.deleteAudioChapter(bookId, chapter)
-    }
+    suspend fun clearChapterAudio(bookId: String, chapter: Int) =
+        audioPoolRepo.clearChapterAudio(bookId, chapter)
 
-    private suspend fun clearAudioRows(bookId: String) {
-        // 按 bookId 批量删，不再按章循环
-        dao.deleteAudioGroupsOfBook(bookId)
-        dao.deleteAudioChaptersOfBook(bookId)
-    }
-
-    suspend fun clearChapterAudio(bookId: String, chapter: Int) {
-        resetChapterAudioRows(bookId, chapter)
-        dao.deleteAudioProgressOfChapter(bookId, chapter)
-        deleteTree(audioDir(bookId, chapter))
-        bumpAudioGeneration()
-    }
-
-    suspend fun clearAudio(bookId: String) {
-        clearAudioRows(bookId)
-        dao.deleteAudioProgressOfBook(bookId)
-        for (f in bookDir(bookId).listFiles().orEmpty()) {
-            if (f.name.startsWith("a")) deleteTree(f)
-        }
-        bumpAudioGeneration()
-    }
+    suspend fun clearAudio(bookId: String) =
+        audioPoolRepo.clearAudio(bookId)
 }
 
 /** 导入未完成（进程被杀）的书：chapterCount 还是 0，不进书架 */

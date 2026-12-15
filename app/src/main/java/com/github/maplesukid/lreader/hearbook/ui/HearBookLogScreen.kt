@@ -48,8 +48,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import com.github.maplesukid.lreader.hearbook.data.AppLog
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.AppLog
+import com.github.maplesukid.lreader.core.data.HearBookLog
 
 /**
  * 日志页：直接读 [AppLog] 落在 filesDir 的日志文件（不再只读内存缓冲，

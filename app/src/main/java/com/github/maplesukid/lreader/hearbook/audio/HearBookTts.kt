@@ -2,8 +2,8 @@ package com.github.maplesukid.lreader.hearbook.audio
 
 import android.content.Context
 import android.os.SystemClock
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
+import com.github.maplesukid.lreader.core.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.TxtParser
 import com.github.maplesukid.tts.local.EngineState
 import com.github.maplesukid.tts.local.LocalTts
 import com.github.maplesukid.tts.local.SherpaTtsEngine

@@ -4,7 +4,7 @@ import com.github.maplesukid.database.entities.hearbook.BookEntity
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import com.github.maplesukid.lreader.hearbook.data.isCompleteBook
+import com.github.maplesukid.lreader.core.data.isCompleteBook
 
 class BookFilterTest {
 

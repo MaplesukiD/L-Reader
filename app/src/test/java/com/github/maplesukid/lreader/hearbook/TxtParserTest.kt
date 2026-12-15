@@ -5,8 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
-import com.github.maplesukid.lreader.hearbook.data.ReadingProgress
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
+import com.github.maplesukid.lreader.core.data.ReadingProgress
+import com.github.maplesukid.lreader.core.data.TxtParser
 
 class TxtParserTest {
 

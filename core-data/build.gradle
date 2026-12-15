@@ -40,3 +40,38 @@ dependencies {
     implementation(libs.juniversalchardet)
     implementation(libs.opencc4j)
 }
+
+// 轻量架构门禁：禁止 :core-data 引入 Compose UI 或反向引用 :app 业务包
+tasks.register("verifyCoreDataArchitecture") {
+    group = "verification"
+    description = "Verify :core-data does not import Compose UI or :app feature packages"
+    doLast {
+        def forbidden = [
+            "androidx.compose.",
+            "com.github.maplesukid.lreader.hearbook.ui.",
+            "com.github.maplesukid.lreader.hearbook.reader.",
+            "com.github.maplesukid.lreader.hearbook.session.",
+            "com.github.maplesukid.lreader.hearbook.audio.",
+        ]
+        def violations = []
+        fileTree("src/main/java").matching { include "**/*.kt" }.each { File f ->
+            f.readLines("UTF-8").eachWithIndex { String line, int idx ->
+                def trimmed = line.trim()
+                if (trimmed.startsWith("import ")) {
+                    forbidden.each { prefix ->
+                        if (trimmed.startsWith("import " + prefix)) {
+                            violations << "${f.name}:${idx + 1}: ${trimmed}"
+                        }
+                    }
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException("Architecture violation in :core-data:\n" + violations.join("\n"))
+        }
+    }
+}
+
+tasks.named("check").configure {
+    dependsOn("verifyCoreDataArchitecture")
+}

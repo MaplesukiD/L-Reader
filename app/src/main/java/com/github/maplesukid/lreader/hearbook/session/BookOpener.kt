@@ -8,18 +8,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.github.maplesukid.lreader.hearbook.audio.AudioTaskManager
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.data.ChapterLoader
+import com.github.maplesukid.lreader.core.data.BookMeta
+import com.github.maplesukid.lreader.core.data.ChapterLoader
 import com.github.maplesukid.lreader.hearbook.audio.GenerationScheduler
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.HearBookLog
 import com.github.maplesukid.lreader.hearbook.audio.HearBookPlayer
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
-import com.github.maplesukid.lreader.hearbook.data.HearChapter
+import com.github.maplesukid.lreader.core.data.HearChapter
 import com.github.maplesukid.lreader.hearbook.audio.PlaybackController
-import com.github.maplesukid.lreader.hearbook.data.ReplaceRule
-import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
+import com.github.maplesukid.lreader.core.data.ReplaceRule
+import com.github.maplesukid.lreader.core.data.ScriptConverter
 import com.github.maplesukid.lreader.hearbook.audio.SentenceStartsCache
 import com.github.maplesukid.lreader.hearbook.audio.WavUtils
 

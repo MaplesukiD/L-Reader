@@ -1,6 +1,6 @@
 package com.github.maplesukid.lreader.hearbook.ui
 
-import com.github.maplesukid.lreader.hearbook.data.AppSettings
+import com.github.maplesukid.lreader.core.data.AppSettings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -83,8 +83,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.github.maplesukid.lreader.hearbook.reader.HearBookFonts
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.lreader.update.AppUpdateManager
 

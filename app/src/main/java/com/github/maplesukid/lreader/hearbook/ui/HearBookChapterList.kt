@@ -66,16 +66,16 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
-import com.github.maplesukid.lreader.hearbook.data.ChapterMeta
-import com.github.maplesukid.lreader.hearbook.data.HearAnnotation
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.BookMeta
+import com.github.maplesukid.lreader.core.data.ChapterCatalog
+import com.github.maplesukid.lreader.core.data.ChapterMeta
+import com.github.maplesukid.lreader.core.data.HearAnnotation
+import com.github.maplesukid.lreader.core.data.HearBookProgress
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
-import com.github.maplesukid.lreader.hearbook.data.HearBookmark
-import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
+import com.github.maplesukid.lreader.core.data.HearBookmark
+import com.github.maplesukid.lreader.core.data.ScriptConverter
+import com.github.maplesukid.lreader.core.data.TxtParser
 import com.github.maplesukid.lreader.hearbook.reader.splitChapterTitle
 
 /** 目录展示行：搜索时只有 Item；分组时 Header + Item 交错 */

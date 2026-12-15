@@ -47,8 +47,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import com.github.maplesukid.lreader.hearbook.data.HearAnnotation
-import com.github.maplesukid.lreader.hearbook.data.TextPos
+import com.github.maplesukid.lreader.core.data.HearAnnotation
+import com.github.maplesukid.lreader.core.data.TextPos
 
 /** 一个已注册的文本块：root 坐标 + 布局 + 块首在所属段落内的绝对字符偏移 */
 data class BlockLayout(

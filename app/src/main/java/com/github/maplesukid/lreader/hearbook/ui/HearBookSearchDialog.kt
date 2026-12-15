@@ -37,10 +37,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
-import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
+import com.github.maplesukid.lreader.core.data.BookMeta
+import com.github.maplesukid.lreader.core.data.ChapterCatalog
+import com.github.maplesukid.lreader.core.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.ScriptConverter
 
 private data class SearchHit(
     val chapter: Int,

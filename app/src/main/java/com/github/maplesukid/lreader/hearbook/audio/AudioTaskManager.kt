@@ -8,7 +8,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.HearBookLog
 
 /**
  * 音频生成任务管理：排队、优先级、抢占、取消。

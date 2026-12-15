@@ -52,9 +52,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
-import com.github.maplesukid.lreader.hearbook.data.ReplaceRule
-import com.github.maplesukid.lreader.hearbook.data.ReplaceRules
+import com.github.maplesukid.lreader.core.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.ReplaceRule
+import com.github.maplesukid.lreader.core.data.ReplaceRules
 
 /**
  * 替换规则管理：列表（开关/排序/增删改）+ 实时预览。

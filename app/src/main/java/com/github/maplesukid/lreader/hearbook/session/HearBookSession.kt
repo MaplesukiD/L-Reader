@@ -20,23 +20,23 @@ import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
 import com.github.maplesukid.lreader.hearbook.audio.AudioCodec
 import com.github.maplesukid.lreader.hearbook.audio.AudioTaskManager
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
+import com.github.maplesukid.lreader.core.data.BookMeta
 import com.github.maplesukid.lreader.hearbook.audio.GenerationScheduler
-import com.github.maplesukid.lreader.hearbook.data.AppSettings
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.AppSettings
+import com.github.maplesukid.lreader.core.data.HearBookLog
 import com.github.maplesukid.lreader.hearbook.audio.HearBookPlaybackService
 import com.github.maplesukid.lreader.hearbook.audio.HearBookPlayer
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
-import com.github.maplesukid.lreader.hearbook.data.HearChapter
+import com.github.maplesukid.lreader.core.data.HearChapter
 import com.github.maplesukid.lreader.hearbook.audio.PlaybackController
-import com.github.maplesukid.lreader.hearbook.data.ChapterLoader
-import com.github.maplesukid.lreader.hearbook.data.ReplaceRule
-import com.github.maplesukid.lreader.hearbook.data.ScriptConverter
+import com.github.maplesukid.lreader.core.data.ChapterLoader
+import com.github.maplesukid.lreader.core.data.ReplaceRule
+import com.github.maplesukid.lreader.core.data.ScriptConverter
 import com.github.maplesukid.lreader.hearbook.audio.SentenceStartsCache
 import com.github.maplesukid.lreader.hearbook.audio.SleepTimer
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
+import com.github.maplesukid.lreader.core.data.TxtParser
 
 /**
  * 听书会话：进程级单例，音频状态不依赖 Composable。

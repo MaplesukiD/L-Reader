@@ -1,9 +1,9 @@
 package com.github.maplesukid.lreader.hearbook
 
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
-import com.github.maplesukid.lreader.hearbook.data.ChapterKind
-import com.github.maplesukid.lreader.hearbook.data.ChapterMeta
+import com.github.maplesukid.lreader.core.data.BookMeta
+import com.github.maplesukid.lreader.core.data.ChapterCatalog
+import com.github.maplesukid.lreader.core.data.ChapterKind
+import com.github.maplesukid.lreader.core.data.ChapterMeta
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue

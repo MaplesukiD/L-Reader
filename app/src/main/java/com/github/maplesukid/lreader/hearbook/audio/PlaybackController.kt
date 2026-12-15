@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearBookProgress
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
+import com.github.maplesukid.lreader.core.data.TxtParser
 
 /**
  * 播放状态与播放器相关的可变字段集中在这里。

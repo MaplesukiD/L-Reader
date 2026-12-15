@@ -14,7 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearBookProgress
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 
 /**

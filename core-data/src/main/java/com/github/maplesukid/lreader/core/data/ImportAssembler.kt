@@ -1,4 +1,4 @@
-package com.github.maplesukid.lreader.hearbook.data
+package com.github.maplesukid.lreader.core.data
 
 /**
  * 导入时的章节组装器：纯 Kotlin，无 Android/Room 依赖，可单测。

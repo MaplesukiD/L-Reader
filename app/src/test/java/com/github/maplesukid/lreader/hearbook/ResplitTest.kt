@@ -19,7 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import splitties.init.injectAsAppCtx
 import java.io.File
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.HearBookRepository
 
 /**
  * 重新分章：整本拼回纯文本再按当前规则重切。

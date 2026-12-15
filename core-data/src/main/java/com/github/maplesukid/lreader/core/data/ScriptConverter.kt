@@ -1,4 +1,4 @@
-package com.github.maplesukid.lreader.hearbook.data
+package com.github.maplesukid.lreader.core.data
 
 import com.github.houbb.opencc4j.util.ZhConverterUtil
 

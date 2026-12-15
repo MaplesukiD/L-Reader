@@ -2,12 +2,12 @@ package com.github.maplesukid.lreader.hearbook.session
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.data.ChapterContent
-import com.github.maplesukid.lreader.hearbook.data.ChapterLoader
+import com.github.maplesukid.lreader.core.data.BookMeta
+import com.github.maplesukid.lreader.core.data.ChapterContent
+import com.github.maplesukid.lreader.core.data.ChapterLoader
 import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
-import com.github.maplesukid.lreader.hearbook.data.HearChapter
-import com.github.maplesukid.lreader.hearbook.data.ReplaceRule
+import com.github.maplesukid.lreader.core.data.HearChapter
+import com.github.maplesukid.lreader.core.data.ReplaceRule
 import com.github.maplesukid.lreader.hearbook.reader.sentenceIndexAt
 
 /**

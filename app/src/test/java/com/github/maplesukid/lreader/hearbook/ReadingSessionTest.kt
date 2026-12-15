@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import com.github.maplesukid.lreader.hearbook.data.ChapterContent
+import com.github.maplesukid.lreader.core.data.ChapterContent
 import com.github.maplesukid.lreader.hearbook.session.ReadingSession
 
 class ReadingSessionTest {

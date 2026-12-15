@@ -17,10 +17,10 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
-import com.github.maplesukid.lreader.hearbook.data.AppSettings
-import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.AppSettings
+import com.github.maplesukid.lreader.core.data.ChapterCatalog
+import com.github.maplesukid.lreader.core.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

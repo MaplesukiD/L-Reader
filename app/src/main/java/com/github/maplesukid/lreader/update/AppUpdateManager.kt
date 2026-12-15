@@ -10,7 +10,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.github.maplesukid.lreader.BuildConfig
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.HearBookLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

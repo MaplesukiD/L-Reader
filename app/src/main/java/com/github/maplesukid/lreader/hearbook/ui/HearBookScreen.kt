@@ -2,7 +2,7 @@
 
 package com.github.maplesukid.lreader.hearbook.ui
 
-import com.github.maplesukid.lreader.hearbook.data.AppSettings
+import com.github.maplesukid.lreader.core.data.AppSettings
 import android.Manifest
 import android.net.Uri
 import android.os.Build
@@ -56,16 +56,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
-import com.github.maplesukid.lreader.hearbook.data.BookMeta
-import com.github.maplesukid.lreader.hearbook.data.HearBookLog
-import com.github.maplesukid.lreader.hearbook.data.HearBookProgress
-import com.github.maplesukid.lreader.hearbook.data.HearBookRepository
+import com.github.maplesukid.lreader.core.data.BookMeta
+import com.github.maplesukid.lreader.core.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.HearBookProgress
+import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
-import com.github.maplesukid.lreader.hearbook.data.ImportPreview
+import com.github.maplesukid.lreader.core.data.ImportPreview
 import com.github.maplesukid.lreader.hearbook.reader.ReaderPane
-import com.github.maplesukid.lreader.hearbook.data.TxtParser
-import com.github.maplesukid.lreader.hearbook.data.bookNameFromUri
+import com.github.maplesukid.lreader.core.data.TxtParser
+import com.github.maplesukid.lreader.core.data.bookNameFromUri
 
 
 

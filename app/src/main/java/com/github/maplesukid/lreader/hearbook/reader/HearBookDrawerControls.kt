@@ -1,6 +1,6 @@
 package com.github.maplesukid.lreader.hearbook.reader
 
-import com.github.maplesukid.lreader.hearbook.data.AppSettings
+import com.github.maplesukid.lreader.core.data.AppSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -89,8 +89,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
-import com.github.maplesukid.lreader.hearbook.data.ChapterCatalog
-import com.github.maplesukid.lreader.hearbook.data.ReadingProgress
+import com.github.maplesukid.lreader.core.data.ChapterCatalog
+import com.github.maplesukid.lreader.core.data.ReadingProgress
 
 
 @Composable
