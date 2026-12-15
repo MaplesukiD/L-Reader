@@ -12,7 +12,7 @@ package com.github.maplesukid.tts.local
  */
 object TtsModels {
 
-    /** 系统语音：不占体积不需下载，开箱即用兜底 */
+    /** 系统语音（已从默认目录移除，仅保留常量兼容历史数据） */
     const val SYSTEM = "system"
 
     /** 女青全文：标贝纯中文 Matcha + Vocos 22.05kHz 高清播音女声 */
@@ -21,18 +21,29 @@ object TtsModels {
     /** 男青全文：Piper zh_CN-chaowen-medium 清朗男声（22.05kHz） */
     const val MALE_YOUNG = "chaowen_male"
 
+    /** 多角色多声线：Kokoro v1.1 中文版（内置多组男/女中文声线，单模型自由搭配旁白与对白） */
+    const val MULTI_ROLE = "kokoro_v1_1"
+
     // 兼容历史版本与旧持久化键值迁移的别名
     const val MELO = FEMALE_YOUNG
+    const val KOKORO = MULTI_ROLE
 
     val all: List<TtsModelInfo> = listOf(
         TtsModelInfo(
-            id = SYSTEM,
-            name = "系统语音（兜底）",
-            sampleRate = 16000,
-            version = "system-v1",
-            voices = emptyList(),
-            sizeMb = 0,
-            summary = "免下载、不占存储空间，调用手机系统内置语音引擎",
+            id = MULTI_ROLE,
+            name = "多角色 · Kokoro v1.1",
+            sampleRate = 24000,
+            version = "kokoro-v1_1",
+            voices = listOf(
+                TtsVoice(58, "男青 · 沉稳"),
+                TtsVoice(62, "男青 · 清朗"),
+                TtsVoice(68, "男青 · 磁性"),
+                TtsVoice(3, "女青 · 清亮"),
+                TtsVoice(10, "女青 · 温柔"),
+                TtsVoice(18, "少女 · 灵动"),
+            ),
+            sizeMb = 180,
+            summary = "Kokoro v1.1 中文多说话人模型（单模型内置 6 组精选男女声线，支持自由搭配旁白与对白）",
         ),
         TtsModelInfo(
             id = FEMALE_YOUNG,
@@ -55,8 +66,9 @@ object TtsModels {
     )
 
     fun normalizeId(id: String): String = when (id) {
-        "melo", "xiaoya_female", "matcha_female", "kokoro_female", "kokoro_v1_1", "kokoro" -> FEMALE_YOUNG
+        "melo", "xiaoya_female", "matcha_female", "kokoro_female" -> FEMALE_YOUNG
         "wnj_male", "kokoro_male" -> MALE_YOUNG
+        "kokoro_v1_1", "kokoro" -> MULTI_ROLE
         else -> id
     }
 
@@ -64,6 +76,7 @@ object TtsModels {
     fun sharedPackId(modelId: String): String = normalizeId(modelId)
 
     fun defaultVoiceId(modelId: String): Int = when (normalizeId(modelId)) {
+        MULTI_ROLE -> 58
         FEMALE_YOUNG -> 0
         MALE_YOUNG -> 0
         else -> 0

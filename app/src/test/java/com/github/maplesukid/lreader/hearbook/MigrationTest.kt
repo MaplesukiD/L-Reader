@@ -140,6 +140,7 @@ class MigrationTest {
             HearBookDatabase.MIGRATION_2_3,
             HearBookDatabase.MIGRATION_3_4,
             HearBookDatabase.MIGRATION_4_5,
+            HearBookDatabase.MIGRATION_5_6,
         ).allowMainThreadQueries()
             .build()
         try {
@@ -201,6 +202,7 @@ class MigrationTest {
             HearBookDatabase.MIGRATION_2_3,
             HearBookDatabase.MIGRATION_3_4,
             HearBookDatabase.MIGRATION_4_5,
+            HearBookDatabase.MIGRATION_5_6,
         ).allowMainThreadQueries()
             .build()
         try {
@@ -287,6 +289,7 @@ class MigrationTest {
             HearBookDatabase.MIGRATION_2_3,
             HearBookDatabase.MIGRATION_3_4,
             HearBookDatabase.MIGRATION_4_5,
+            HearBookDatabase.MIGRATION_5_6,
         ).allowMainThreadQueries()
             .build()
         try {

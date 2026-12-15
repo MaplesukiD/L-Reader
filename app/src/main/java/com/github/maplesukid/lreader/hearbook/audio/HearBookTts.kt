@@ -100,10 +100,137 @@ class HearBookTts(context: Context) {
                 else -> 0
             }
         }
+        const val DIALOG_VOICE_OFF = -1
+        const val DIALOG_VOICE_FEMALE = 1
+        const val DIALOG_VOICE_MALE = 2
+
+        /** 对白音色 ID 映射到离线模型 ID；-1 表示关闭双音色 */
+        fun dialogModelFor(dialogVoiceId: Int): String? = when (dialogVoiceId) {
+            DIALOG_VOICE_FEMALE -> TtsModels.FEMALE_YOUNG
+            DIALOG_VOICE_MALE -> TtsModels.MALE_YOUNG
+            else -> null
+        }
+
+        fun dialogVoiceLabel(dialogVoiceId: Int, modelId: String = ""): String {
+            if (dialogVoiceId < 0) return "关闭"
+            if (TtsModels.normalizeId(modelId) == TtsModels.MULTI_ROLE) {
+                return TtsModels.voiceName(TtsModels.MULTI_ROLE, dialogVoiceId)
+            }
+            return when (dialogVoiceId) {
+                DIALOG_VOICE_FEMALE -> "标贝女声"
+                DIALOG_VOICE_MALE -> "超文男声"
+                else -> "关闭"
+            }
+        }
+
+        private val DIALOG_QUOTE_REGEX = Regex("""“[^”]+”|「[^」]+」|『[^』]+』|"[^"]+"""")
+        private val NON_SPEECH_PREFIX_REGEX = Regex("""(?:叫做|称为|名为|所谓|写着|刻着|显示|弹出|标着|印着|提示|命名为|号称|叫|称)[：:\s]*$""")
+        private val FEMALE_CUE_REGEX = Regex("""她[说道笑问喊叫冷轻叹点头摇微低哭怒骂哼回]|[少老]?女子|少女|女人|姑娘|师姐|师妹|姐姐|妹妹|小姐|夫人|母亲|女孩|女生|美人|仙子|魔女|圣女|皇后|公主|太后|丫鬟|女修""")
+        private val MALE_CUE_REGEX = Regex("""他[说道笑问喊叫冷轻叹点头摇微低怒骂哼回]|[少老]?男子|少年|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|父亲|男孩|男生|青年|汉子|壮汉|皇帝|皇子|王爷|将军|老爷|长老|男修""")
+
+        enum class DialogRole { NARRATION, MALE, FEMALE }
+
+        data class DialogSpan(val text: String, val role: DialogRole)
+
+        /** 判断引号内容是否为“假对话”（专有名词、技能名、强调词或非说话引用） */
+        private fun isFakeDialog(fullText: String, match: MatchResult): Boolean {
+            val raw = match.value
+            val inner = if (raw.length >= 2) raw.substring(1, raw.length - 1).trim() else raw.trim()
+            if (inner.isEmpty()) return true
+            // 规则 1：短词（<=5字）且不含任何句末或停顿标点，大概率是专有名词/强调词（如“筑基期”“系统”）
+            if (inner.length <= 5 && inner.none { it in "。！？…!?，," }) return true
+            // 规则 2：引号前紧跟非说话动词（如 所谓“...” / 写着“...” / 名为“...”）
+            val prefixStart = (match.range.first - 8).coerceAtLeast(0)
+            val prefix = fullText.substring(prefixStart, match.range.first)
+            if (NON_SPEECH_PREFIX_REGEX.containsMatchIn(prefix)) return true
+            return false
+        }
+
+        /** 保守性别推断：优先看本句紧邻上下文，其次看前一句；拿不准统一回退 MALE（默认对白音色） */
+        private fun inferDialogRole(fullText: String, match: MatchResult, prevContext: String): DialogRole {
+            val localBefore = fullText.substring((match.range.first - 24).coerceAtLeast(0), match.range.first)
+            val localAfter = fullText.substring(match.range.last + 1, (match.range.last + 1 + 16).coerceAtMost(fullText.length))
+            val localCtx = "$localBefore $localAfter"
+            val fLocal = FEMALE_CUE_REGEX.findAll(localCtx).lastOrNull()
+            val mLocal = MALE_CUE_REGEX.findAll(localCtx).lastOrNull()
+            if (fLocal != null && mLocal == null) return DialogRole.FEMALE
+            if (mLocal != null && fLocal == null) return DialogRole.MALE
+            if (fLocal != null && mLocal != null) {
+                // 两者都出现时，取离引号更近的一方
+                val quotePos = localBefore.length
+                val fDist = kotlin.math.abs(fLocal.range.first - quotePos)
+                val mDist = kotlin.math.abs(mLocal.range.first - quotePos)
+                return if (fDist < mDist) DialogRole.FEMALE else DialogRole.MALE
+            }
+            if (prevContext.isNotEmpty()) {
+                val prevTail = prevContext.takeLast(32)
+                val fPrev = FEMALE_CUE_REGEX.findAll(prevTail).lastOrNull()
+                val mPrev = MALE_CUE_REGEX.findAll(prevTail).lastOrNull()
+                if (fPrev != null && mPrev == null) return DialogRole.FEMALE
+                if (mPrev != null && fPrev == null) return DialogRole.MALE
+                if (fPrev != null && mPrev != null) {
+                    return if (fPrev.range.last > mPrev.range.last) DialogRole.FEMALE else DialogRole.MALE
+                }
+            }
+            return DialogRole.MALE
+        }
+
+        /**
+         * 将一段文本拆分为带角色标记的片段（旁白 / 男声对白 / 女声对白）：
+         * - 自动过滤专有名词/强调词/非说话引用等假对话；
+         * - 同一句内若出现 >=3 段极短碎片则整句降级为旁白，防止高频乱跳；
+         * - 相邻同角色片段自动合并。
+         */
+        internal fun splitDialogSpans(text: String, prevContext: String = ""): List<DialogSpan> {
+            val matches = DIALOG_QUOTE_REGEX.findAll(text).toList()
+            if (matches.isEmpty()) return listOf(DialogSpan(text, DialogRole.NARRATION))
+
+            val realDialogs = matches.filterNot { isFakeDialog(text, it) }
+            if (realDialogs.isEmpty()) return listOf(DialogSpan(text, DialogRole.NARRATION))
+
+            // 规则 3：单句内出现 >=3 段极短对话碎片，整句降级为旁白，避免听感破碎
+            if (realDialogs.size >= 3) {
+                val avgLen = realDialogs.sumOf { (it.value.length - 2).coerceAtLeast(0) } / realDialogs.size
+                if (avgLen <= 8) return listOf(DialogSpan(text, DialogRole.NARRATION))
+            }
+
+            val rawSpans = ArrayList<DialogSpan>(realDialogs.size * 2 + 1)
+            var cursor = 0
+            for (m in realDialogs) {
+                if (m.range.first > cursor) {
+                    val narr = text.substring(cursor, m.range.first).trim()
+                    if (narr.isNotEmpty()) rawSpans.add(DialogSpan(narr, DialogRole.NARRATION))
+                }
+                val dlg = m.value.trim()
+                if (dlg.isNotEmpty()) {
+                    val role = inferDialogRole(text, m, prevContext)
+                    rawSpans.add(DialogSpan(dlg, role))
+                }
+                cursor = m.range.last + 1
+            }
+            if (cursor < text.length) {
+                val tail = text.substring(cursor).trim()
+                if (tail.isNotEmpty()) rawSpans.add(DialogSpan(tail, DialogRole.NARRATION))
+            }
+            if (rawSpans.isEmpty()) return listOf(DialogSpan(text, DialogRole.NARRATION))
+
+            // 合并相邻同角色片段
+            val merged = ArrayList<DialogSpan>(rawSpans.size)
+            for (sp in rawSpans) {
+                val last = merged.lastOrNull()
+                if (last != null && last.role == sp.role) {
+                    merged[merged.lastIndex] = DialogSpan(last.text + sp.text, last.role)
+                } else {
+                    merged.add(sp)
+                }
+            }
+            return merged
+        }
     }
 
     private val appContext = context.applicationContext
     private val sherpa: LocalTts = SherpaTtsEngine(appContext)
+    private val dialogSherpa: LocalTts = SherpaTtsEngine(appContext)
     private val system = SystemTtsEngine(appContext)
 
     private fun eng(): LocalTts = if (modelId == TtsModels.SYSTEM) system else sherpa
@@ -115,17 +242,31 @@ class HearBookTts(context: Context) {
     private var voiceId: Int = 0
 
     @Volatile
+    private var dialogVoiceId: Int = DIALOG_VOICE_OFF
+
+    @Volatile
+    private var dialogFemaleVoiceId: Int = DIALOG_VOICE_OFF
+
+    @Volatile
     private var skipBrackets: Boolean = true
 
     @Volatile
     private var loadFailedLogged = false
 
     /** 由 [HearBookSession] 在每次合成前同步当前设置 */
-    fun configure(model: String, voice: Int, skip: Boolean) {
+    fun configure(
+        model: String,
+        voice: Int,
+        skip: Boolean,
+        dialogVoice: Int = DIALOG_VOICE_OFF,
+        dialogFemaleVoice: Int = DIALOG_VOICE_OFF,
+    ) {
         val norm = TtsModels.normalizeId(model)
         if (modelId != norm) loadFailedLogged = false
         modelId = norm
         voiceId = voice
+        dialogVoiceId = dialogVoice
+        dialogFemaleVoiceId = dialogFemaleVoice
         skipBrackets = skip
     }
 
@@ -241,6 +382,17 @@ class HearBookTts(context: Context) {
         val tStart = SystemClock.elapsedRealtime()
         val model = modelId
         val voice = voiceId
+        val maleDlg = dialogVoiceId
+        val femaleDlg = dialogFemaleVoiceId
+        val isKokoroMulti = model == TtsModels.MULTI_ROLE && (
+            (maleDlg >= 0 && maleDlg != voice) || (femaleDlg >= 0 && femaleDlg != voice)
+        )
+        val dialogModel = if (isKokoroMulti) {
+            null
+        } else {
+            dialogModelFor(maleDlg)
+                ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        }
         val e = if (model == TtsModels.SYSTEM) system else sherpa
 
         if (pieces.isEmpty()) {
@@ -250,12 +402,15 @@ class HearBookTts(context: Context) {
             if (sentenceCount > 0) onSentenceStarts?.invoke(IntArray(sentenceCount))
             return 250
         }
+        if (dialogModel != null && dialogSherpa.state.value != EngineState.Ready) {
+            dialogSherpa.prepare(dialogModel)
+        }
         val chunks = ArrayList<FloatArray>(pieces.size * 2)
         var samples = 0
         var previewPublished = false
         val rateHint = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
         val sentStartSamples = if (sentenceCount > 0) IntArray(sentenceCount) { -1 } else null
-        HearBookLog.info("合成", "开始 ${pieces.size} 段，model=$model voice=$voice")
+        HearBookLog.info("合成", "开始 ${pieces.size} 段，model=$model voice=$voice dialog=${if (isKokoroMulti) "m=$maleDlg,f=$femaleDlg" else dialogModel ?: "off"}")
         for ((idx, seg) in pieces.withIndex()) {
             val si = pieceSentenceIndices.getOrNull(idx) ?: -1
             if (sentStartSamples != null && si in sentStartSamples.indices && sentStartSamples[si] < 0) {
@@ -263,20 +418,60 @@ class HearBookTts(context: Context) {
             }
             val segChunks = ArrayList<FloatArray>(2)
             try {
-                e.speak(seg, VoiceRef(model, voice)) { pcm ->
-                    if (pcm.isNotEmpty()) segChunks.add(pcm)
-                }.onFailure { err ->
-                    if (err == TtsError.Cancelled) throw CancellationException("合成已取消")
-                    HearBookLog.error("合成", "speak 失败：$err")
-                    throw HearBookTtsException(err)
+                val prevCtx = if (idx > 0) pieces[idx - 1] else ""
+                val spans = if (isKokoroMulti || dialogModel != null) {
+                    splitDialogSpans(seg, prevCtx)
+                } else {
+                    listOf(DialogSpan(seg, DialogRole.NARRATION))
+                }
+                val rNow = e.sampleRate.takeIf { it > 0 } ?: rateHint
+                var lastRole: DialogRole? = null
+                for (span in spans) {
+                    val targetEngine: LocalTts
+                    val targetRef: VoiceRef
+                    if (span.role != DialogRole.NARRATION && isKokoroMulti) {
+                        val sid = when (span.role) {
+                            DialogRole.FEMALE -> when {
+                                femaleDlg >= 0 -> femaleDlg
+                                maleDlg >= 0 -> maleDlg
+                                else -> voice
+                            }
+                            DialogRole.MALE -> if (maleDlg >= 0) maleDlg else voice
+                            DialogRole.NARRATION -> voice
+                        }
+                        targetEngine = e
+                        targetRef = VoiceRef(model, sid)
+                    } else if (span.role != DialogRole.NARRATION && dialogModel != null && dialogSherpa.state.value == EngineState.Ready) {
+                        targetEngine = dialogSherpa
+                        targetRef = VoiceRef(dialogModel, 0)
+                    } else {
+                        targetEngine = e
+                        targetRef = VoiceRef(model, voice)
+                    }
+                    val spanChunks = ArrayList<FloatArray>(2)
+                    targetEngine.speak(span.text, targetRef) { pcm ->
+                        if (pcm.isNotEmpty()) spanChunks.add(pcm)
+                    }.onFailure { err ->
+                        if (err == TtsError.Cancelled) throw CancellationException("合成已取消")
+                        HearBookLog.error("合成", "speak 失败：$err")
+                        throw HearBookTtsException(err)
+                    }
+                    if (spanChunks.isNotEmpty()) {
+                        // 角色切换处插入 100ms 气口微停顿 + 首尾平滑淡入淡出，消除生硬跳切感
+                        if (lastRole != null && lastRole != span.role && segChunks.isNotEmpty()) {
+                            val padCount = (rNow * 100 / 1000).coerceAtLeast(1)
+                            segChunks.add(FloatArray(padCount))
+                        }
+                        smoothFadeIn(spanChunks.first(), rNow)
+                        smoothFadeOut(spanChunks.last(), rNow)
+                        segChunks.addAll(spanChunks)
+                        lastRole = span.role
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             }
             if (segChunks.isNotEmpty()) {
-                val rNow = e.sampleRate.takeIf { it > 0 } ?: rateHint
-                smoothFadeIn(segChunks.first(), rNow)
-                smoothFadeOut(segChunks.last(), rNow)
                 for (c in segChunks) {
                     chunks.add(c)
                     samples += c.size
@@ -336,14 +531,18 @@ class HearBookTts(context: Context) {
 
     fun cancel() {
         sherpa.cancel()
+        dialogSherpa.cancel()
         system.cancel()
     }
 
     suspend fun close() {
         sherpa.cancel()
+        dialogSherpa.cancel()
         system.cancel()
         runCatching { sherpa.release() }
             .onFailure { HearBookLog.warn("引擎", "释放本地引擎失败：${it.message}") }
+        runCatching { dialogSherpa.release() }
+            .onFailure { HearBookLog.warn("引擎", "释放对白引擎失败：${it.message}") }
         runCatching { system.release() }
             .onFailure { HearBookLog.warn("引擎", "释放系统引擎失败：${it.message}") }
     }

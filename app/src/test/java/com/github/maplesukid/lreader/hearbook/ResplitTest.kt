@@ -69,7 +69,7 @@ class ResplitTest {
             )
         )
         dao.upsertProgress(ProgressEntity("rs1", 1, 5, 0, 50f, 1L))
-        dao.upsertAudioChapter(AudioChapterEntity("rs1", 0, "sig", true, 1L))
+        dao.upsertAudioChapter(AudioChapterEntity("rs1", 0, "", "sig", true, 1L))
         Unit
     }
 

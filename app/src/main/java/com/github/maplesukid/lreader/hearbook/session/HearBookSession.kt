@@ -395,7 +395,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         }
         ttsVoice = pr.ttsVoice()
         dialogVoice = pr.dialogVoice()
-        _voice.value = VoiceState(ttsModel, ttsVoice, dialogVoice)
+        dialogFemaleVoice = pr.dialogFemaleVoice()
+        _voice.value = VoiceState(ttsModel, ttsVoice, dialogVoice, dialogFemaleVoice)
 
         // 默认阅读模式：每次冷启动先进入阅读模式，听书作为用户主动切换的独立模式
         pr.setHearMode(false)
@@ -466,14 +467,31 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     @Volatile private var ttsModel: String = TtsModels.SYSTEM
     @Volatile private var ttsVoice: Int = 0
     @Volatile private var dialogVoice: Int = -1
+    @Volatile private var dialogFemaleVoice: Int = -1
 
     /** 音色状态：可观察，书架/目录的音色标签直接订阅它，切换后自动刷新 */
-    data class VoiceState(val modelId: String, val voiceId: Int, val dialogVoiceId: Int) {
+    data class VoiceState(
+        val modelId: String,
+        val voiceId: Int,
+        val dialogVoiceId: Int,
+        val dialogFemaleVoiceId: Int = -1,
+    ) {
         val label: String
-            get() = "${TtsModels.byId(modelId).name} · ${TtsModels.voiceName(modelId, voiceId)}"
+            get() {
+                val base = "${TtsModels.byId(modelId).name} · ${TtsModels.voiceName(modelId, voiceId)}"
+                val isMulti = TtsModels.normalizeId(modelId) == TtsModels.MULTI_ROLE
+                if (isMulti && (dialogVoiceId >= 0 || dialogFemaleVoiceId >= 0)) {
+                    val parts = buildList {
+                        if (dialogVoiceId >= 0) add("男:${HearBookTts.dialogVoiceLabel(dialogVoiceId, modelId)}")
+                        if (dialogFemaleVoiceId >= 0) add("女:${HearBookTts.dialogVoiceLabel(dialogFemaleVoiceId, modelId)}")
+                    }
+                    return "$base + ${parts.joinToString("/")}"
+                }
+                return if (dialogVoiceId >= 0) "$base + 对白(${HearBookTts.dialogVoiceLabel(dialogVoiceId, modelId)})" else base
+            }
     }
 
-    private val _voice = MutableStateFlow(VoiceState(TtsModels.SYSTEM, 0, -1))
+    private val _voice = MutableStateFlow(VoiceState(TtsModels.SYSTEM, 0, -1, -1))
     val voice: StateFlow<VoiceState> = _voice
 
     override val voiceLabel: String
@@ -482,6 +500,9 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 音色页读当前状态：(modelId, voiceId, dialogVoiceId) */
     fun voiceState(): Triple<String, Int, Int> =
         _voice.value.let { Triple(it.modelId, it.voiceId, it.dialogVoiceId) }
+
+    /** 三音色女声对白 ID */
+    fun dialogFemaleVoiceState(): Int = _voice.value.dialogFemaleVoiceId
 
     /** 系统语音列表（跟设备走）：设置页/语音弹窗按需拉，不缓存 */
     suspend fun systemVoices(): List<SystemTtsEngine.SysVoice> =
@@ -510,18 +531,25 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     }
 
     /** 换音色：先停掉在途合成避免新音色写进旧签名桶，再写设置重算签名 */
-    fun setVoice(model: String, voice: Int, dialog: Int) {
-        if (model == ttsModel && voice == ttsVoice && dialog == dialogVoice) return
+    fun setVoice(
+        model: String,
+        voice: Int,
+        dialog: Int,
+        dialogFemale: Int = dialogFemaleVoice,
+    ) {
+        if (model == ttsModel && voice == ttsVoice && dialog == dialogVoice && dialogFemale == dialogFemaleVoice) return
         ttsModel = model
         ttsVoice = voice
         dialogVoice = dialog
+        dialogFemaleVoice = dialogFemale
         engineReady = false
-        _voice.value = VoiceState(model, voice, dialog)
+        _voice.value = VoiceState(model, voice, dialog, dialogFemale)
         progress?.setTtsModel(model)
         progress?.setTtsVoice(voice)
         progress?.setDialogVoice(dialog)
+        progress?.setDialogFemaleVoice(dialogFemale)
         stopAll()
-        _status.value = "已切到「$voiceLabel」，旧音频会重新生成"
+        _status.value = "已切到「$voiceLabel」（已生成音色自动保留）"
         scope.launch {
             sig = prepareSig()
             _book.value = repo?.readMeta(bookId)
@@ -576,14 +604,14 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     ): BookOpener.SigState {
         val t = tts ?: return BookOpener.SigState("", false)
         val skip = progress?.skipBrackets() ?: true
-        t.configure(ttsModel, ttsVoice, skip)
+        t.configure(ttsModel, ttsVoice, skip, dialogVoice, dialogFemaleVoice)
         // 纯阅读模式不加载语音模型；开听书/播放时再按需加载
         val ready = hearOn && t.ensure()
         return BookOpener.SigState(
             sig = HearBookRepository.signature(
                 modelId = ttsModel,
                 voiceId = ttsVoice,
-                dialogVoiceId = -1,
+                dialogVoiceId = dialogVoice,
                 // 真实采样率纳入签名：引擎从 24k 换成 44.1k 时旧音频必须作废
                 sampleRate = t.sampleRate,
                 firstSize = first,
@@ -593,6 +621,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                 script = _book.value?.script ?: ScriptConverter.ORIG,
                 // 替换规则：规则改了文本/组界，旧音频作废
                 rulesV = repo?.rulesVersion() ?: "0",
+                dialogFemaleVoiceId = if (TtsModels.normalizeId(ttsModel) == TtsModels.MULTI_ROLE) dialogFemaleVoice else -1,
             ),
             engineReady = ready,
         )

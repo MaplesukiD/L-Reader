@@ -250,10 +250,17 @@ class HearBookProgress(context: Context) {
         sp.edit().putInt("tts_voice", v).apply()
     }
 
-    /** 对白音色；-1 = 关闭多角色 */
+    /** 对白音色（多角色模式下为男声/默认对白）；-1 = 关闭多角色 */
     fun dialogVoice(): Int = sp.getInt("tts_dialog_voice", -1)
 
     fun setDialogVoice(v: Int) {
         sp.edit().putInt("tts_dialog_voice", v).apply()
+    }
+
+    /** 三音色女声对白；-1 = 未单独设置（回退到 dialogVoice） */
+    fun dialogFemaleVoice(): Int = sp.getInt("tts_dialog_female_voice", -1)
+
+    fun setDialogFemaleVoice(v: Int) {
+        sp.edit().putInt("tts_dialog_female_voice", v).apply()
     }
 }

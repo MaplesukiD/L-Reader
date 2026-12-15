@@ -107,7 +107,7 @@ class HearBookDaoTest {
     fun cleanupRemovesIncompleteImportsAndTheirChildren() = runBlocking {
         dao.upsertBook(book("half", chapterCount = 0))
         dao.upsertChapters(listOf(chapter("half", 0)))
-        dao.upsertAudioChapter(AudioChapterEntity("half", 0, "sig", false, 0L))
+        dao.upsertAudioChapter(AudioChapterEntity("half", 0, "", "sig", false, 0L))
         dao.upsertAudioProgress(AudioProgressEntity("half", 0, 0, 1L))
 
         dao.upsertBook(book("full", chapterCount = 1))
@@ -171,7 +171,7 @@ class HearBookDaoTest {
         dao.upsertChapters(listOf(chapter("b1", 0), chapter("b1", 1)))
         dao.upsertProgress(ProgressEntity("b1", 0, 0, 0, 0f, 1L))
         dao.upsertAudioProgress(AudioProgressEntity("b1", 0, 0, 1L))
-        dao.upsertAudioChapter(AudioChapterEntity("b1", 0, "sig", false, 1L))
+        dao.upsertAudioChapter(AudioChapterEntity("b1", 0, "", "sig", false, 1L))
 
         dao.deleteBookCascade("b1")
 

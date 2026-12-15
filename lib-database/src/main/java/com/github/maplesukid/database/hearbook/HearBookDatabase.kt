@@ -34,7 +34,7 @@ import splitties.init.appCtx
  * - 不建外键、不用 CASCADE；删除只走 [HearBookDao.deleteBookCascade]。
  */
 @Database(
-    version = 5,
+    version = 6,
     exportSchema = true,
     entities = [
         BookEntity::class,
@@ -141,6 +141,35 @@ abstract class HearBookDatabase : RoomDatabase() {
                 "`charOffset` INTEGER NOT NULL, `snippet` TEXT NOT NULL, " +
                 "`createdAt` INTEGER NOT NULL)"
 
+        /**
+         * v5 → v6：支持同章多音色/多角色音频桶共存（切音色不删旧音频索引）。
+         * 音频索引属于可重建缓存，直接重建 audio_chapter / audio_group，不碰书籍、正文、进度与书签。
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `audio_chapter`")
+                db.execSQL("DROP TABLE IF EXISTS `audio_group`")
+                db.execSQL(CREATE_AUDIO_CHAPTER_V6)
+                db.execSQL(CREATE_AUDIO_GROUP_V6)
+            }
+        }
+
+        const val CREATE_AUDIO_CHAPTER_V6 =
+            "CREATE TABLE IF NOT EXISTS `audio_chapter` (" +
+                "`bookId` TEXT NOT NULL, `idx` INTEGER NOT NULL, " +
+                "`bucket` TEXT NOT NULL, `signature` TEXT NOT NULL, " +
+                "`done` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`bookId`, `idx`, `bucket`))"
+
+        const val CREATE_AUDIO_GROUP_V6 =
+            "CREATE TABLE IF NOT EXISTS `audio_group` (" +
+                "`bookId` TEXT NOT NULL, `idx` INTEGER NOT NULL, " +
+                "`bucket` TEXT NOT NULL, `g` INTEGER NOT NULL, " +
+                "`s0` INTEGER NOT NULL, `s1` INTEGER NOT NULL, " +
+                "`chars` INTEGER NOT NULL, `durMs` INTEGER NOT NULL, " +
+                "`bytes` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`bookId`, `idx`, `bucket`, `g`))"
+
         @Volatile
         private var instance: HearBookDatabase? = null
 
@@ -153,7 +182,7 @@ abstract class HearBookDatabase : RoomDatabase() {
                 // 不再「升级即清库」：未来的 schema 变更必须显式写 Migration，
                 // 否则打开时直接抛异常（宁可打不开，也不静默删掉书和划线）。
                 // 降级仍允许重建（装回旧版本才会遇到）。
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .fallbackToDestructiveMigrationFrom(1)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)

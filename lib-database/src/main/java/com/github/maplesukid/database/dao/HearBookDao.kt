@@ -217,14 +217,23 @@ abstract class HearBookDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsertAudioChapter(chapter: AudioChapterEntity)
 
-    @Query("SELECT * FROM audio_chapter WHERE bookId = :bookId AND idx = :idx")
+    @Query("SELECT * FROM audio_chapter WHERE bookId = :bookId AND idx = :idx ORDER BY updatedAt DESC LIMIT 1")
     abstract suspend fun audioChapter(bookId: String, idx: Int): AudioChapterEntity?
 
-    @Query("SELECT signature FROM audio_chapter WHERE bookId = :bookId AND idx = :idx")
+    @Query("SELECT * FROM audio_chapter WHERE bookId = :bookId AND idx = :idx AND bucket = :bucket")
+    abstract suspend fun audioChapter(bookId: String, idx: Int, bucket: String): AudioChapterEntity?
+
+    @Query("SELECT signature FROM audio_chapter WHERE bookId = :bookId AND idx = :idx ORDER BY updatedAt DESC LIMIT 1")
     abstract suspend fun audioChapterSignature(bookId: String, idx: Int): String?
+
+    @Query("SELECT signature FROM audio_chapter WHERE bookId = :bookId AND idx = :idx AND bucket = :bucket")
+    abstract suspend fun audioChapterSignature(bookId: String, idx: Int, bucket: String): String?
 
     @Query("DELETE FROM audio_chapter WHERE bookId = :bookId AND idx = :idx")
     abstract suspend fun deleteAudioChapter(bookId: String, idx: Int)
+
+    @Query("DELETE FROM audio_chapter WHERE bookId = :bookId AND idx = :idx AND bucket = :bucket")
+    abstract suspend fun deleteAudioChapterBucket(bookId: String, idx: Int, bucket: String)
 
     // ---------------- audio_group ----------------
 
@@ -234,8 +243,14 @@ abstract class HearBookDao {
     @Query("SELECT * FROM audio_group WHERE bookId = :bookId AND idx = :idx ORDER BY g")
     abstract suspend fun audioGroups(bookId: String, idx: Int): List<AudioGroupEntity>
 
+    @Query("SELECT * FROM audio_group WHERE bookId = :bookId AND idx = :idx AND bucket = :bucket ORDER BY g")
+    abstract suspend fun audioGroups(bookId: String, idx: Int, bucket: String): List<AudioGroupEntity>
+
     @Query("DELETE FROM audio_group WHERE bookId = :bookId AND idx = :idx")
     abstract suspend fun deleteAudioGroupsOfChapter(bookId: String, idx: Int)
+
+    @Query("DELETE FROM audio_group WHERE bookId = :bookId AND idx = :idx AND bucket = :bucket")
+    abstract suspend fun deleteAudioGroupsOfBucket(bookId: String, idx: Int, bucket: String)
 
     @Query("SELECT COALESCE(SUM(bytes), 0) FROM audio_group WHERE bookId = :bookId")
     abstract suspend fun audioBytes(bookId: String): Long
@@ -243,9 +258,13 @@ abstract class HearBookDao {
     @Query("SELECT COALESCE(SUM(bytes), 0) FROM audio_group")
     abstract suspend fun allAudioBytes(): Long
 
-    /** 整本音频章的访问时间：一次查询，替代按章 N+1 轮询 */
-    @Query("SELECT idx, updatedAt FROM audio_chapter WHERE bookId = :bookId")
+    /** 整本音频章的访问时间：按章聚合最新访问时间，支持同章多桶共存 */
+    @Query("SELECT idx, MAX(updatedAt) AS updatedAt FROM audio_chapter WHERE bookId = :bookId GROUP BY idx")
     abstract suspend fun audioChapterTouches(bookId: String): List<ChapterTouchRow>
+
+    /** 全局所有音频桶记录（按最久未访问排序），用于全局按桶 LRU 淘汰 */
+    @Query("SELECT * FROM audio_chapter ORDER BY updatedAt ASC")
+    abstract suspend fun allAudioChapterBuckets(): List<AudioChapterEntity>
 
     // ---------------- 删除协议 ----------------
 

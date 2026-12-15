@@ -158,7 +158,16 @@ class GenerationScheduler(
         lastPoolAt = now
         scope.launch {
             val protectCur = deps.curCh.takeIf { it >= 0 } ?: chapter
-            runCatching { r.enforcePool(bid, protectCur, chapter + ahead, maxChapters = maxCh) }
+            val curBucket = if (deps.sig.isNotEmpty()) HearBookRepository.bucketFor(deps.sig) else ""
+            runCatching {
+                r.enforcePool(
+                    bookId = bid,
+                    protectFrom = protectCur,
+                    protectTo = chapter + ahead,
+                    maxChapters = maxCh,
+                    protectBucket = curBucket,
+                )
+            }
             // 淘汰会删章；同步刷新「已完成」标记，别让界面还显示已生成
             refreshReady()
             playback.retainReady(_ready.value)

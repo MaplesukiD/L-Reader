@@ -156,19 +156,21 @@ data class DailyStatsEntity(
     val listenSeconds: Int,
 )
 
-@Entity(tableName = "audio_chapter", primaryKeys = ["bookId", "idx"])
+@Entity(tableName = "audio_chapter", primaryKeys = ["bookId", "idx", "bucket"])
 data class AudioChapterEntity(
     val bookId: String,
     val idx: Int,
+    val bucket: String = "",
     val signature: String,
     val done: Boolean,
     val updatedAt: Long,
 )
 
-@Entity(tableName = "audio_group", primaryKeys = ["bookId", "idx", "g"])
+@Entity(tableName = "audio_group", primaryKeys = ["bookId", "idx", "bucket", "g"])
 data class AudioGroupEntity(
     val bookId: String,
     val idx: Int,
+    val bucket: String = "",
     val g: Int,
     val s0: Int,
     val s1: Int,

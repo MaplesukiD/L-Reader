@@ -6,6 +6,7 @@ import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsMatchaModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
@@ -172,6 +173,25 @@ class SherpaTtsEngine(
         // 移动端大小核架构：2 线程优先吃大核，避开 4 线程跨核屏障拖慢 CPU 推理
         val threads = minOf(2, Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
         val modelConfig = when (packId) {
+            TtsModels.MULTI_ROLE -> {
+                val lexicons = listOf("lexicon-us-en.txt", "lexicon-zh.txt")
+                    .mapNotNull { File(dir, it).takeIf { f -> f.isFile }?.absolutePath }
+                    .joinToString(",")
+                OfflineTtsModelConfig(
+                    kokoro = OfflineTtsKokoroModelConfig(
+                        model = File(dir, "model.int8.onnx").absolutePath,
+                        voices = File(dir, "voices.bin").absolutePath,
+                        tokens = File(dir, "tokens.txt").absolutePath,
+                        dataDir = "",
+                        lexicon = lexicons,
+                        lang = "zh",
+                    ),
+                    numThreads = threads,
+                    debug = false,
+                    provider = "cpu",
+                )
+            }
+
             TtsModels.MALE_YOUNG -> OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
                     model = File(dir, "zh_CN-chaowen-medium.onnx").absolutePath,
@@ -207,7 +227,11 @@ class SherpaTtsEngine(
                 )
             }
         }
-        val ruleFsts = existingFsts(dir, "phone.fst", "date.fst", "number.fst")
+        val ruleFsts = if (packId == TtsModels.MULTI_ROLE) {
+            existingFsts(dir, "date-zh.fst", "number-zh.fst", "phone-zh.fst")
+        } else {
+            existingFsts(dir, "phone.fst", "date.fst", "number.fst")
+        }
         return OfflineTts(
             assetManager = null,
             config = OfflineTtsConfig(

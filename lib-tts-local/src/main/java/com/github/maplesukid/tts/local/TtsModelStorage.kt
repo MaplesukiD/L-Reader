@@ -284,7 +284,29 @@ object TtsModelStorage {
         bakerDictFile("dict/pos_dict/prob_trans.utf8", 80_000L, 124_159L),
     )
 
+    private fun kokoroFiles(): List<ModelFile> {
+        val repo = "csukuangfj/kokoro-int8-multi-lang-v1_1"
+        fun f(name: String, minB: Long, expB: Long) = ModelFile(
+            relPath = name,
+            hfRepo = repo,
+            hfPath = name,
+            minBytes = minB,
+            expectedBytes = expB,
+        )
+        return listOf(
+            f("model.int8.onnx", 100_000_000L, 114_000_000L),
+            f("voices.bin", 45_000_000L, 53_000_000L),
+            f("tokens.txt", 500L, 1_500L),
+            f("lexicon-zh.txt", 1_000_000L, 2_000_000L),
+            f("lexicon-us-en.txt", 3_000_000L, 4_500_000L),
+            f("date-zh.fst", 30_000L, 50_000L),
+            f("number-zh.fst", 30_000L, 50_000L),
+            f("phone-zh.fst", 30_000L, 50_000L),
+        )
+    }
+
     private fun coreFilesFor(packId: String): List<ModelFile> = when (packId) {
+        TtsModels.MULTI_ROLE -> kokoroFiles()
         TtsModels.FEMALE_YOUNG -> bakerFiles()
         TtsModels.MALE_YOUNG -> piperZhFiles("zh_CN-chaowen-medium.onnx", HF_CHAOWEN_REPO)
         else -> emptyList()

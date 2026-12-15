@@ -105,6 +105,8 @@ class HearBookRepository(
         script: String = ScriptConverter.ORIG,
         /** 替换规则版本：规则改了组界/文本跟着变，旧音频作废（无规则时 "0"，签名不变） */
         rulesV: String = "0",
+        /** 三音色女声对白 ID（-1 表示未启用独立女声，与旧 10 段签名完全兼容） */
+        dialogFemaleVoiceId: Int = -1,
         ): String = buildString {
             append(modelId).append('|')
             append(modelVersion).append('|')
@@ -116,6 +118,9 @@ class HearBookRepository(
             append(if (skipBrackets) 1 else 0).append('|')
             append(script).append('|')
             append(rulesV)
+            if (dialogFemaleVoiceId >= 0) {
+                append("|f").append(dialogFemaleVoiceId)
+            }
         }
 
         /**
@@ -131,8 +136,8 @@ class HearBookRepository(
             }
             return runCatching {
                 val p = sig.split('|')
-                // 10 段是新签名（末尾 rulesV）；9/8 段是升级前的老签名，按原文/无规则处理
-                require(p.size in 8..10)
+                // 11 段含独立女声对白；10 段为常规签名；9/8 段是升级前的老签名
+                require(p.size in 8..11)
                 val modelId = safe(p[0])
                 val modelVersion = safe(p[1])
                 val sampleRate = p[2].toInt()
@@ -146,8 +151,9 @@ class HearBookRepository(
                 val skip = p[7].toInt()
                 val script = if (p.size > 8) safe(p[8]) else "orig"
                 val rulesV = if (p.size > 9) safe(p[9]) else "0"
+                val femaleTag = if (p.size > 10) safe(p[10]) else ""
                 require(sampleRate in 8000..96000 && parserV >= 0 && first > 0 && rest > 0)
-                "Mp${modelId}_${modelVersion}_v${voiceId}d${dialogId}_g${first}_${rest}_p${parserV}_s${sampleRate}_b${skip}_w${script}_wr${rulesV}"
+                "Mp${modelId}_${modelVersion}_v${voiceId}d${dialogId}${femaleTag}_g${first}_${rest}_p${parserV}_s${sampleRate}_b${skip}_w${script}_wr${rulesV}"
             }.getOrDefault("MpUnknown")
         }
     }
@@ -254,18 +260,13 @@ class HearBookRepository(
                 for (bucket in d.listFiles().orEmpty()) {
                     if (bucket.isDirectory && storage.isModelBucket(bucket.name, prefixes)) {
                         deleteTree(bucket)
+                        dao.deleteAudioGroupsOfBucket(bookId, ch, bucket.name)
+                        dao.deleteAudioChapterBucket(bookId, ch, bucket.name)
                         removedAny = true
                     }
                 }
-                if (removedAny) {
-                    val sig = audioSig(bookId, ch)
-                    val sigModel = sig?.substringBefore('|')?.let { TtsModels.normalizeId(it) }
-                    if (sigModel == norm) {
-                        resetChapterAudioRows(bookId, ch)
-                    }
-                    if (d.listFiles().isNullOrEmpty()) {
-                        deleteTree(d)
-                    }
+                if (removedAny && d.listFiles().isNullOrEmpty()) {
+                    deleteTree(d)
                 }
             }
         }
@@ -752,7 +753,11 @@ class HearBookRepository(
         protectTo: Int,
         maxChapters: Int = 20,
         maxBytes: Long = 300L * 1024 * 1024,
-    ) = audioPoolRepo.enforcePool(bookId, protectFrom, protectTo, maxChapters, maxBytes)
+        protectBucket: String = "",
+        maxGlobalBytes: Long = 500L * 1024 * 1024,
+    ) = audioPoolRepo.enforcePool(
+        bookId, protectFrom, protectTo, maxChapters, maxBytes, protectBucket, maxGlobalBytes
+    )
 
     private suspend fun resetChapterAudioRows(bookId: String, chapter: Int) =
         audioPoolRepo.resetChapterAudioRows(bookId, chapter)
