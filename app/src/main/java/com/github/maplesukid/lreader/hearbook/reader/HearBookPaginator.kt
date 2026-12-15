@@ -23,6 +23,7 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,7 @@ import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
  * 片段可以跨句——放不下一整段时按行切断，断点落在句子中间，
  * 这样每页都是满的（用户反馈的"页下一大块空白"就是逐句测量的错）。
  */
+@Immutable
 internal data class PageSpan(
     val startSentence: Int,
     val startChar: Int,
@@ -86,6 +88,7 @@ internal data class PageSpan(
  * 渲染端（每块一个 Text）和自检测试共用这一份分组，
  * 分组规则改了两边一起变，不会"测的"和"画的"各说各话。
  */
+@Immutable
 internal data class PageBlock(
     val spans: List<PageSpan>,
     val paraIdx: Int,
@@ -124,6 +127,7 @@ internal fun groupPageBlocks(
 }
 
 /** 分页三件套样式：首句缩进 / 续块无缩进 / 标题，测量和渲染共用同一组对象 */
+@Immutable
 internal data class PaginateStyles(
     val head: TextStyle,
     val body: TextStyle,

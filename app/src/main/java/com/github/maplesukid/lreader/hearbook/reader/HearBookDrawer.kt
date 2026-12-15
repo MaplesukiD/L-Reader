@@ -58,6 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -95,6 +96,7 @@ import com.github.maplesukid.lreader.hearbook.data.ReadingProgress
 /**
  * 阅读页抽屉状态与动作集合：替代原先 70+ 离散参数（消除死参数与重组穿透）。
  */
+@Immutable
 internal data class ReaderDrawerState(
     val hearMode: Boolean,
     val readMode: Int,
@@ -125,6 +127,7 @@ internal data class ReaderDrawerState(
     val bgOpacity: Int,
 )
 
+@Immutable
 internal data class ReaderDrawerActions(
     val onBookScrubEnd: (Float) -> Unit,
     val onFontSize: (Int) -> Unit,

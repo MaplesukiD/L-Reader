@@ -103,6 +103,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -2147,6 +2148,7 @@ internal fun ReaderPane(
 }
 
 /** 连续章节流里的一章：解析好的句子 + 段落，可直接渲染 */
+@Immutable
 internal data class StreamChapter(
     val chapter: Int,
     val title: String,
