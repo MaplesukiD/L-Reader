@@ -175,6 +175,7 @@ android {
 
 dependencies {
     coreLibraryDesugaring(libs.desugar)
+    api(project(":core-data"))
     api(project(":lib-common"))
     implementation(project(":lib-compose"))
     implementation(project(":lib-database"))

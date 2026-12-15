@@ -14,99 +14,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import org.mozilla.universalchardet.UniversalDetector
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.nio.ByteBuffer
 import java.nio.charset.Charset
-import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
-import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
-
-/** 章节元信息：列表页只读它，不解析正文 */
-data class ChapterMeta(
-    val index: Int,
-    val title: String,
-    val chars: Int,
-    /**
-     * 已生成的音频组数。
-     * 一期 chapter 表没有「计划组数」列，书架/目录从库里重建时恒为 0，
-     * 真实组数以运行中的生成任务（task.total）为准。
-     */
-    val groupCount: Int,
-    /** 卷名（导入时从"第X卷/第X部"解析）：目录按卷分组，空 = 无卷 */
-    val volume: String = "",
-)
-
-/** 一组音频的元信息：句区间 + 字数 + 时长 */
-data class GroupMeta(
-    val g: Int,
-    val s0: Int,
-    val s1: Int,
-    val chars: Int,
-    val durMs: Int,
-)
-
-data class BookMeta(
-    val id: String,
-    val name: String,
-    /** 每组字数（首组之外） */
-    val groupSize: Int = 100,
-    /** 首组字数：与单次推理上限保持一致，保证首组 1 次推理直出 */
-    val firstGroupSize: Int = HearBookTts.DEFAULT_FIRST_GROUP_SIZE,
-    val parserV: Int = TxtParser.PARSER_VERSION,
-    /**
-     * 章节索引：只有打开的书（readMeta）才带全量；书架列表只带 chapterCount，
-     * 不再一次把全站章节读进内存。
-     */
-    val chapters: List<ChapterMeta> = emptyList(),
-    val chapterCount: Int = 0,
-    /** 简繁设置：orig=原文（不转换），hans=简体，hant=繁体 */
-    val script: String = "orig",
-    val author: String = "",
-    val totalChars: Int = 0,
-    /** 书架分组名：空 = 未分组 */
-    val group: String = "",
-)
-
-/** FTS 命中：章号 + 句号（可直接跳） + 去标记的片段 */
-data class FtsHit(
-    val chapter: Int,
-    val sentence: Int,
-    val snippet: String,
-)
-
-/** 编码探测结果：label 给预览页显示（自动识别，不再手动换） */
-data class DetectedEncoding(
-    val charset: Charset,
-    val label: String,
-    val confident: Boolean,
-)
-
-/** 导入预览里的一章：UI 直接改这些字段，提交时按顺序应用 */
-data class ImportPlanChapter(
-    var title: String,
-    var drop: Boolean = false,
-    /** 按关键词拆分：包含该关键词的行成为新章标题 */
-    var splitKeyword: String? = null,
-)
-
-/** 导入预览：第一遍只读标题的产物，提交时原样用 */
-data class ImportPreview(
-    val file: File,
-    val encoding: Charset,
-    val encodingLabel: String,
-    val encodingConfident: Boolean,
-    val ruleSet: TxtParser.TocRuleGroup,
-    val chapters: List<ImportPlanChapter>,
-    val acceptedLineIndices: Set<Int>? = null,
-)
 
 /**
  * 听书存储层：书/章/音频索引全部走 [hdb] 的 Room DAO，磁盘只留音频与封面。
@@ -237,131 +154,54 @@ class HearBookRepository(
 
     private val ctx = context.applicationContext
 
+    private val storage = HearBookAudioStorage(ctx.filesDir)
+
     private val dao get() = db.dao()
 
-    // ---------------- 目录 ----------------
+    // ---------------- 目录（委托给 HearBookAudioStorage） ----------------
 
-    private fun root(): File = File(ctx.filesDir, "hearbook").apply { mkdirs() }
-
-    fun bookDir(bookId: String): File = File(root(), bookId)
+    fun bookDir(bookId: String): File = storage.bookDir(bookId)
 
     /** 自定义封面（用户从相册选的） */
-    fun coverFile(bookId: String): File = File(bookDir(bookId), "cover.jpg")
+    fun coverFile(bookId: String): File = storage.coverFile(bookId)
 
-    fun audioDir(bookId: String, chapter: Int): File = File(bookDir(bookId), "a$chapter")
+    fun audioDir(bookId: String, chapter: Int): File = storage.audioDir(bookId, chapter)
 
-    /**
-     * 签名分桶目录：同一章按签名分桶存放，多音色/多引擎共存，互不覆盖。
-     * 例：a12/MpKokoro_v1_v0d1_g120_400_p4_s24000_b1/ 。
-     * 老版本（无分桶）的组文件直接躺在 a{chapter}/ 下，桶化后不再读写，
-     * 只等池淘汰/清缓存时整章删掉。
-     */
     fun bucketDir(bookId: String, chapter: Int, bucket: String): File =
-        File(audioDir(bookId, chapter), bucket)
+        storage.bucketDir(bookId, chapter, bucket)
 
-    /**
-     * 组音频文件布局：优先 `.m4a`（AAC 压缩，约原 WAV 的 1/10 体积）。
-     */
     fun groupFile(bookId: String, chapter: Int, group: Int, bucket: String): File =
-        File(bucketDir(bookId, chapter, bucket), "$group.m4a")
+        storage.groupFile(bookId, chapter, group, bucket)
 
     /** 兼容读取：若磁盘已有新 `.m4a` 则优先用之，否则回退读取历史 `.wav` */
-    fun resolvedGroupFile(bookId: String, chapter: Int, group: Int, bucket: String): File {
-        val dir = bucketDir(bookId, chapter, bucket)
-        val m4a = File(dir, "$group.m4a")
-        if (m4a.isFile) return m4a
-        val wav = File(dir, "$group.wav")
-        if (wav.isFile) return wav
-        return m4a
-    }
+    fun resolvedGroupFile(bookId: String, chapter: Int, group: Int, bucket: String): File =
+        storage.resolvedGroupFile(bookId, chapter, group, bucket)
 
-    /**
-     * 句起点采样文件：每组一个，和组音频同桶。
-     * 合成时量出来的采样时间只存在内存里的话，重开 App 就只能按字数线性插值（长句偏 1~3 秒）；
-     * 落盘到桶目录后，换音色/改规则换桶自然失效，不需要额外清理。
-     */
     fun sentenceStartsFile(bookId: String, chapter: Int, group: Int, bucket: String): File =
-        File(bucketDir(bookId, chapter, bucket), "$group.starts")
+        storage.sentenceStartsFile(bookId, chapter, group, bucket)
 
     /** 读某组合成时量到的句起点；没有/损坏返回 null（调用方回退扫描或按字数插值） */
-    fun readSentenceStarts(bookId: String, chapter: Int, group: Int, bucket: String): IntArray? {
-        val f = sentenceStartsFile(bookId, chapter, group, bucket)
-        if (!f.isFile) return null
-        return runCatching {
-            val text = f.readText().trim()
-            if (text.isEmpty()) null else text.split(' ').map { it.toInt() }.toIntArray()
-        }.getOrNull()
-    }
+    fun readSentenceStarts(bookId: String, chapter: Int, group: Int, bucket: String): IntArray? =
+        storage.readSentenceStarts(bookId, chapter, group, bucket)
 
     /** 合成完一组立刻落盘；写失败只影响高亮精度，不影响播放 */
-    fun writeSentenceStarts(bookId: String, chapter: Int, group: Int, bucket: String, starts: IntArray) {
-        if (starts.isEmpty()) return
-        val f = sentenceStartsFile(bookId, chapter, group, bucket)
-        val tmp = File(f.parentFile, "${f.name}.${System.nanoTime()}.tmp")
-        runCatching {
-            f.parentFile?.mkdirs()
-            tmp.writeText(starts.joinToString(" "))
-            if (!tmp.renameTo(f)) {
-                f.delete()
-                tmp.renameTo(f)
-            }
-        }.onFailure { runCatching { tmp.delete() } }
-    }
+    fun writeSentenceStarts(bookId: String, chapter: Int, group: Int, bucket: String, starts: IntArray) =
+        storage.writeSentenceStarts(bookId, chapter, group, bucket, starts)
 
     /** 该章各桶里真实存在的组音频文件（含 `.m4a` 与历史 `.wav`，不含整章合并文件） */
-    fun bucketAudioFiles(bookId: String, chapter: Int): List<File> {
-        val root = audioDir(bookId, chapter)
-        if (!root.isDirectory) return emptyList()
-        val out = ArrayList<File>()
-        root.listFiles()?.forEach { bucket ->
-            if (!bucket.isDirectory || !bucket.name.startsWith("Mp")) return@forEach
-            bucket.listFiles()?.forEach { f ->
-                val ext = f.extension.lowercase()
-                if (f.isFile && (ext == "m4a" || ext == "wav") && f.nameWithoutExtension.toIntOrNull() != null) {
-                    out.add(f)
-                }
-            }
-        }
-        return out.sortedBy { it.nameWithoutExtension.toIntOrNull() ?: 0 }
-    }
+    fun bucketAudioFiles(bookId: String, chapter: Int): List<File> =
+        storage.bucketAudioFiles(bookId, chapter)
 
     /** 该章最近用过的桶（按目录修改时间）；导出/管理页用它定位"当前"音色 */
-    fun newestBucket(bookId: String, chapter: Int): String? {
-        val root = audioDir(bookId, chapter)
-        if (!root.isDirectory) return null
-        return root.listFiles()
-            ?.filter { it.isDirectory && it.name.startsWith("Mp") }
-            ?.maxByOrNull { it.lastModified() }
-            ?.name
-    }
+    fun newestBucket(bookId: String, chapter: Int): String? =
+        storage.newestBucket(bookId, chapter)
 
+    private fun deleteTree(f: File) = storage.deleteTree(f)
 
-
-    private fun deleteTree(f: File) {
-        if (!f.exists()) return
-        if (!f.deleteRecursively()) HearBookLog.warn("文件", "删除失败：${f.absolutePath}")
-    }
-
-    /** 递归统计（含各签名桶）；章节不多，stat 开销可忽略 */
-    private fun dirBytes(dir: File): Long {
-        var total = 0L
-        dir.listFiles()?.forEach {
-            total += if (it.isDirectory) dirBytes(it) else it.length()
-        }
-        return total
-    }
+    private fun dirBytes(dir: File): Long = storage.dirBytes(dir)
 
     /** 所有书音频占用的总字节数（设置页显示用）：按磁盘实际占用统计 */
-    fun totalAudioBytes(): Long {
-        var sum = 0L
-        for (book in root().listFiles().orEmpty()) {
-            for (d in book.listFiles().orEmpty()) {
-                if (!d.isDirectory || !d.name.startsWith("a")) continue
-                sum += dirBytes(d)
-            }
-        }
-        return sum
-    }
+    fun totalAudioBytes(): Long = storage.totalAudioBytes()
 
     /**
      * 带缓存的总字节数：按 [audioGeneration] 失效。
@@ -381,65 +221,26 @@ class HearBookRepository(
     suspend fun clearAllAudio() {
         dao.deleteAllAudioProgress()
         for (b in dao.books().first()) clearAudioRows(b.id)
-        for (book in root().listFiles().orEmpty()) {
-            for (d in book.listFiles().orEmpty()) {
-                if (d.name.startsWith("a")) deleteTree(d)
-            }
-        }
+        storage.clearAllAudioDirs()
         bumpAudioGeneration()
     }
 
-    private fun modelBucketPrefixes(modelId: String): List<String> {
-        val norm = TtsModels.normalizeId(modelId)
-        val ids = when (norm) {
-            TtsModels.FEMALE_YOUNG -> listOf(
-                TtsModels.FEMALE_YOUNG,
-                "melo", "xiaoya_female", "matcha_female", "kokoro_female", "kokoro_v1_1", "kokoro"
-            )
-            TtsModels.MALE_YOUNG -> listOf(
-                TtsModels.MALE_YOUNG,
-                "wnj_male", "kokoro_male"
-            )
-            else -> listOf(norm)
-        }
-        return ids.map { "Mp${it}_" }
-    }
-
-    private fun isModelBucket(bucketName: String, prefixes: List<String>): Boolean =
-        prefixes.any { bucketName.startsWith(it) }
-
     /** 统计某个音色（modelId）在所有书下已生成的章节音频总字节数 */
-    fun modelAudioBytes(modelId: String): Long {
-        val norm = TtsModels.normalizeId(modelId)
-        if (norm == TtsModels.SYSTEM) return 0L
-        val prefixes = modelBucketPrefixes(norm)
-        var sum = 0L
-        for (book in root().listFiles().orEmpty()) {
-            for (d in book.listFiles().orEmpty()) {
-                if (!d.isDirectory || !d.name.startsWith("a")) continue
-                for (bucket in d.listFiles().orEmpty()) {
-                    if (bucket.isDirectory && isModelBucket(bucket.name, prefixes)) {
-                        sum += dirBytes(bucket)
-                    }
-                }
-            }
-        }
-        return sum
-    }
+    fun modelAudioBytes(modelId: String): Long = storage.modelAudioBytes(modelId)
 
     /** 删除某个音色（modelId）在所有书下已生成的章节音频与对应 DB 记录 */
     suspend fun clearModelAudio(modelId: String) {
         val norm = TtsModels.normalizeId(modelId)
         if (norm == TtsModels.SYSTEM) return
-        val prefixes = modelBucketPrefixes(norm)
-        for (book in root().listFiles().orEmpty()) {
+        val prefixes = storage.modelBucketPrefixes(norm)
+        for (book in storage.root().listFiles().orEmpty()) {
             val bookId = book.name
             for (d in book.listFiles().orEmpty()) {
                 if (!d.isDirectory || !d.name.startsWith("a")) continue
                 val ch = d.name.removePrefix("a").toIntOrNull() ?: continue
                 var removedAny = false
                 for (bucket in d.listFiles().orEmpty()) {
-                    if (bucket.isDirectory && isModelBucket(bucket.name, prefixes)) {
+                    if (bucket.isDirectory && storage.isModelBucket(bucket.name, prefixes)) {
                         deleteTree(bucket)
                         removedAny = true
                     }
@@ -537,7 +338,7 @@ class HearBookRepository(
         src: File,
         name: String,
         groupSize: Int,
-        firstGroupSize: Int = HearBookTts.DEFAULT_FIRST_GROUP_SIZE,
+        firstGroupSize: Int = DEFAULT_FIRST_GROUP_SIZE,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
         val preview = previewImport(src)
@@ -556,7 +357,7 @@ class HearBookRepository(
         src: File,
         group: TxtParser.TocRuleGroup = TxtParser.defaultTocGroup(),
     ): ImportPreview {
-        val detected = detectCharset(src)
+        val detected = CharsetDetector.detect(src)
         val charset = detected.charset
         val scan = withContext(Dispatchers.IO) {
             collectChapterTitles(src, charset, group)
@@ -585,7 +386,7 @@ class HearBookRepository(
         preview: ImportPreview,
         name: String,
         groupSize: Int,
-        firstGroupSize: Int = HearBookTts.DEFAULT_FIRST_GROUP_SIZE,
+        firstGroupSize: Int = DEFAULT_FIRST_GROUP_SIZE,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BookMeta {
         val charset = preview.encoding
@@ -719,111 +520,6 @@ class HearBookRepository(
         java.io.BufferedReader(java.io.InputStreamReader(src.inputStream(), charset), 64 * 1024).use { r ->
             TxtParser.scanChapters(r.lineSequence(), group)
         }
-
-    /**
-     * 编码探测：BOM → juniversalchardet → 无 BOM 的 UTF-16 特征 → 严格 UTF-8 采样 → GBK 兜底。
-     * 中文 txt 绝大多数是 UTF-8 / GBK / UTF-16 三种，兜底 GBK 至少不会把 GBK 判成乱码。
-     */
-    private fun detectCharset(src: File): DetectedEncoding {
-        val want = minOf(src.length(), 32768L).toInt()
-        if (want <= 0) return DetectedEncoding(Charsets.UTF_8, "空文件", true)
-        val head = ByteArray(want)
-        var read = 0
-        src.inputStream().use { ins ->
-            while (read < want) {
-                val n = ins.read(head, read, want - read)
-                if (n <= 0) break
-                read += n
-            }
-        }
-        val n = read
-        if (n <= 0) return DetectedEncoding(Charsets.UTF_8, "空文件", true)
-        if (n >= 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte()) {
-            return DetectedEncoding(Charsets.UTF_8, "UTF-8（BOM）", true)
-        }
-        if (n >= 4 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte() &&
-            head[2] == 0x00.toByte() && head[3] == 0x00.toByte()
-        ) {
-            return DetectedEncoding(Charset.forName("UTF-32LE"), "UTF-32LE（BOM）", true)
-        }
-        if (n >= 4 && head[0] == 0x00.toByte() && head[1] == 0x00.toByte() &&
-            head[2] == 0xFE.toByte() && head[3] == 0xFF.toByte()
-        ) {
-            return DetectedEncoding(Charset.forName("UTF-32BE"), "UTF-32BE（BOM）", true)
-        }
-        if (n >= 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte()) {
-            return DetectedEncoding(Charsets.UTF_16BE, "UTF-16BE（BOM）", true)
-        }
-        if (n >= 2 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte()) {
-            return DetectedEncoding(Charsets.UTF_16LE, "UTF-16LE（BOM）", true)
-        }
-        // juniversalchardet：样本越大越准，32KB 够了
-        runCatching {
-            val detector = UniversalDetector(null)
-            detector.handleData(head, 0, n)
-            detector.dataEnd()
-            when (detector.detectedCharset) {
-                "UTF-8" -> return DetectedEncoding(Charsets.UTF_8, "UTF-8", true)
-                "GB18030" -> return DetectedEncoding(Charset.forName("GB18030"), "GB18030", true)
-                "GBK", "GB2312" -> return DetectedEncoding(Charset.forName("GBK"), "GBK", true)
-                "BIG5", "Big5" -> return DetectedEncoding(Charset.forName("Big5"), "Big5", true)
-                "UTF-16LE" -> return DetectedEncoding(Charsets.UTF_16LE, "UTF-16LE", true)
-                "UTF-16BE" -> return DetectedEncoding(Charsets.UTF_16BE, "UTF-16BE", true)
-                // WINDOWS-1252/ISO-8859 之类：要么是纯英文（UTF-8 也能读），
-                // 要么是探测器没认出来的 GBK，继续往下用启发式判断
-                else -> Unit
-            }
-        }
-        // 无 BOM 的 UTF-16：中文区字符高位全是 0，看 0 字节扎堆在哪一侧
-        detectUtf16NoBom(head, n)?.let { return it }
-        // 严格 UTF-8 采样：是就是，不是就 GBK（中文 txt 里 GBK 占大头）
-        if (isValidUtf8(head.copyOf(n))) {
-            return DetectedEncoding(Charsets.UTF_8, "UTF-8（启发式）", false)
-        }
-        return DetectedEncoding(Charset.forName("GB18030"), "GB18030（兜底）", false)
-    }
-
-    /**
-     * 无 BOM 的 UTF-16：看前 4KB 里 0 字节的分布。
-     * 中文字符低位有值、高位为 0：LE 是奇数位全 0，BE 是偶数位全 0。
-     */
-    private fun detectUtf16NoBom(head: ByteArray, n: Int): DetectedEncoding? {
-        if (n < 4 || n % 2 != 0) return null
-        val m = minOf(n, 4096) / 2 * 2
-        if (m < 4) return null
-        var oddZero = 0
-        var evenZero = 0
-        val pairs = m / 2
-        for (i in 0 until pairs) {
-            if (head[i * 2] == 0.toByte()) evenZero++
-            if (head[i * 2 + 1] == 0.toByte()) oddZero++
-        }
-        val oddRatio = oddZero.toDouble() / pairs
-        val evenRatio = evenZero.toDouble() / pairs
-        return when {
-            oddRatio > 0.3 && evenRatio < 0.05 ->
-                DetectedEncoding(Charsets.UTF_16LE, "UTF-16LE（无 BOM 推测）", false)
-            evenRatio > 0.3 && oddRatio < 0.05 ->
-                DetectedEncoding(Charsets.UTF_16BE, "UTF-16BE（无 BOM 推测）", false)
-            else -> null
-        }
-    }
-
-    private fun isValidUtf8(bytes: ByteArray): Boolean {
-        val decoder = Charsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        // 采样末尾可能截断多字节字符：最多回退 3 字节再试
-        for (cut in 0..minOf(3, bytes.size)) {
-            try {
-                decoder.reset()
-                decoder.decode(ByteBuffer.wrap(bytes, 0, bytes.size - cut))
-                return true
-            } catch (_: Exception) {
-            }
-        }
-        return false
-    }
 
     /** 预计组数：和运行时分组规则保持一致（首组小、之后放大，同样先过替换规则） */
     private fun plannedGroups(
@@ -1261,10 +957,10 @@ class HearBookRepository(
 }
 
 /** 导入未完成（进程被杀）的书：chapterCount 还是 0，不进书架 */
-internal fun com.github.maplesukid.database.entities.hearbook.BookEntity.isCompleteBook(): Boolean =
+fun com.github.maplesukid.database.entities.hearbook.BookEntity.isCompleteBook(): Boolean =
     chapterCount > 0
 
-internal fun bookNameFromUri(context: Context, uri: android.net.Uri): String? {
+fun bookNameFromUri(context: Context, uri: android.net.Uri): String? {
     // SAF 的 lastPathSegment 常常是 msf:1000000123 这类 ID，必须查 DISPLAY_NAME
     runCatching {
         context.contentResolver.query(

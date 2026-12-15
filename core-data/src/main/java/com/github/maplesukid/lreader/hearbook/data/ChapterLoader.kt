@@ -1,7 +1,5 @@
 package com.github.maplesukid.lreader.hearbook.data
 
-import com.github.maplesukid.lreader.hearbook.reader.sentenceIndexAt
-
 /**
  * 一章解析结果：不可变，正文显示、音频合成、导入计划组共用同一份。
  *

@@ -22,6 +22,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "L-Reader"
 include ':app'
+include ':core-data'
 include ':lib-common'
 include ':lib-compose'
 include ':lib-database'

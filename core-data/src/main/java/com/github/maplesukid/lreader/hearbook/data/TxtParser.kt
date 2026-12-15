@@ -2,7 +2,6 @@ package com.github.maplesukid.lreader.hearbook.data
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import com.github.maplesukid.lreader.hearbook.reader.paragraphIndexOf
 
 /**
  * 二开新增：txt 自动分章 + 分句 + 分组（已用 hearbook-proto/parser_test.py 验证）

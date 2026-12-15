@@ -1,8 +1,8 @@
 package com.github.maplesukid.lreader.hearbook.data
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.util.Log
-import com.github.maplesukid.lreader.BuildConfig
 import timber.log.Timber
 import java.io.File
 import java.text.SimpleDateFormat
@@ -84,7 +84,7 @@ object AppLog {
      * 清理跨日非错误日志：仅保留「今日」INFO/WARN 等普通日志，次日自动清除；
      * 历史 ERROR（含堆栈）永久保留不主动清理。
      */
-    internal fun pruneHistoryNonErrorsLocked(file: File, today: String = todayMmDd()) {
+    fun pruneHistoryNonErrorsLocked(file: File, today: String = todayMmDd()) {
         filterRecordsLocked(file) { rec ->
             val m = HEADER_RE.matchEntire(rec[0])
             val recDay = m?.groupValues?.getOrNull(1)
@@ -122,7 +122,8 @@ object AppLog {
     fun init(context: Context) {
         pruneIfNeeded(context)
         if (Timber.forest().isNotEmpty()) return
-        if (BuildConfig.DEBUG) {
+        val isDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable) {
             Timber.plant(Timber.DebugTree())
         }
         val f = logFile ?: File(context.applicationContext.filesDir, FILE_NAME).also { logFile = it }

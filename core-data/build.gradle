@@ -1,0 +1,42 @@
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+android {
+    namespace = "com.github.maplesukid.lreader.core.data"
+    compileSdk libs.versions.compileSdk.get().toInteger()
+
+    defaultConfig {
+        minSdk libs.versions.minSdk.get().toInteger()
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    compileOptions {
+        coreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    kotlin {
+        jvmToolchain(17)
+    }
+}
+
+dependencies {
+    coreLibraryDesugaring(libs.desugar)
+
+    api(project(":lib-common"))
+    api(project(":lib-database"))
+    implementation(project(":lib-tts-local"))
+
+    api(libs.datastore.preferences)
+    api(libs.kotlinx.serialization.json)
+    implementation(libs.juniversalchardet)
+    implementation(libs.opencc4j)
+}
