@@ -224,7 +224,7 @@ class SherpaTtsEngine(
             }
         }
         val ruleFsts = if (packId == TtsModels.MALE_EMOTION) {
-            existingFsts(dir, "rule.fst")
+            ""
         } else {
             existingFsts(dir, "phone.fst", "date.fst", "number.fst")
         }

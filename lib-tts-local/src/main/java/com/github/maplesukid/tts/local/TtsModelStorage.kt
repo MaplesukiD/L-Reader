@@ -305,12 +305,6 @@ object TtsModelStorage {
                 expectedBytes = 2_000_000L,
                 hfRepo = repo,
             ),
-            ModelFile(
-                relPath = "rule.fst",
-                minBytes = 10_000L,
-                expectedBytes = 50_000L,
-                hfRepo = repo,
-            ),
         )
     }
 

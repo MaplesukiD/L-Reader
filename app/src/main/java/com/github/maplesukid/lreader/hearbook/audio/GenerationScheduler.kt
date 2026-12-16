@@ -150,8 +150,6 @@ class GenerationScheduler(
     fun enforcePoolLater(chapter: Int) {
         val r = deps.repo ?: return
         val bid = deps.bookId
-        val maxCh = deps.progress?.poolChapters() ?: 20
-        if (maxCh <= 0) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastPoolAt < 30_000L) return
         lastPoolAt = now
@@ -163,7 +161,7 @@ class GenerationScheduler(
                     bookId = bid,
                     protectFrom = protectCur,
                     protectTo = chapter + PREFETCH_AHEAD,
-                    maxChapters = maxCh,
+                    maxChapters = Int.MAX_VALUE,
                     protectBucket = curBucket,
                 )
             }
@@ -638,13 +636,10 @@ class GenerationScheduler(
                             startsCache.put(bid, ch, mySig, m)
                         }
                     }
-                    // 当前章全部生成完毕后再安静预热下一章，避免抢占本章生成与前台起播
-                    if (ch == deps.curCh) prefetchFrom(ch)
                 }
             } else if (taskQueue.generation() == myGen) {
                 playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.QUEUED)
                 if (ch == deps.curCh) playback.update { it.copy(phase = if (it.playing) HearBookSession.PlaybackPhase.Playing else HearBookSession.PlaybackPhase.Paused) }
-                prefetchFrom(ch)
             }
             HearBookLog.info(
                 "合成",

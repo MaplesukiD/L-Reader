@@ -223,7 +223,6 @@ class HearBookProgress(context: Context) {
     fun autoNext(): Boolean = settings.autoNext.value
 
 
-    fun poolChapters(): Int = settings.poolChapters.value
 
     fun skipBrackets(): Boolean = settings.skipBrackets.value
 

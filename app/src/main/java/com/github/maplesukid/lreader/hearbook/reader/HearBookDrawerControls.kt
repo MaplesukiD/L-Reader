@@ -301,7 +301,7 @@ internal fun ReaderProgressBar(
         }
     }
     val pctText = "${(frac * 100f).roundToInt()}%"
-    val thumbSize by animateDpAsState(if (isDragging) 22.dp else 18.dp, label = "progressThumb")
+    val thumbSize by animateDpAsState(if (isDragging) 26.dp else 22.dp, label = "progressThumb")
     val density = LocalDensity.current
 
     Box(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -362,23 +362,25 @@ internal fun ReaderProgressBar(
                 thumb = {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.surface,
                         shadowElevation = if (isDragging) 4.dp else 2.dp,
                         modifier = Modifier
                             .size(thumbSize)
-                            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
-                    ) {}
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), CircleShape),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .size(if (isDragging) 12.dp else 10.dp)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f), CircleShape)
+                            )
+                        }
+                    }
                 },
                 track = { sliderState ->
                     SliderDefaults.Track(
                         sliderState = sliderState,
                         drawStopIndicator = null,
-                        thumbTrackGapSize = 0.dp,
-                        colors = SliderDefaults.colors(
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                        ),
-                        modifier = Modifier.height(12.dp),
                     )
                 },
                 modifier = Modifier.weight(1f),

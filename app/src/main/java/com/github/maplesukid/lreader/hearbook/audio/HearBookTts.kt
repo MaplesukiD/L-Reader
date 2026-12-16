@@ -2,6 +2,8 @@ package com.github.maplesukid.lreader.hearbook.audio
 
 import android.content.Context
 import android.os.SystemClock
+import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
+import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogSpan
 import com.github.maplesukid.lreader.core.data.HearBookLog
 import com.github.maplesukid.lreader.core.data.TxtParser
 import com.github.maplesukid.tts.local.EngineState
@@ -120,108 +122,39 @@ class HearBookTts(context: Context) {
             else -> "同旁白"
         }
 
-        private val DIALOG_QUOTE_REGEX = Regex("""“[^”]+”|「[^」]+」|『[^』]+』|"[^"]+"""")
-        private val NON_SPEECH_PREFIX_REGEX = Regex("""(?:叫做|称为|名为|所谓|写着|刻着|显示|弹出|标着|印着|提示|命名为|号称|叫|称)[：:\s]*$""")
-        private val FEMALE_CUE_REGEX = Regex("""她[说道笑问喊叫冷轻叹点头摇微低哭怒骂哼回]|[少老]?女子|少女|女人|姑娘|师姐|师妹|姐姐|妹妹|小姐|夫人|母亲|女孩|女生|美人|仙子|魔女|圣女|皇后|公主|太后|丫鬟|女修""")
-        private val MALE_CUE_REGEX = Regex("""他[说道笑问喊叫冷轻叹点头摇微低怒骂哼回]|[少老]?男子|少年|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|父亲|男孩|男生|青年|汉子|壮汉|皇帝|皇子|王爷|将军|老爷|长老|男修""")
-
-        enum class DialogRole { NARRATION, MALE, FEMALE }
-
-        data class DialogSpan(val text: String, val role: DialogRole)
-
-        /** 判断引号内容是否为“假对话”（专有名词、技能名、强调词或非说话引用） */
-        private fun isFakeDialog(fullText: String, match: MatchResult): Boolean {
-            val raw = match.value
-            val inner = if (raw.length >= 2) raw.substring(1, raw.length - 1).trim() else raw.trim()
-            if (inner.isEmpty()) return true
-            // 规则 1：短词（<=5字）且不含任何句末或停顿标点，大概率是专有名词/强调词（如“筑基期”“系统”）
-            if (inner.length <= 5 && inner.none { it in "。！？…!?，," }) return true
-            // 规则 2：引号前紧跟非说话动词（如 所谓“...” / 写着“...” / 名为“...”）
-            val prefixStart = (match.range.first - 8).coerceAtLeast(0)
-            val prefix = fullText.substring(prefixStart, match.range.first)
-            if (NON_SPEECH_PREFIX_REGEX.containsMatchIn(prefix)) return true
-            return false
-        }
-
-        /** 保守性别推断：优先看本句紧邻上下文，其次看前一句；拿不准统一回退 MALE（默认对白音色） */
-        private fun inferDialogRole(fullText: String, match: MatchResult, prevContext: String): DialogRole {
-            val localBefore = fullText.substring((match.range.first - 24).coerceAtLeast(0), match.range.first)
-            val localAfter = fullText.substring(match.range.last + 1, (match.range.last + 1 + 16).coerceAtMost(fullText.length))
-            val localCtx = "$localBefore $localAfter"
-            val fLocal = FEMALE_CUE_REGEX.findAll(localCtx).lastOrNull()
-            val mLocal = MALE_CUE_REGEX.findAll(localCtx).lastOrNull()
-            if (fLocal != null && mLocal == null) return DialogRole.FEMALE
-            if (mLocal != null && fLocal == null) return DialogRole.MALE
-            if (fLocal != null && mLocal != null) {
-                // 两者都出现时，取离引号更近的一方
-                val quotePos = localBefore.length
-                val fDist = kotlin.math.abs(fLocal.range.first - quotePos)
-                val mDist = kotlin.math.abs(mLocal.range.first - quotePos)
-                return if (fDist < mDist) DialogRole.FEMALE else DialogRole.MALE
-            }
-            if (prevContext.isNotEmpty()) {
-                val prevTail = prevContext.takeLast(32)
-                val fPrev = FEMALE_CUE_REGEX.findAll(prevTail).lastOrNull()
-                val mPrev = MALE_CUE_REGEX.findAll(prevTail).lastOrNull()
-                if (fPrev != null && mPrev == null) return DialogRole.FEMALE
-                if (mPrev != null && fPrev == null) return DialogRole.MALE
-                if (fPrev != null && mPrev != null) {
-                    return if (fPrev.range.last > mPrev.range.last) DialogRole.FEMALE else DialogRole.MALE
-                }
-            }
-            return DialogRole.MALE
-        }
+        /** 兼容已有调用与单测的轻量转发 */
+        internal fun splitDialogSpans(text: String, prevContext: String = ""): List<DialogSpan> =
+            DialogScriptParser.splitSingleSentence(text, prevContext)
 
         /**
-         * 将一段文本拆分为带角色标记的片段（旁白 / 男声对白 / 女声对白）：
-         * - 自动过滤专有名词/强调词/非说话引用等假对话；
-         * - 同一句内若出现 >=3 段极短碎片则整句降级为旁白，防止高频乱跳；
-         * - 相邻同角色片段自动合并。
+         * 多引擎响度均衡：不同模型（超文/凡尘/标贝）原生输出音量不同，
+         * 按片段独立做 RMS 响度对齐（目标 0.13f，限幅防削波与底噪放大），消除拼在一起忽大忽小。
          */
-        internal fun splitDialogSpans(text: String, prevContext: String = ""): List<DialogSpan> {
-            val matches = DIALOG_QUOTE_REGEX.findAll(text).toList()
-            if (matches.isEmpty()) return listOf(DialogSpan(text, DialogRole.NARRATION))
-
-            val realDialogs = matches.filterNot { isFakeDialog(text, it) }
-            if (realDialogs.isEmpty()) return listOf(DialogSpan(text, DialogRole.NARRATION))
-
-            // 规则 3：单句内出现 >=3 段极短对话碎片，整句降级为旁白，避免听感破碎
-            if (realDialogs.size >= 3) {
-                val avgLen = realDialogs.sumOf { (it.value.length - 2).coerceAtLeast(0) } / realDialogs.size
-                if (avgLen <= 8) return listOf(DialogSpan(text, DialogRole.NARRATION))
-            }
-
-            val rawSpans = ArrayList<DialogSpan>(realDialogs.size * 2 + 1)
-            var cursor = 0
-            for (m in realDialogs) {
-                if (m.range.first > cursor) {
-                    val narr = text.substring(cursor, m.range.first).trim()
-                    if (narr.isNotEmpty()) rawSpans.add(DialogSpan(narr, DialogRole.NARRATION))
+        internal fun normalizeChunkRms(chunks: List<FloatArray>, targetRms: Float = 0.13f) {
+            var sumSq = 0.0
+            var count = 0L
+            var peak = 0f
+            for (c in chunks) {
+                for (v in c) {
+                    sumSq += (v * v).toDouble()
+                    val a = kotlin.math.abs(v)
+                    if (a > peak) peak = a
                 }
-                val dlg = m.value.trim()
-                if (dlg.isNotEmpty()) {
-                    val role = inferDialogRole(text, m, prevContext)
-                    rawSpans.add(DialogSpan(dlg, role))
-                }
-                cursor = m.range.last + 1
+                count += c.size
             }
-            if (cursor < text.length) {
-                val tail = text.substring(cursor).trim()
-                if (tail.isNotEmpty()) rawSpans.add(DialogSpan(tail, DialogRole.NARRATION))
+            if (count == 0L) return
+            val rms = kotlin.math.sqrt(sumSq / count).toFloat()
+            if (rms < 0.005f) return
+            var gain = (targetRms / rms).coerceIn(0.45f, 2.2f)
+            if (peak * gain > 0.94f) {
+                gain = 0.94f / peak
             }
-            if (rawSpans.isEmpty()) return listOf(DialogSpan(text, DialogRole.NARRATION))
-
-            // 合并相邻同角色片段
-            val merged = ArrayList<DialogSpan>(rawSpans.size)
-            for (sp in rawSpans) {
-                val last = merged.lastOrNull()
-                if (last != null && last.role == sp.role) {
-                    merged[merged.lastIndex] = DialogSpan(last.text + sp.text, last.role)
-                } else {
-                    merged.add(sp)
+            if (kotlin.math.abs(gain - 1f) < 0.03f) return
+            for (c in chunks) {
+                for (i in c.indices) {
+                    c[i] = (c[i] * gain).coerceIn(-0.98f, 0.98f)
                 }
             }
-            return merged
         }
     }
 
@@ -320,13 +253,23 @@ class HearBookTts(context: Context) {
         }
         val speakText = cleanForTts(stripped).ifEmpty { stripped }
         val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
-        val pieces = splitSegments(speakText, maxSeg)
+        val maleDlgModel = dialogModelFor(dialogVoiceId)
+            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
+            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val pieces = DialogScriptParser.parseGroup(
+            cleanedSentences = listOf(speakText),
+            maxSegChars = maxSeg,
+            multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
+            dualGender = maleDlgModel != null && femaleDlgModel != null && maleDlgModel != femaleDlgModel,
+            splitFn = ::splitSegments,
+        )
         return synthesizePieces(pieces, outFile, previewFile, onPreviewReady)
     }
 
     /**
      * 按句边界逐句合成一整组音频并精准记录每句起播毫秒 [onSentenceStarts]，
-     * 确保点击任意句与播放高亮 100% 严丝合缝。
+     * 先在整组句子流上做跨句有状态角色切分，再按 ONNX 字数上限切段，彻底避免长对话被腰斩。
      */
     suspend fun synthesizeGroup(
         groupSentences: List<String>,
@@ -342,18 +285,21 @@ class HearBookTts(context: Context) {
         val model = modelId
         val skip = skipBrackets
         val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
-        val pieces = ArrayList<String>(groupSentences.size)
-        val pieceSentIdx = ArrayList<Int>(groupSentences.size)
-        for ((si, raw) in groupSentences.withIndex()) {
+        val maleDlgModel = dialogModelFor(dialogVoiceId)
+            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
+            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val cleanedList = groupSentences.map { raw ->
             val stripped = if (skip) TxtParser.stripBrackets(raw).ifEmpty { raw } else raw
-            val cleaned = cleanForTts(stripped).ifEmpty { stripped }
-            if (cleaned.isBlank()) continue
-            val segs = splitSegments(cleaned, maxSeg)
-            for (seg in segs) {
-                pieces.add(seg)
-                pieceSentIdx.add(si)
-            }
+            cleanForTts(stripped).ifEmpty { stripped }
         }
+        val pieces = DialogScriptParser.parseGroup(
+            cleanedSentences = cleanedList,
+            maxSegChars = maxSeg,
+            multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
+            dualGender = maleDlgModel != null && femaleDlgModel != null && maleDlgModel != femaleDlgModel,
+            splitFn = ::splitSegments,
+        )
         var capturedStarts: IntArray? = null
         val dur = synthesizePieces(
             pieces = pieces,
@@ -361,7 +307,6 @@ class HearBookTts(context: Context) {
             previewFile = previewFile,
             onPreviewReady = onPreviewReady,
             sentenceCount = groupSentences.size,
-            pieceSentenceIndices = pieceSentIdx,
             onSentenceStarts = { capturedStarts = it },
         )
         capturedStarts?.let { onSentenceStarts?.invoke(it) }
@@ -369,12 +314,11 @@ class HearBookTts(context: Context) {
     }
 
     private suspend fun synthesizePieces(
-        pieces: List<String>,
+        pieces: List<DialogScriptParser.ScriptPiece>,
         outFile: File,
         previewFile: File? = null,
         onPreviewReady: ((file: File, durMs: Int) -> Unit)? = null,
         sentenceCount: Int = 0,
-        pieceSentenceIndices: List<Int> = emptyList(),
         onSentenceStarts: ((IntArray) -> Unit)? = null,
     ): Int {
         val tStart = SystemClock.elapsedRealtime()
@@ -405,72 +349,70 @@ class HearBookTts(context: Context) {
         var previewPublished = false
         val rateHint = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
         val sentStartSamples = if (sentenceCount > 0) IntArray(sentenceCount) { -1 } else null
+        var lastRole: DialogRole? = null
         HearBookLog.info("合成", "开始 ${pieces.size} 段，model=$model male=${maleDlgModel ?: "same"} female=${femaleDlgModel ?: "same"}")
-        for ((idx, seg) in pieces.withIndex()) {
-            val si = pieceSentenceIndices.getOrNull(idx) ?: -1
+        for ((idx, piece) in pieces.withIndex()) {
+            val seg = piece.text
+            val si = piece.sentenceIndex
             if (sentStartSamples != null && si in sentStartSamples.indices && sentStartSamples[si] < 0) {
                 sentStartSamples[si] = samples
             }
             val segChunks = ArrayList<FloatArray>(2)
             try {
-                val prevCtx = if (idx > 0) pieces[idx - 1] else ""
-                val spans = if (hasMultiRole) {
-                    splitDialogSpans(seg, prevCtx)
-                } else {
-                    listOf(DialogSpan(seg, DialogRole.NARRATION))
-                }
                 val rNow = e.sampleRate.takeIf { it > 0 } ?: rateHint
-                var lastRole: DialogRole? = null
-                for (span in spans) {
-                    val targetEngine: LocalTts
-                    val targetRef: VoiceRef
-                    when (span.role) {
-                        DialogRole.FEMALE -> {
-                            val chosenModel = femaleDlgModel ?: maleDlgModel
-                            if (chosenModel != null && chosenModel == femaleDlgModel && chosenModel != maleDlgModel && femaleDialogSherpa.state.value == EngineState.Ready) {
-                                targetEngine = femaleDialogSherpa
-                                targetRef = VoiceRef(chosenModel, 0)
-                            } else if (chosenModel != null && chosenModel == maleDlgModel && dialogSherpa.state.value == EngineState.Ready) {
-                                targetEngine = dialogSherpa
-                                targetRef = VoiceRef(chosenModel, 0)
-                            } else {
-                                targetEngine = e
-                                targetRef = VoiceRef(model, voice)
-                            }
-                        }
-                        DialogRole.MALE -> {
-                            if (maleDlgModel != null && dialogSherpa.state.value == EngineState.Ready) {
-                                targetEngine = dialogSherpa
-                                targetRef = VoiceRef(maleDlgModel, 0)
-                            } else {
-                                targetEngine = e
-                                targetRef = VoiceRef(model, voice)
-                            }
-                        }
-                        DialogRole.NARRATION -> {
+                val targetEngine: LocalTts
+                val targetRef: VoiceRef
+                when (piece.role) {
+                    DialogRole.FEMALE -> {
+                        val chosenModel = femaleDlgModel ?: maleDlgModel
+                        if (chosenModel != null && chosenModel == femaleDlgModel && chosenModel != maleDlgModel && femaleDialogSherpa.state.value == EngineState.Ready) {
+                            targetEngine = femaleDialogSherpa
+                            targetRef = VoiceRef(chosenModel, 0)
+                        } else if (chosenModel != null && chosenModel == maleDlgModel && dialogSherpa.state.value == EngineState.Ready) {
+                            targetEngine = dialogSherpa
+                            targetRef = VoiceRef(chosenModel, 0)
+                        } else {
                             targetEngine = e
                             targetRef = VoiceRef(model, voice)
                         }
                     }
-                    val spanChunks = ArrayList<FloatArray>(2)
-                    targetEngine.speak(span.text, targetRef) { pcm ->
-                        if (pcm.isNotEmpty()) spanChunks.add(pcm)
-                    }.onFailure { err ->
-                        if (err == TtsError.Cancelled) throw CancellationException("合成已取消")
-                        HearBookLog.error("合成", "speak 失败：$err")
-                        throw HearBookTtsException(err)
-                    }
-                    if (spanChunks.isNotEmpty()) {
-                        // 角色切换处插入 100ms 气口微停顿 + 首尾平滑淡入淡出，消除生硬跳切感
-                        if (lastRole != null && lastRole != span.role && segChunks.isNotEmpty()) {
-                            val padCount = (rNow * 100 / 1000).coerceAtLeast(1)
-                            segChunks.add(FloatArray(padCount))
+                    DialogRole.MALE -> {
+                        // 只要启用了任一对白音色，真对话不轻易掉回旁白
+                        val chosenModel = maleDlgModel ?: femaleDlgModel
+                        if (chosenModel != null && chosenModel == maleDlgModel && dialogSherpa.state.value == EngineState.Ready) {
+                            targetEngine = dialogSherpa
+                            targetRef = VoiceRef(chosenModel, 0)
+                        } else if (chosenModel != null && chosenModel == femaleDlgModel && femaleDialogSherpa.state.value == EngineState.Ready) {
+                            targetEngine = femaleDialogSherpa
+                            targetRef = VoiceRef(chosenModel, 0)
+                        } else {
+                            targetEngine = e
+                            targetRef = VoiceRef(model, voice)
                         }
-                        smoothFadeIn(spanChunks.first(), rNow)
-                        smoothFadeOut(spanChunks.last(), rNow)
-                        segChunks.addAll(spanChunks)
-                        lastRole = span.role
                     }
+                    DialogRole.NARRATION -> {
+                        targetEngine = e
+                        targetRef = VoiceRef(model, voice)
+                    }
+                }
+                targetEngine.speak(seg, targetRef) { pcm ->
+                    if (pcm.isNotEmpty()) segChunks.add(pcm)
+                }.onFailure { err ->
+                    if (err == TtsError.Cancelled) throw CancellationException("合成已取消")
+                    HearBookLog.error("合成", "speak 失败：$err")
+                    throw HearBookTtsException(err)
+                }
+                if (segChunks.isNotEmpty()) {
+                    if (hasMultiRole) normalizeChunkRms(segChunks)
+                    // 角色切换处插入 100ms 气口微停顿 + 首尾平滑淡入淡出
+                    if (lastRole != null && lastRole != piece.role && samples > 0) {
+                        val padCount = (rNow * 100 / 1000).coerceAtLeast(1)
+                        chunks.add(FloatArray(padCount))
+                        samples += padCount
+                    }
+                    smoothFadeIn(segChunks.first(), rNow)
+                    smoothFadeOut(segChunks.last(), rNow)
+                    lastRole = piece.role
                 }
             } catch (ce: CancellationException) {
                 throw ce
