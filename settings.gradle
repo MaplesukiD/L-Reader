@@ -1,19 +1,27 @@
 pluginManagement {
     repositories {
-        // Maven Central 在 GitHub Actions 共享出口 IP 上偶发 429，优先走镜像再回退官方源
-        maven { url 'https://maven.aliyun.com/repository/public' }
-        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+        def isCi = System.getenv("CI") != null
+        if (!isCi) {
+            maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+            maven { url 'https://maven.aliyun.com/repository/google' }
+            maven { url 'https://maven.aliyun.com/repository/public' }
+        }
         gradlePluginPortal()
         google()
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        def isCi = System.getenv("CI") != null
         google()
-        // Maven Central 镜像：避免 CI 被 repo.maven.apache.org 的 429 限流打断
-        maven { url 'https://maven.aliyun.com/repository/public' }
+        if (!isCi) {
+            maven { url 'https://maven.aliyun.com/repository/google' }
+            maven { url 'https://maven.aliyun.com/repository/public' }
+        }
+        // Google 维护的 Maven Central 镜像：CI 上高速且避免 repo.maven.apache.org 的 429 限流
         maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
         maven { url 'https://jitpack.io' }
