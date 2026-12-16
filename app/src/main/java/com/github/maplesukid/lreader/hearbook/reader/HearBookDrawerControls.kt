@@ -301,10 +301,15 @@ internal fun ReaderProgressBar(
         }
     }
     val pctText = "${(frac * 100f).roundToInt()}%"
-    val thumbSize by animateDpAsState(if (isDragging) 26.dp else 22.dp, label = "progressThumb")
+    val thumbSize by animateDpAsState(if (isDragging) 28.dp else 26.dp, label = "progressThumb")
     val density = LocalDensity.current
+    val prevEnabled = chapter > 0
+    val nextEnabled = chapterTitles.isEmpty() || chapter + 1 < chapterTitles.size
+    val trackInactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.11f)
+    val trackActiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+    val labelColor = MaterialTheme.colorScheme.onSurface
 
-    Box(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+    Box(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         if (scrubTitle != null) {
             Popup(
                 alignment = Alignment.TopCenter,
@@ -342,15 +347,16 @@ internal fun ReaderProgressBar(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
-                onClick = onPrevChapter,
-                enabled = chapter > 0,
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                    contentDescription = "上一章",
-                )
-            }
+            Text(
+                text = "上一章",
+                style = MaterialTheme.typography.bodyMedium,
+                color = labelColor.copy(alpha = if (prevEnabled) 0.88f else 0.32f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = prevEnabled, onClick = onPrevChapter)
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+            )
+            Spacer(Modifier.width(8.dp))
             Slider(
                 value = frac,
                 onValueChange = { localScrub = it },
@@ -362,38 +368,43 @@ internal fun ReaderProgressBar(
                 thumb = {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface,
-                        shadowElevation = if (isDragging) 4.dp else 2.dp,
-                        modifier = Modifier
-                            .size(thumbSize)
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), CircleShape),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Box(
-                                Modifier
-                                    .size(if (isDragging) 12.dp else 10.dp)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f), CircleShape)
-                            )
-                        }
-                    }
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        shadowElevation = if (isDragging) 5.dp else 3.dp,
+                        modifier = Modifier.size(thumbSize),
+                    ) {}
                 },
                 track = { sliderState ->
-                    SliderDefaults.Track(
-                        sliderState = sliderState,
-                        drawStopIndicator = null,
-                    )
+                    val range = (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
+                        .takeIf { it > 0f } ?: 1f
+                    val progress = ((sliderState.value - sliderState.valueRange.start) / range)
+                        .coerceIn(0f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(16.dp)
+                            .clip(CircleShape)
+                            .background(trackInactiveColor),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress)
+                                .fillMaxHeight()
+                                .background(trackActiveColor),
+                        )
+                    }
                 },
                 modifier = Modifier.weight(1f),
             )
-            IconButton(
-                onClick = onNextChapter,
-                enabled = chapterTitles.isEmpty() || chapter + 1 < chapterTitles.size,
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = "下一章",
-                )
-            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "下一章",
+                style = MaterialTheme.typography.bodyMedium,
+                color = labelColor.copy(alpha = if (nextEnabled) 0.88f else 0.32f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = nextEnabled, onClick = onNextChapter)
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+            )
         }
     }
 }

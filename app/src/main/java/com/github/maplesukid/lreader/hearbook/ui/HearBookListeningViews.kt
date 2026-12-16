@@ -174,7 +174,6 @@ internal fun VoiceQuickMenu(
         val (curModel, curVoice, curDialog) = com.github.maplesukid.lreader.hearbook.session.HearBookSession.voiceState()
         val curDialogFemale = com.github.maplesukid.lreader.hearbook.session.HearBookSession.dialogFemaleVoiceState()
         val dialogOptions = listOf(
-            com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF to "同旁白",
             com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE_EMOTION to "凡尘男声",
             com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE to "超文男声",
             com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_FEMALE to "标贝女声",

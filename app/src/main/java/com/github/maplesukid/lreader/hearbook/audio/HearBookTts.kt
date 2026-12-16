@@ -127,6 +127,29 @@ class HearBookTts(context: Context) {
             DialogScriptParser.splitSingleSentence(text, prevContext)
 
         /**
+         * 线性重采样：将不同引擎原生采样率（如 16kHz 凡尘男声与 22.05kHz 超文/标贝）统一到输出采样率，
+         * 彻底避免跨引擎拼接时因采样率不一致导致的变调（“蚊子叫”）与语速异常。
+         */
+        internal fun resamplePcm(pcm: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
+            if (pcm.isEmpty() || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) return pcm
+            val outLen = ((pcm.size.toLong() * dstRate) / srcRate).toInt().coerceAtLeast(1)
+            val out = FloatArray(outLen)
+            val ratio = srcRate.toDouble() / dstRate.toDouble()
+            val lastIdx = pcm.lastIndex
+            for (i in 0 until outLen) {
+                val pos = i * ratio
+                val idx = pos.toInt()
+                if (idx >= lastIdx) {
+                    out[i] = pcm[lastIdx]
+                } else {
+                    val frac = (pos - idx).toFloat()
+                    out[i] = pcm[idx] + (pcm[idx + 1] - pcm[idx]) * frac
+                }
+            }
+            return out
+        }
+
+        /**
          * 多引擎响度均衡：不同模型（超文/凡尘/标贝）原生输出音量不同，
          * 按片段独立做 RMS 响度对齐（目标 0.13f，限幅防削波与底噪放大），消除拼在一起忽大忽小。
          */
@@ -403,6 +426,13 @@ class HearBookTts(context: Context) {
                     throw HearBookTtsException(err)
                 }
                 if (segChunks.isNotEmpty()) {
+                    val segRate = targetEngine.sampleRate.takeIf { it > 0 }
+                        ?: TtsModels.byId(targetRef.modelId).sampleRate
+                    if (segRate > 0 && segRate != rNow) {
+                        for (i in segChunks.indices) {
+                            segChunks[i] = resamplePcm(segChunks[i], segRate, rNow)
+                        }
+                    }
                     if (hasMultiRole) normalizeChunkRms(segChunks)
                     // 角色切换处插入 100ms 气口微停顿 + 首尾平滑淡入淡出
                     if (lastRole != null && lastRole != piece.role && samples > 0) {

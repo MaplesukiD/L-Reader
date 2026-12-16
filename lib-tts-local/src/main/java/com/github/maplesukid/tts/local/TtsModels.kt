@@ -21,7 +21,7 @@ object TtsModels {
     /** 男青全文：Piper zh_CN-chaowen-medium 沉稳男声（22.05kHz，适合旁白） */
     const val MALE_YOUNG = "chaowen_male"
 
-    /** 情绪男声：vits-zh-hf-fanchen-wnj 凡尘男声（22.05kHz，情绪起伏强，适合男声对白） */
+    /** 情绪男声：vits-zh-hf-fanchen-wnj 凡尘男声（16kHz，情绪起伏强，适合男声对白） */
     const val MALE_EMOTION = "wnj_male"
 
     // 兼容历史版本与旧持久化键值迁移的别名
@@ -42,11 +42,11 @@ object TtsModels {
         TtsModelInfo(
             id = MALE_EMOTION,
             name = "凡尘男声 · 情绪角色",
-            sampleRate = 22050,
+            sampleRate = 16000,
             version = "vits-fanchen-wnj-v1",
             voices = listOf(TtsVoice(0, "凡尘男声")),
             sizeMb = 125,
-            summary = "22kHz 中文有声书情绪男声（语调起伏丰富有戏感，适合男声对白与角色朗读）",
+            summary = "16kHz 中文有声书情绪男声（语调起伏丰富有戏感，适合男声对白与角色朗读）",
         ),
         TtsModelInfo(
             id = FEMALE_YOUNG,

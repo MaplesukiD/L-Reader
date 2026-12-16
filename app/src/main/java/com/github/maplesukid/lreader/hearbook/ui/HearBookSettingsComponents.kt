@@ -320,7 +320,6 @@ internal fun EnginePickDialog(
     var pickedMale by remember(currentDialogMale) { mutableStateOf(currentDialogMale) }
     var pickedFemale by remember(currentDialogFemale) { mutableStateOf(currentDialogFemale) }
     val dlgOptions = listOf(
-        com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF to "同旁白（不区分）",
         com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE_EMOTION to "凡尘男声（情绪角色）",
         com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE to "超文男声（沉稳清朗）",
         com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_FEMALE to "标贝女声（清亮自然）",
