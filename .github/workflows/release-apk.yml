@@ -88,7 +88,17 @@ jobs:
       - name: 构建 Release APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleAppRelease --build-cache --parallel --daemon --warning-mode all
+          for attempt in 1 2 3; do
+            if ./gradlew :app:assembleAppRelease --build-cache --parallel --daemon --warning-mode all; then
+              exit 0
+            fi
+            echo "第 ${attempt} 次 Gradle 构建失败（可能是仓库限流），稍后重试..."
+            if [ "$attempt" -lt 3 ]; then
+              sleep 15
+            fi
+          done
+          echo "Gradle 构建重试 3 次仍失败"
+          exit 1
 
       - name: APK 列表与生成 update.json
         run: |
