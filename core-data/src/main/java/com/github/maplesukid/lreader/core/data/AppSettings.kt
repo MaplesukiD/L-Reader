@@ -78,7 +78,6 @@ private val KEY_AUTO_PAGE_SEC = intPreferencesKey("auto_page_sec")
 private val KEY_AUTO_SCROLL_SPEED = floatPreferencesKey("auto_scroll_speed")
 private val KEY_SKIP_BRACKETS = booleanPreferencesKey("skip_brackets")
 private val KEY_AUTO_NEXT = booleanPreferencesKey("auto_next")
-private val KEY_PREFETCH_AHEAD = intPreferencesKey("prefetch_ahead")
 private val KEY_POOL_CHAPTERS = intPreferencesKey("pool_chapters")
 private val KEY_SHELF_SCROLL = intPreferencesKey("shelf_scroll")
 private val KEY_ORIENTATION = intPreferencesKey("orientation")
@@ -207,8 +206,6 @@ class AppSettings private constructor(context: Context) {
     val autoNext = MutableStateFlow(initial[KEY_AUTO_NEXT] ?: true)
     fun setAutoNext(v: Boolean) = setBool(KEY_AUTO_NEXT, v, autoNext)
 
-    val prefetchAhead = MutableStateFlow(initial[KEY_PREFETCH_AHEAD] ?: 5)
-    fun setPrefetchAhead(v: Int) = setInt(KEY_PREFETCH_AHEAD, v.coerceIn(0, 50), prefetchAhead)
 
     val poolChapters = MutableStateFlow((initial[KEY_POOL_CHAPTERS] ?: 20).coerceAtLeast(0))
     fun setPoolChapters(v: Int) = setInt(KEY_POOL_CHAPTERS, v.coerceAtLeast(0), poolChapters)

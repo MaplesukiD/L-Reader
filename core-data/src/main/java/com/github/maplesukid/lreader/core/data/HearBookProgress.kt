@@ -222,7 +222,6 @@ class HearBookProgress(context: Context) {
 
     fun autoNext(): Boolean = settings.autoNext.value
 
-    fun prefetchAhead(): Int = settings.prefetchAhead.value
 
     fun poolChapters(): Int = settings.poolChapters.value
 

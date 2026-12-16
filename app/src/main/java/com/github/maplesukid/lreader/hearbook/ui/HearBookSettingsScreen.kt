@@ -89,7 +89,6 @@ import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.lreader.update.AppUpdateManager
 
 private val DEFAULT_SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
-private val PREFETCH_OPTIONS = listOf(3, 5, 8, 10)
 private val POOL_OPTIONS = listOf(10, 20, 30, 0)
 
 private fun speedLabel(v: Float): String = "${((v * 100).toInt() / 100.0)}x"
@@ -147,7 +146,6 @@ fun HearBookSettingsPane(
     val themeAuto by settings.readThemeAuto.collectAsState()
     // 倍速读会话单一来源：抽屉里改了这里要跟着变
     val speed by vm.speed.collectAsState()
-    val prefetch by settings.prefetchAhead.collectAsState()
     val pool by settings.poolChapters.collectAsState()
 
     var themeName by remember { mutableStateOf("") }
@@ -230,7 +228,7 @@ fun HearBookSettingsPane(
             GroupDivider()
             SectionRow(
                 title = "高级合成参数",
-                subtitle = "默认倍速 ${speedLabel(speed)} · 提前缓存 $prefetch 章",
+                subtitle = "默认倍速 ${speedLabel(speed)} · 离线缓存上限 ${if (pool == 0) "不限" else "$pool 章"}",
                 icon = Icons.Rounded.Tune,
                 expanded = hearAdvancedExpanded,
                 onClick = { hearAdvancedExpanded = !hearAdvancedExpanded },
@@ -247,13 +245,6 @@ fun HearBookSettingsPane(
                         options = DEFAULT_SPEEDS.map { speedLabel(it) },
                         selected = DEFAULT_SPEEDS.indexOfFirst { it == speed },
                         onSelect = { i -> vm.setSpeed(DEFAULT_SPEEDS[i]) },
-                    )
-                    SettingsChoice(
-                        title = "提前缓存章数",
-                        subtitle = "当前章往后自动准备几章音频",
-                        options = PREFETCH_OPTIONS.map { "$it 章" },
-                        selected = PREFETCH_OPTIONS.indexOfFirst { it == prefetch },
-                        onSelect = { i -> settings.setPrefetchAhead(PREFETCH_OPTIONS[i]) },
                     )
                     SettingsChoice(
                         title = "离线音频缓存上限",

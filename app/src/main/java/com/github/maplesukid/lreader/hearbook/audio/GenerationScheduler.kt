@@ -62,7 +62,7 @@ class GenerationScheduler(
 
     companion object {
         /** 默认向前预取章数（设置里没值时的兜底） */
-        private const val PREFETCH_AHEAD = 5
+        private const val PREFETCH_AHEAD = 1
     }
 
     /**
@@ -140,7 +140,7 @@ class GenerationScheduler(
         val count = deps.chapterCount
         if (count <= 0) return
         if (deps.sig.isEmpty()) return
-        val end = minOf(chapter + (deps.progress?.prefetchAhead() ?: PREFETCH_AHEAD), count - 1)
+        val end = minOf(chapter + PREFETCH_AHEAD, count - 1)
         for (i in (chapter + 1)..end) {
             if (_ready.value.contains(i)) continue
             request(i, AudioTaskManager.Prio.NORMAL)
@@ -150,7 +150,6 @@ class GenerationScheduler(
     fun enforcePoolLater(chapter: Int) {
         val r = deps.repo ?: return
         val bid = deps.bookId
-        val ahead = deps.progress?.prefetchAhead() ?: PREFETCH_AHEAD
         val maxCh = deps.progress?.poolChapters() ?: 20
         if (maxCh <= 0) return
         val now = SystemClock.elapsedRealtime()
@@ -163,7 +162,7 @@ class GenerationScheduler(
                 r.enforcePool(
                     bookId = bid,
                     protectFrom = protectCur,
-                    protectTo = chapter + ahead,
+                    protectTo = chapter + PREFETCH_AHEAD,
                     maxChapters = maxCh,
                     protectBucket = curBucket,
                 )
@@ -639,6 +638,8 @@ class GenerationScheduler(
                             startsCache.put(bid, ch, mySig, m)
                         }
                     }
+                    // 当前章全部生成完毕后再安静预热下一章，避免抢占本章生成与前台起播
+                    if (ch == deps.curCh) prefetchFrom(ch)
                 }
             } else if (taskQueue.generation() == myGen) {
                 playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.QUEUED)
