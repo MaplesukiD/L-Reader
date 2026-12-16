@@ -18,69 +18,58 @@ object TtsModels {
     /** 女青全文：标贝纯中文 Matcha + Vocos 22.05kHz 高清播音女声 */
     const val FEMALE_YOUNG = "baker_female"
 
-    /** 男青全文：Piper zh_CN-chaowen-medium 清朗男声（22.05kHz） */
+    /** 男青全文：Piper zh_CN-chaowen-medium 沉稳男声（22.05kHz，适合旁白） */
     const val MALE_YOUNG = "chaowen_male"
 
-    /** 多角色多声线：Kokoro v1.1 中文版（内置多组男/女中文声线，单模型自由搭配旁白与对白） */
-    const val MULTI_ROLE = "kokoro_v1_1"
+    /** 情绪男声：vits-zh-hf-fanchen-wnj 凡尘男声（22.05kHz，情绪起伏强，适合男声对白） */
+    const val MALE_EMOTION = "wnj_male"
 
     // 兼容历史版本与旧持久化键值迁移的别名
     const val MELO = FEMALE_YOUNG
-    const val KOKORO = MULTI_ROLE
+    const val MULTI_ROLE = MALE_EMOTION
+    const val KOKORO = MALE_EMOTION
 
     val all: List<TtsModelInfo> = listOf(
         TtsModelInfo(
-            id = MULTI_ROLE,
-            name = "多角色 · Kokoro v1.1",
-            sampleRate = 24000,
-            version = "kokoro-v1_1",
-            voices = listOf(
-                TtsVoice(58, "男青 · 沉稳"),
-                TtsVoice(62, "男青 · 清朗"),
-                TtsVoice(68, "男青 · 磁性"),
-                TtsVoice(3, "女青 · 清亮"),
-                TtsVoice(10, "女青 · 温柔"),
-                TtsVoice(18, "少女 · 灵动"),
-            ),
-            sizeMb = 180,
-            summary = "Kokoro v1.1 中文多说话人模型（单模型内置 6 组精选男女声线，支持自由搭配旁白与对白）",
-        ),
-        TtsModelInfo(
-            id = FEMALE_YOUNG,
-            name = "女青全文 · 标贝清朗",
-            sampleRate = 22050,
-            version = "matcha-baker-22k-v2",
-            voices = listOf(TtsVoice(0, "标贝女声")),
-            sizeMb = 140,
-            summary = "22kHz 标贝录音棚纯中文女声（Matcha + Vocos 声码器，底噪干净无洋腔、带结巴分词词典）",
-        ),
-        TtsModelInfo(
             id = MALE_YOUNG,
-            name = "男青全文 · 超文清朗",
+            name = "超文男声 · 沉稳旁白",
             sampleRate = 22050,
             version = "piper-chaowen-v3",
             voices = listOf(TtsVoice(0, "超文男声")),
             sizeMb = 65,
-            summary = "Piper 22kHz 高清中文男声（纯拼音词典断句，带自然句读换气停顿，仅 6 个文件）",
+            summary = "Piper 22kHz 清朗沉稳男声（语调平稳耐听、速度快，适合全文旁白）",
+        ),
+        TtsModelInfo(
+            id = MALE_EMOTION,
+            name = "凡尘男声 · 情绪角色",
+            sampleRate = 22050,
+            version = "vits-fanchen-wnj-v1",
+            voices = listOf(TtsVoice(0, "凡尘男声")),
+            sizeMb = 125,
+            summary = "22kHz 中文有声书情绪男声（语调起伏丰富有戏感，适合男声对白与角色朗读）",
+        ),
+        TtsModelInfo(
+            id = FEMALE_YOUNG,
+            name = "标贝女声 · 清亮角色",
+            sampleRate = 22050,
+            version = "matcha-baker-22k-v2",
+            voices = listOf(TtsVoice(0, "标贝女声")),
+            sizeMb = 140,
+            summary = "22kHz 标贝录音棚纯中文女声（Matcha + Vocos 声码器，底噪干净、带结巴分词词典）",
         ),
     )
 
     fun normalizeId(id: String): String = when (id) {
         "melo", "xiaoya_female", "matcha_female", "kokoro_female" -> FEMALE_YOUNG
-        "wnj_male", "kokoro_male" -> MALE_YOUNG
-        "kokoro_v1_1", "kokoro" -> MULTI_ROLE
+        "kokoro_male" -> MALE_YOUNG
+        "kokoro_v1_1", "kokoro" -> MALE_EMOTION
         else -> id
     }
 
     /** 各语音包独立存放，互不共享目录与下载进度 */
     fun sharedPackId(modelId: String): String = normalizeId(modelId)
 
-    fun defaultVoiceId(modelId: String): Int = when (normalizeId(modelId)) {
-        MULTI_ROLE -> 58
-        FEMALE_YOUNG -> 0
-        MALE_YOUNG -> 0
-        else -> 0
-    }
+    fun defaultVoiceId(modelId: String): Int = 0
 
     fun byId(id: String): TtsModelInfo {
         val norm = normalizeId(id)

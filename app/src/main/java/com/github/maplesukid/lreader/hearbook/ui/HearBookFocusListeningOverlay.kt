@@ -344,58 +344,6 @@ internal fun FocusListeningOverlay(
                 Spacer(Modifier.height(4.dp))
             }
 
-            val maxSent = (sentences.size - 1).coerceAtLeast(1)
-            var scrubbing by remember { mutableStateOf<Float?>(null) }
-            val displaySent = scrubbing?.let { f ->
-                if (sentences.isNotEmpty()) (f * maxSent).toInt().coerceIn(0, sentences.lastIndex) else curSent
-            } ?: curSent
-            Slider(
-                value = scrubbing ?: (curSent.toFloat() / maxSent),
-                onValueChange = { scrubbing = it },
-                onValueChangeFinished = {
-                    val f = scrubbing
-                    scrubbing = null
-                    if (f != null && sentences.isNotEmpty()) {
-                        onPlaySentence((f * maxSent).toInt().coerceIn(0, sentences.lastIndex))
-                    }
-                },
-                thumb = {
-                    Surface(
-                        shape = CircleShape,
-                        color = accent,
-                        shadowElevation = if (scrubbing != null) 4.dp else 2.dp,
-                        modifier = Modifier
-                            .size(if (scrubbing != null) 22.dp else 18.dp)
-                            .border(2.dp, palette.bg, CircleShape),
-                    ) {}
-                },
-                track = { sliderState ->
-                    SliderDefaults.Track(
-                        sliderState = sliderState,
-                        drawStopIndicator = null,
-                        thumbTrackGapSize = 0.dp,
-                        colors = SliderDefaults.colors(
-                            activeTrackColor = accent,
-                            inactiveTrackColor = accent.copy(alpha = 0.20f),
-                        ),
-                        modifier = Modifier.height(8.dp),
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    "第 ${displaySent + 1} 句",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (scrubbing != null) accent else palette.sub,
-                )
-                Text(
-                    "共 ${sentences.size.coerceAtLeast(1)} 句",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.sub,
-                )
-            }
-
             Spacer(Modifier.height(12.dp))
 
             Row(

@@ -309,38 +309,54 @@ internal fun NavRow(
 @Composable
 internal fun EnginePickDialog(
     current: String,
-    onPick: (String) -> Unit,
+    currentDialogMale: Int = com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF,
+    currentDialogFemale: Int = com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF,
+    onApply: (modelId: String, dialogMale: Int, dialogFemale: Int) -> Unit,
     onManagePacks: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val curNorm = TtsModels.normalizeId(current)
+    var pickedNarr by remember(current) { mutableStateOf(TtsModels.normalizeId(current)) }
+    var pickedMale by remember(currentDialogMale) { mutableStateOf(currentDialogMale) }
+    var pickedFemale by remember(currentDialogFemale) { mutableStateOf(currentDialogFemale) }
+    val dlgOptions = listOf(
+        com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF to "同旁白（不区分）",
+        com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE_EMOTION to "凡尘男声（情绪角色）",
+        com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE to "超文男声（沉稳清朗）",
+        com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_FEMALE to "标贝女声（清亮自然）",
+    )
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择朗读语音") },
+        title = { Text("配置多角色朗读音色") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "旁白音色",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(4.dp))
                 TtsModels.all.forEach { m ->
-                    val on = m.id == curNorm
+                    val on = m.id == pickedNarr
                     val ready = m.id == TtsModels.SYSTEM || TtsModelStorage.isModelReady(ctx, m.id)
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (ready) onPick(m.id) else onManagePacks()
+                                if (ready) pickedNarr = m.id else onManagePacks()
                             }
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
                             selected = on,
                             enabled = ready,
-                            onClick = { if (ready) onPick(m.id) else onManagePacks() },
+                            onClick = { if (ready) pickedNarr = m.id else onManagePacks() },
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(m.name, style = MaterialTheme.typography.bodyLarge)
-                            val desc = if (ready) m.summary else "未下载（约 ${m.sizeMb} MB）· 点我去语音包下载"
+                            Text(m.name, style = MaterialTheme.typography.bodyMedium)
+                            val desc = if (ready) m.summary else "未下载（约 ${m.sizeMb} MB）· 点我去下载"
                             Text(
                                 desc,
                                 style = MaterialTheme.typography.bodySmall,
@@ -350,10 +366,77 @@ internal fun EnginePickDialog(
                         }
                     }
                 }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text(
+                    "男声对白（引号内男角色 / 默认对白）",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(4.dp))
+                dlgOptions.forEach { (id, label) ->
+                    val mId = com.github.maplesukid.lreader.hearbook.audio.HearBookTts.dialogModelFor(id)
+                    val ready = mId == null || TtsModelStorage.isModelReady(ctx, mId)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { if (ready) pickedMale = id else onManagePacks() }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = pickedMale == id,
+                            enabled = ready,
+                            onClick = { if (ready) pickedMale = id else onManagePacks() },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (ready) label else "$label（未下载）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (ready) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text(
+                    "女声对白（引号内女角色）",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(4.dp))
+                dlgOptions.forEach { (id, label) ->
+                    val mId = com.github.maplesukid.lreader.hearbook.audio.HearBookTts.dialogModelFor(id)
+                    val ready = mId == null || TtsModelStorage.isModelReady(ctx, mId)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { if (ready) pickedFemale = id else onManagePacks() }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = pickedFemale == id,
+                            enabled = ready,
+                            onClick = { if (ready) pickedFemale = id else onManagePacks() },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (ready) label else "$label（未下载）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (ready) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onManagePacks) { Text("管理语音包") }
+            Row {
+                TextButton(onClick = onManagePacks) { Text("语音包") }
+                TextButton(onClick = {
+                    onApply(pickedNarr, pickedMale, pickedFemale)
+                }) { Text("确定") }
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

@@ -478,16 +478,15 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     ) {
         val label: String
             get() {
-                val base = "${TtsModels.byId(modelId).name} · ${TtsModels.voiceName(modelId, voiceId)}"
-                val isMulti = TtsModels.normalizeId(modelId) == TtsModels.MULTI_ROLE
-                if (isMulti && (dialogVoiceId >= 0 || dialogFemaleVoiceId >= 0)) {
+                val base = "${TtsModels.byId(modelId).name.substringBefore(" ·")}"
+                if (dialogVoiceId >= 0 || dialogFemaleVoiceId >= 0) {
                     val parts = buildList {
                         if (dialogVoiceId >= 0) add("男:${HearBookTts.dialogVoiceLabel(dialogVoiceId, modelId)}")
                         if (dialogFemaleVoiceId >= 0) add("女:${HearBookTts.dialogVoiceLabel(dialogFemaleVoiceId, modelId)}")
                     }
                     return "$base + ${parts.joinToString("/")}"
                 }
-                return if (dialogVoiceId >= 0) "$base + 对白(${HearBookTts.dialogVoiceLabel(dialogVoiceId, modelId)})" else base
+                return base
             }
     }
 
@@ -621,7 +620,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                 script = _book.value?.script ?: ScriptConverter.ORIG,
                 // 替换规则：规则改了文本/组界，旧音频作废
                 rulesV = repo?.rulesVersion() ?: "0",
-                dialogFemaleVoiceId = if (TtsModels.normalizeId(ttsModel) == TtsModels.MULTI_ROLE) dialogFemaleVoice else -1,
+                dialogFemaleVoiceId = dialogFemaleVoice,
             ),
             engineReady = ready,
         )

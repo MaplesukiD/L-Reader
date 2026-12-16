@@ -173,97 +173,58 @@ internal fun VoiceQuickMenu(
         HorizontalDivider()
         val (curModel, curVoice, curDialog) = com.github.maplesukid.lreader.hearbook.session.HearBookSession.voiceState()
         val curDialogFemale = com.github.maplesukid.lreader.hearbook.session.HearBookSession.dialogFemaleVoiceState()
-        val normModel = TtsModels.normalizeId(curModel)
-        if (normModel == TtsModels.MULTI_ROLE) {
-            val kokoroVoices = TtsModels.byId(TtsModels.MULTI_ROLE).voices
-            val maleVoices = kokoroVoices.filter { it.name.startsWith("男") }
-            val femaleVoices = kokoroVoices.filter { it.name.startsWith("女") || it.name.startsWith("少") }
-            kokoroVoices.forEach { v ->
-                DropdownMenuItem(
-                    text = { Text(if (curVoice == v.id) "✓ 旁白：${v.name}" else "旁白：${v.name}") },
-                    onClick = {
-                        onDismiss()
-                        com.github.maplesukid.lreader.hearbook.session.HearBookSession.setVoice(
-                            curModel, v.id, curDialog, curDialogFemale
-                        )
-                    },
-                )
-            }
-            HorizontalDivider()
+        val dialogOptions = listOf(
+            com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF to "同旁白",
+            com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE_EMOTION to "凡尘男声",
+            com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE to "超文男声",
+            com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_FEMALE to "标贝女声",
+        )
+        dialogOptions.forEach { (dlgId, label) ->
+            val dlgModel = com.github.maplesukid.lreader.hearbook.audio.HearBookTts.dialogModelFor(dlgId)
+            val ready = dlgModel == null || TtsModelStorage.isModelReady(context, dlgModel)
+            val selected = curDialog == dlgId
             DropdownMenuItem(
-                text = { Text(if (curDialog < 0) "✓ 男声对白：关闭" else "男声对白：关闭") },
+                text = {
+                    Text(
+                        when {
+                            selected -> "✓ 男对白：$label"
+                            ready -> "男对白：$label"
+                            else -> "男对白：$label（未下载）"
+                        }
+                    )
+                },
+                enabled = ready,
                 onClick = {
                     onDismiss()
                     com.github.maplesukid.lreader.hearbook.session.HearBookSession.setVoice(
-                        curModel,
-                        curVoice,
-                        com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF,
-                        curDialogFemale,
+                        curModel, curVoice, dlgId, curDialogFemale
                     )
                 },
             )
-            maleVoices.forEach { v ->
-                DropdownMenuItem(
-                    text = { Text(if (curDialog == v.id) "✓ 男声对白：${v.name}" else "男声对白：${v.name}") },
-                    onClick = {
-                        onDismiss()
-                        com.github.maplesukid.lreader.hearbook.session.HearBookSession.setVoice(
-                            curModel, curVoice, v.id, curDialogFemale
-                        )
-                    },
-                )
-            }
-            HorizontalDivider()
+        }
+        HorizontalDivider()
+        dialogOptions.forEach { (dlgId, label) ->
+            val dlgModel = com.github.maplesukid.lreader.hearbook.audio.HearBookTts.dialogModelFor(dlgId)
+            val ready = dlgModel == null || TtsModelStorage.isModelReady(context, dlgModel)
+            val selected = curDialogFemale == dlgId
             DropdownMenuItem(
-                text = { Text(if (curDialogFemale < 0) "✓ 女声对白：关闭" else "女声对白：关闭") },
+                text = {
+                    Text(
+                        when {
+                            selected -> "✓ 女对白：$label"
+                            ready -> "女对白：$label"
+                            else -> "女对白：$label（未下载）"
+                        }
+                    )
+                },
+                enabled = ready,
                 onClick = {
                     onDismiss()
                     com.github.maplesukid.lreader.hearbook.session.HearBookSession.setVoice(
-                        curModel,
-                        curVoice,
-                        curDialog,
-                        com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF,
+                        curModel, curVoice, curDialog, dlgId
                     )
                 },
             )
-            femaleVoices.forEach { v ->
-                DropdownMenuItem(
-                    text = { Text(if (curDialogFemale == v.id) "✓ 女声对白：${v.name}" else "女声对白：${v.name}") },
-                    onClick = {
-                        onDismiss()
-                        com.github.maplesukid.lreader.hearbook.session.HearBookSession.setVoice(
-                            curModel, curVoice, curDialog, v.id
-                        )
-                    },
-                )
-            }
-        } else {
-            val dialogOptions = listOf(
-                com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_OFF to "对白：关闭（单音色）",
-                com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_FEMALE to "对白：标贝女声",
-                com.github.maplesukid.lreader.hearbook.audio.HearBookTts.DIALOG_VOICE_MALE to "对白：超文男声",
-            )
-            dialogOptions.forEach { (dlgId, label) ->
-                val dlgModel = com.github.maplesukid.lreader.hearbook.audio.HearBookTts.dialogModelFor(dlgId)
-                val ready = dlgModel == null || TtsModelStorage.isModelReady(context, dlgModel)
-                val selected = curDialog == dlgId
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            when {
-                                selected -> "✓ $label"
-                                ready -> label
-                                else -> "$label（未下载引擎）"
-                            }
-                        )
-                    },
-                    enabled = ready,
-                    onClick = {
-                        onDismiss()
-                        com.github.maplesukid.lreader.hearbook.session.HearBookSession.setVoice(curModel, curVoice, dlgId)
-                    },
-                )
-            }
         }
     }
 }

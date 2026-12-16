@@ -157,7 +157,7 @@ object TtsModelStorage {
 
     private fun cleanupLegacyDirs(context: Context) {
         val root = rootDir(context)
-        listOf("kokoro_v1_1", "xiaoya_female", "matcha_female", "wnj_male").forEach { old ->
+        listOf("kokoro_v1_1", "xiaoya_female", "matcha_female").forEach { old ->
             runCatching { File(root, old).deleteRecursively() }
         }
     }
@@ -284,29 +284,38 @@ object TtsModelStorage {
         bakerDictFile("dict/pos_dict/prob_trans.utf8", 80_000L, 124_159L),
     )
 
-    private fun kokoroFiles(): List<ModelFile> {
-        val repo = "csukuangfj/kokoro-int8-multi-lang-v1_1"
-        fun f(name: String, minB: Long, expB: Long) = ModelFile(
-            relPath = name,
-            hfRepo = repo,
-            hfPath = name,
-            minBytes = minB,
-            expectedBytes = expB,
-        )
+    private fun wnjMaleFiles(): List<ModelFile> {
+        val repo = "csukuangfj/vits-zh-hf-fanchen-wnj"
         return listOf(
-            f("model.int8.onnx", 100_000_000L, 114_000_000L),
-            f("voices.bin", 45_000_000L, 53_000_000L),
-            f("tokens.txt", 500L, 1_500L),
-            f("lexicon-zh.txt", 1_000_000L, 2_000_000L),
-            f("lexicon-us-en.txt", 3_000_000L, 4_500_000L),
-            f("date-zh.fst", 30_000L, 50_000L),
-            f("number-zh.fst", 30_000L, 50_000L),
-            f("phone-zh.fst", 30_000L, 50_000L),
+            ModelFile(
+                relPath = "vits-zh-hf-fanchen-wnj.onnx",
+                minBytes = 100_000_000L,
+                expectedBytes = 121_000_000L,
+                hfRepo = repo,
+            ),
+            ModelFile(
+                relPath = "tokens.txt",
+                minBytes = 300L,
+                expectedBytes = 1_500L,
+                hfRepo = repo,
+            ),
+            ModelFile(
+                relPath = "lexicon.txt",
+                minBytes = 1_000_000L,
+                expectedBytes = 2_000_000L,
+                hfRepo = repo,
+            ),
+            ModelFile(
+                relPath = "rule.fst",
+                minBytes = 10_000L,
+                expectedBytes = 50_000L,
+                hfRepo = repo,
+            ),
         )
     }
 
     private fun coreFilesFor(packId: String): List<ModelFile> = when (packId) {
-        TtsModels.MULTI_ROLE -> kokoroFiles()
+        TtsModels.MALE_EMOTION -> wnjMaleFiles()
         TtsModels.FEMALE_YOUNG -> bakerFiles()
         TtsModels.MALE_YOUNG -> piperZhFiles("zh_CN-chaowen-medium.onnx", HF_CHAOWEN_REPO)
         else -> emptyList()

@@ -378,7 +378,7 @@ internal fun ReaderProgressBar(
                             activeTrackColor = MaterialTheme.colorScheme.primary,
                             inactiveTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
                         ),
-                        modifier = Modifier.height(8.dp),
+                        modifier = Modifier.height(12.dp),
                     )
                 },
                 modifier = Modifier.weight(1f),

@@ -163,6 +163,7 @@ class HearBookViewModel(
     val voiceLabel: String get() = HearBookSession.voiceLabel
     fun anchorFor(chapter: Int): Int? = HearBookSession.anchorFor(chapter)
     fun voiceState(): Triple<String, Int, Int> = HearBookSession.voiceState()
+    fun dialogFemaleVoiceState(): Int = HearBookSession.dialogFemaleVoiceState()
     suspend fun systemVoices(): List<SystemTtsEngine.SysVoice> = HearBookSession.systemVoices()
     fun isCurrentModelMissing(): Boolean = HearBookSession.isCurrentModelMissing()
 
@@ -255,6 +256,8 @@ class HearBookViewModel(
     fun sleepAtChapterEnd() = HearBookSession.sleepAtChapterEnd()
     fun sleepAtGroupEnd(fromGroup: Int) = HearBookSession.sleepAtGroupEnd(fromGroup)
     fun setVoice(model: String, voice: Int, dialog: Int) = HearBookSession.setVoice(model, voice, dialog)
+    fun setVoice(model: String, voice: Int, dialog: Int, dialogFemale: Int) =
+        HearBookSession.setVoice(model, voice, dialog, dialogFemale)
     fun onAudioOptionChanged() = HearBookSession.onAudioOptionChanged()
     suspend fun quiesceAudioTasks() = HearBookSession.quiesceAudioTasks()
     fun clearAudioState() = HearBookSession.clearAudioState()

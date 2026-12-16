@@ -103,24 +103,21 @@ class HearBookTts(context: Context) {
         const val DIALOG_VOICE_OFF = -1
         const val DIALOG_VOICE_FEMALE = 1
         const val DIALOG_VOICE_MALE = 2
+        const val DIALOG_VOICE_MALE_EMOTION = 3
 
-        /** 对白音色 ID 映射到离线模型 ID；-1 表示关闭双音色 */
+        /** 对白音色 ID 映射到离线模型 ID；-1 表示关闭（同旁白） */
         fun dialogModelFor(dialogVoiceId: Int): String? = when (dialogVoiceId) {
             DIALOG_VOICE_FEMALE -> TtsModels.FEMALE_YOUNG
             DIALOG_VOICE_MALE -> TtsModels.MALE_YOUNG
+            DIALOG_VOICE_MALE_EMOTION -> TtsModels.MALE_EMOTION
             else -> null
         }
 
-        fun dialogVoiceLabel(dialogVoiceId: Int, modelId: String = ""): String {
-            if (dialogVoiceId < 0) return "关闭"
-            if (TtsModels.normalizeId(modelId) == TtsModels.MULTI_ROLE) {
-                return TtsModels.voiceName(TtsModels.MULTI_ROLE, dialogVoiceId)
-            }
-            return when (dialogVoiceId) {
-                DIALOG_VOICE_FEMALE -> "标贝女声"
-                DIALOG_VOICE_MALE -> "超文男声"
-                else -> "关闭"
-            }
+        fun dialogVoiceLabel(dialogVoiceId: Int, modelId: String = ""): String = when (dialogVoiceId) {
+            DIALOG_VOICE_FEMALE -> "标贝女声"
+            DIALOG_VOICE_MALE -> "超文男声"
+            DIALOG_VOICE_MALE_EMOTION -> "凡尘男声"
+            else -> "同旁白"
         }
 
         private val DIALOG_QUOTE_REGEX = Regex("""“[^”]+”|「[^」]+」|『[^』]+』|"[^"]+"""")
@@ -231,6 +228,7 @@ class HearBookTts(context: Context) {
     private val appContext = context.applicationContext
     private val sherpa: LocalTts = SherpaTtsEngine(appContext)
     private val dialogSherpa: LocalTts = SherpaTtsEngine(appContext)
+    private val femaleDialogSherpa: LocalTts = SherpaTtsEngine(appContext)
     private val system = SystemTtsEngine(appContext)
 
     private fun eng(): LocalTts = if (modelId == TtsModels.SYSTEM) system else sherpa
@@ -382,17 +380,11 @@ class HearBookTts(context: Context) {
         val tStart = SystemClock.elapsedRealtime()
         val model = modelId
         val voice = voiceId
-        val maleDlg = dialogVoiceId
-        val femaleDlg = dialogFemaleVoiceId
-        val isKokoroMulti = model == TtsModels.MULTI_ROLE && (
-            (maleDlg >= 0 && maleDlg != voice) || (femaleDlg >= 0 && femaleDlg != voice)
-        )
-        val dialogModel = if (isKokoroMulti) {
-            null
-        } else {
-            dialogModelFor(maleDlg)
-                ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
-        }
+        val maleDlgModel = dialogModelFor(dialogVoiceId)
+            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
+            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val hasMultiRole = maleDlgModel != null || femaleDlgModel != null
         val e = if (model == TtsModels.SYSTEM) system else sherpa
 
         if (pieces.isEmpty()) {
@@ -402,15 +394,18 @@ class HearBookTts(context: Context) {
             if (sentenceCount > 0) onSentenceStarts?.invoke(IntArray(sentenceCount))
             return 250
         }
-        if (dialogModel != null && dialogSherpa.state.value != EngineState.Ready) {
-            dialogSherpa.prepare(dialogModel)
+        if (maleDlgModel != null) {
+            dialogSherpa.prepare(maleDlgModel)
+        }
+        if (femaleDlgModel != null && femaleDlgModel != maleDlgModel) {
+            femaleDialogSherpa.prepare(femaleDlgModel)
         }
         val chunks = ArrayList<FloatArray>(pieces.size * 2)
         var samples = 0
         var previewPublished = false
         val rateHint = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
         val sentStartSamples = if (sentenceCount > 0) IntArray(sentenceCount) { -1 } else null
-        HearBookLog.info("合成", "开始 ${pieces.size} 段，model=$model voice=$voice dialog=${if (isKokoroMulti) "m=$maleDlg,f=$femaleDlg" else dialogModel ?: "off"}")
+        HearBookLog.info("合成", "开始 ${pieces.size} 段，model=$model male=${maleDlgModel ?: "same"} female=${femaleDlgModel ?: "same"}")
         for ((idx, seg) in pieces.withIndex()) {
             val si = pieceSentenceIndices.getOrNull(idx) ?: -1
             if (sentStartSamples != null && si in sentStartSamples.indices && sentStartSamples[si] < 0) {
@@ -419,7 +414,7 @@ class HearBookTts(context: Context) {
             val segChunks = ArrayList<FloatArray>(2)
             try {
                 val prevCtx = if (idx > 0) pieces[idx - 1] else ""
-                val spans = if (isKokoroMulti || dialogModel != null) {
+                val spans = if (hasMultiRole) {
                     splitDialogSpans(seg, prevCtx)
                 } else {
                     listOf(DialogSpan(seg, DialogRole.NARRATION))
@@ -429,24 +424,33 @@ class HearBookTts(context: Context) {
                 for (span in spans) {
                     val targetEngine: LocalTts
                     val targetRef: VoiceRef
-                    if (span.role != DialogRole.NARRATION && isKokoroMulti) {
-                        val sid = when (span.role) {
-                            DialogRole.FEMALE -> when {
-                                femaleDlg >= 0 -> femaleDlg
-                                maleDlg >= 0 -> maleDlg
-                                else -> voice
+                    when (span.role) {
+                        DialogRole.FEMALE -> {
+                            val chosenModel = femaleDlgModel ?: maleDlgModel
+                            if (chosenModel != null && chosenModel == femaleDlgModel && chosenModel != maleDlgModel && femaleDialogSherpa.state.value == EngineState.Ready) {
+                                targetEngine = femaleDialogSherpa
+                                targetRef = VoiceRef(chosenModel, 0)
+                            } else if (chosenModel != null && chosenModel == maleDlgModel && dialogSherpa.state.value == EngineState.Ready) {
+                                targetEngine = dialogSherpa
+                                targetRef = VoiceRef(chosenModel, 0)
+                            } else {
+                                targetEngine = e
+                                targetRef = VoiceRef(model, voice)
                             }
-                            DialogRole.MALE -> if (maleDlg >= 0) maleDlg else voice
-                            DialogRole.NARRATION -> voice
                         }
-                        targetEngine = e
-                        targetRef = VoiceRef(model, sid)
-                    } else if (span.role != DialogRole.NARRATION && dialogModel != null && dialogSherpa.state.value == EngineState.Ready) {
-                        targetEngine = dialogSherpa
-                        targetRef = VoiceRef(dialogModel, 0)
-                    } else {
-                        targetEngine = e
-                        targetRef = VoiceRef(model, voice)
+                        DialogRole.MALE -> {
+                            if (maleDlgModel != null && dialogSherpa.state.value == EngineState.Ready) {
+                                targetEngine = dialogSherpa
+                                targetRef = VoiceRef(maleDlgModel, 0)
+                            } else {
+                                targetEngine = e
+                                targetRef = VoiceRef(model, voice)
+                            }
+                        }
+                        DialogRole.NARRATION -> {
+                            targetEngine = e
+                            targetRef = VoiceRef(model, voice)
+                        }
                     }
                     val spanChunks = ArrayList<FloatArray>(2)
                     targetEngine.speak(span.text, targetRef) { pcm ->
@@ -532,17 +536,21 @@ class HearBookTts(context: Context) {
     fun cancel() {
         sherpa.cancel()
         dialogSherpa.cancel()
+        femaleDialogSherpa.cancel()
         system.cancel()
     }
 
     suspend fun close() {
         sherpa.cancel()
         dialogSherpa.cancel()
+        femaleDialogSherpa.cancel()
         system.cancel()
         runCatching { sherpa.release() }
             .onFailure { HearBookLog.warn("引擎", "释放本地引擎失败：${it.message}") }
         runCatching { dialogSherpa.release() }
-            .onFailure { HearBookLog.warn("引擎", "释放对白引擎失败：${it.message}") }
+            .onFailure { HearBookLog.warn("引擎", "释放男声对白引擎失败：${it.message}") }
+        runCatching { femaleDialogSherpa.release() }
+            .onFailure { HearBookLog.warn("引擎", "释放女声对白引擎失败：${it.message}") }
         runCatching { system.release() }
             .onFailure { HearBookLog.warn("引擎", "释放系统引擎失败：${it.message}") }
     }

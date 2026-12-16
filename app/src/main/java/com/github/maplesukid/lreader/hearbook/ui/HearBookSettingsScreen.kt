@@ -466,13 +466,17 @@ fun HearBookSettingsPane(
         )
     }
     if (showEngine) {
+        val (curModel, _, curDialogMale) = vm.voiceState()
+        val curDialogFemale = vm.dialogFemaleVoiceState()
         EnginePickDialog(
-            current = vm.voiceState().first,
-            onPick = { id ->
+            current = curModel,
+            currentDialogMale = curDialogMale,
+            currentDialogFemale = curDialogFemale,
+            onApply = { id, maleDlg, femaleDlg ->
                 scope.launch {
                     val firstVoice = if (id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
                     else com.github.maplesukid.tts.local.TtsModels.byId(id).voices.firstOrNull()?.id ?: 0
-                    vm.setVoice(id, firstVoice, -1)
+                    vm.setVoice(id, firstVoice, maleDlg, femaleDlg)
                     showEngine = false
                 }
             },
