@@ -47,8 +47,8 @@ class HearBookTts(context: Context) {
         /** 第一优先级：句末强标点，保证语气和节奏完整 */
         private const val STRONG_CUTS = "。！？；…!?;.\n"
 
-        /** 兜底分句标点：超长句退到逗号/顿号/冒号断开 */
-        private const val SOFT_CUTS = "，、,：:"
+        /** 兜底分句标点：超长句退到逗号/顿号断开（不在冒号处阻断引导语与对白） */
+        private const val SOFT_CUTS = "，、,"
 
         private val reDash = Regex("[—─━]{2,}|--+")
         private val reEllipsis = Regex("\\.{3,}|…+")
@@ -125,6 +125,22 @@ class HearBookTts(context: Context) {
         /** 兼容已有调用与单测的轻量转发 */
         internal fun splitDialogSpans(text: String, prevContext: String = ""): List<DialogSpan> =
             DialogScriptParser.splitSingleSentence(text, prevContext)
+
+        /**
+         * 喂给 TTS 推理前的角色衔接清洗：
+         * - 对白片段剥离首尾包裹引号（“”「」『』"），避免 VITS/Piper 把引号当停顿或未知符号导致双引号处卡顿；
+         * - 旁白引导语剥离末尾孤立冒号（：/:），让“陈平安笑道：”平滑衔接到下一段对白。
+         */
+        internal fun cleanSegmentForSpeak(seg: String, role: DialogRole): String {
+            val trimmed = seg.trim()
+            if (trimmed.isEmpty()) return ""
+            val cleaned = if (role != DialogRole.NARRATION) {
+                trimmed.trim('“', '”', '「', '」', '『', '』', '"', '\'').trim()
+            } else {
+                trimmed.trimEnd('：', ':').trim()
+            }
+            return cleaned.ifEmpty { trimmed }
+        }
 
         /**
          * 线性重采样：将不同引擎原生采样率（如 16kHz 凡尘男声与 22.05kHz 超文/标贝）统一到输出采样率，
@@ -418,7 +434,8 @@ class HearBookTts(context: Context) {
                         targetRef = VoiceRef(model, voice)
                     }
                 }
-                targetEngine.speak(seg, targetRef) { pcm ->
+                val speakSeg = cleanSegmentForSpeak(seg, piece.role)
+                targetEngine.speak(speakSeg, targetRef) { pcm ->
                     if (pcm.isNotEmpty()) segChunks.add(pcm)
                 }.onFailure { err ->
                     if (err == TtsError.Cancelled) throw CancellationException("合成已取消")
@@ -434,9 +451,10 @@ class HearBookTts(context: Context) {
                         }
                     }
                     if (hasMultiRole) normalizeChunkRms(segChunks)
-                    // 角色切换处插入 100ms 气口微停顿 + 首尾平滑淡入淡出
+                    // 角色切换停顿分级：旁白引导语进对白 55ms（紧凑不卡壳），对白结束或换人 100ms（自然换气）
                     if (lastRole != null && lastRole != piece.role && samples > 0) {
-                        val padCount = (rNow * 100 / 1000).coerceAtLeast(1)
+                        val switchPauseMs = if (lastRole == DialogRole.NARRATION) 55 else 100
+                        val padCount = (rNow * switchPauseMs / 1000).coerceAtLeast(1)
                         chunks.add(FloatArray(padCount))
                         samples += padCount
                     }

@@ -94,10 +94,10 @@ class DialogSplitTest {
     }
 
     @Test
-    fun consecutivePureQuotesAlternateSpeakers() {
+    fun consecutivePureQuotesAlternateWhenBothGendersInScene() {
         val pieces = DialogScriptParser.parseGroup(
             cleanedSentences = listOf(
-                "她笑道：“你来啦，等你好久了。”",
+                "他推门走进屋里，她笑道：“你来啦，等你好久了。”",
                 "“嗯，路上有点堵车。”",
                 "“那赶紧进来喝口热茶吧。”",
             ),
@@ -108,6 +108,74 @@ class DialogSplitTest {
         )
         val dialogRoles = pieces.filter { it.role != DialogRole.NARRATION }.map { it.role }
         assertEquals(listOf(DialogRole.FEMALE, DialogRole.MALE, DialogRole.FEMALE), dialogRoles)
+    }
+
+    @Test
+    fun twoMalesPureQuotesNeverFlipToFemale() {
+        val pieces = DialogScriptParser.parseGroup(
+            cleanedSentences = listOf(
+                "他冷哼一声：“今日你休想离开！”",
+                "“哼，就凭你也敢拦我？”",
+                "“少废话，看剑！”",
+            ),
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+            splitFn = { s, _ -> listOf(s) },
+        )
+        val dialogRoles = pieces.filter { it.role != DialogRole.NARRATION }.map { it.role }
+        assertEquals(listOf(DialogRole.MALE, DialogRole.MALE, DialogRole.MALE), dialogRoles)
+    }
+
+    @Test
+    fun chapterNameGenderMemoryResolvesSubsequentDialog() {
+        val pieces = DialogScriptParser.parseGroup(
+            cleanedSentences = listOf(
+                "少女苏婉儿缓步走来，目光清冷。",
+                "众人皆不敢出声。",
+                "苏婉儿道：“今日之事，到此为止。”",
+            ),
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+            splitFn = { s, _ -> listOf(s) },
+        )
+        val dialogRoles = pieces.filter { it.role != DialogRole.NARRATION }.map { it.role }
+        assertEquals(listOf(DialogRole.FEMALE), dialogRoles)
+    }
+
+    @Test
+    fun sceneResetClearsActiveRolesAfterNarration() {
+        val pieces = DialogScriptParser.parseGroup(
+            cleanedSentences = listOf(
+                "他与她并肩而立，她轻声道：“前面有埋伏。”",
+                "夜色渐深，山风呼啸。",
+                "远处传来一阵急促的马蹄声。",
+                "树林中忽然闪出两道黑影。",
+                "一名大汉喝道：“站住，什么人！”",
+                "“过路的，别挡道。”",
+            ),
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+            splitFn = { s, _ -> listOf(s) },
+        )
+        val dialogRoles = pieces.filter { it.role != DialogRole.NARRATION }.map { it.role }
+        assertEquals(listOf(DialogRole.FEMALE, DialogRole.MALE, DialogRole.MALE), dialogRoles)
+    }
+
+    @Test
+    fun cleanSegmentForSpeakStripsQuotesAndTrailingColon() {
+        assertEquals("今日天气真好。", HearBookTts.cleanSegmentForSpeak("“今日天气真好。”", DialogRole.MALE))
+        assertEquals("陈平安笑道", HearBookTts.cleanSegmentForSpeak("陈平安笑道：", DialogRole.NARRATION))
+    }
+
+    @Test
+    fun resamplePcmConverts16kTo22kAccurately() {
+        val src = FloatArray(1600) { i -> kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * i / 16000.0).toFloat() }
+        val dst = HearBookTts.resamplePcm(src, 16000, 22050)
+        assertEquals(2205, dst.size)
+        assertTrue(dst.maxOf { kotlin.math.abs(it) } in 0.9f..1.01f)
     }
 
     @Test

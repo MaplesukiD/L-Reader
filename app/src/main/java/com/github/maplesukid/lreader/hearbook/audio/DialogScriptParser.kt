@@ -32,6 +32,65 @@ internal object DialogScriptParser {
     private const val OPEN_QUOTES = "“「『\""
     private const val CLOSE_QUOTES = "”」』\""
 
+    private val FEMALE_TITLE_NAME_REGEX =
+        Regex("""(?:少女|姑娘|师姐|师妹|姐姐|妹妹|小姐|夫人|仙子|魔女|圣女|公主|女修)([\u4e00-\u9fff]{2,3})""")
+    private val MALE_TITLE_NAME_REGEX =
+        Regex("""(?:少年|大汉|老者|师兄|师弟|公子|少爷|青年|汉子|长老|男修)([\u4e00-\u9fff]{2,3})""")
+    private val NAME_WITH_PRONOUN_REGEX =
+        Regex("""^([\u4e00-\u9fff]{2,3})[^。！？“”「」]{0,14}(她|他)""")
+    private val MALE_PRONOUN_REGEX = Regex("""(?<!其)他""")
+    private val NAME_STOP_WORDS = setOf(
+        "说道", "笑道", "轻笑", "冷笑", "沉声", "低声", "开口", "问道", "答道", "微皱",
+        "转身", "点头", "摇头", "看向", "望向", "此时", "这时", "突然", "忽然", "已经",
+        "不由", "不禁", "还是", "只是", "可是", "没有", "不是", "什么", "怎么", "这样",
+        "那样", "众人", "大家", "两人", "二人", "三人", "几人", "自己", "心中", "眼里",
+        "脸上", "声音", "语气", "眉头", "眼神", "嘴角", "双手", "身体", "一时",
+    )
+
+    private fun isPlausibleName(candidate: String): Boolean {
+        if (candidate.length !in 2..3) return false
+        if (candidate in NAME_STOP_WORDS) return false
+        if (candidate.any { it in "的了是在有和与也都就不很太又再把被让给向从到对为以" }) return false
+        return true
+    }
+
+    private fun learnSceneAndNames(text: String, state: ParseState) {
+        for (m in FEMALE_TITLE_NAME_REGEX.findAll(text)) {
+            val name = m.groupValues[1]
+            if (isPlausibleName(name)) state.nameGender[name] = DialogRole.FEMALE
+        }
+        for (m in MALE_TITLE_NAME_REGEX.findAll(text)) {
+            val name = m.groupValues[1]
+            if (isPlausibleName(name)) state.nameGender[name] = DialogRole.MALE
+        }
+        NAME_WITH_PRONOUN_REGEX.find(text)?.let { m ->
+            val name = m.groupValues[1]
+            val pron = m.groupValues[2]
+            if (isPlausibleName(name)) {
+                state.nameGender[name] = if (pron == "她") DialogRole.FEMALE else DialogRole.MALE
+            }
+        }
+        if (FEMALE_CUE_REGEX.containsMatchIn(text)) state.activeSceneRoles.add(DialogRole.FEMALE)
+        if (MALE_CUE_REGEX.containsMatchIn(text)) state.activeSceneRoles.add(DialogRole.MALE)
+        // 同场判定不只依赖“她笑道/他沉声”这类动作线索：普通“她/他”也说明该性别在场
+        if ('她' in text) state.activeSceneRoles.add(DialogRole.FEMALE)
+        if (MALE_PRONOUN_REGEX.containsMatchIn(text)) state.activeSceneRoles.add(DialogRole.MALE)
+    }
+
+    private fun lookupNameRole(ctx: String, nameGender: Map<String, DialogRole>): DialogRole? {
+        if (nameGender.isEmpty() || ctx.isEmpty()) return null
+        var bestPos = -1
+        var bestRole: DialogRole? = null
+        for ((name, role) in nameGender) {
+            val idx = ctx.lastIndexOf(name)
+            if (idx > bestPos) {
+                bestPos = idx
+                bestRole = role
+            }
+        }
+        return bestRole
+    }
+
     private fun isFakeDialog(fullText: String, start: Int, endInclusive: Int): Boolean {
         val raw = fullText.substring(start, endInclusive + 1)
         val inner = if (raw.length >= 2) raw.substring(1, raw.length - 1).trim() else raw.trim()
@@ -49,7 +108,7 @@ internal object DialogScriptParser {
         fullText: String,
         quoteStart: Int,
         quoteEndInclusive: Int,
-        prevContext: String,
+        state: ParseState,
         lastDialogRole: DialogRole?,
         isPureLeadingQuote: Boolean,
         dualGender: Boolean,
@@ -71,11 +130,21 @@ internal object DialogScriptParser {
             return if (fDist < mDist) DialogRole.FEMALE else DialogRole.MALE
         }
 
-        // 连续纯引号对话（一问一答）：本句以引号开头且无本句主语线索，上一句刚以对话结束 -> 自然交替
-        if (dualGender && isPureLeadingQuote && lastDialogRole != null) {
+        // 章内人名性别记忆：无代词/称谓时，命中已记住的角色名直接切对应性别
+        lookupNameRole(localCtx, state.nameGender)?.let { return it }
+
+        // 连续纯引号对话：仅当当前场景明确同时存在男女角色时才允许自然交替，双男场景绝不误切女声
+        if (
+            dualGender &&
+            isPureLeadingQuote &&
+            lastDialogRole != null &&
+            DialogRole.MALE in state.activeSceneRoles &&
+            DialogRole.FEMALE in state.activeSceneRoles
+        ) {
             return if (lastDialogRole == DialogRole.FEMALE) DialogRole.MALE else DialogRole.FEMALE
         }
 
+        val prevContext = state.prevSentence
         if (prevContext.isNotEmpty()) {
             val prevTail = prevContext.takeLast(32)
             val fPrev = FEMALE_CUE_REGEX.findAll(prevTail).lastOrNull()
@@ -85,6 +154,7 @@ internal object DialogScriptParser {
             if (fPrev != null && mPrev != null) {
                 return if (fPrev.range.last > mPrev.range.last) DialogRole.FEMALE else DialogRole.MALE
             }
+            lookupNameRole(prevTail, state.nameGender)?.let { return it }
         }
         return DialogRole.MALE
     }
@@ -105,6 +175,9 @@ internal object DialogScriptParser {
         var openQuoteRole: DialogRole = DialogRole.MALE,
         var lastDialogRole: DialogRole? = null,
         var prevSentence: String = "",
+        val nameGender: MutableMap<String, DialogRole> = LinkedHashMap(),
+        val activeSceneRoles: MutableSet<DialogRole> = LinkedHashSet(),
+        var pureNarrationStreak: Int = 0,
     )
 
     private fun mergeAdjacent(raw: List<DialogSpan>): List<DialogSpan> {
@@ -128,6 +201,7 @@ internal object DialogScriptParser {
     ): List<DialogSpan> {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return emptyList()
+        learnSceneAndNames(trimmed, state)
 
         val rawSpans = ArrayList<DialogSpan>(4)
         var workText = trimmed
@@ -196,12 +270,13 @@ internal object DialogScriptParser {
                     fullText = workText,
                     quoteStart = m.range.first,
                     quoteEndInclusive = m.range.last,
-                    prevContext = state.prevSentence,
+                    state = state,
                     lastDialogRole = sentenceLastDialogRole ?: state.lastDialogRole,
                     isPureLeadingQuote = isPureLeading,
                     dualGender = dualGender,
                 )
                 rawSpans.add(DialogSpan(dlg, role))
+                state.activeSceneRoles.add(role)
                 sentenceLastDialogRole = role
                 if (m.range.last == workText.lastIndex) sentenceEndedWithDialog = true
             }
@@ -221,12 +296,13 @@ internal object DialogScriptParser {
                     fullText = workText,
                     quoteStart = unclosedAbs,
                     quoteEndInclusive = workText.lastIndex,
-                    prevContext = state.prevSentence,
+                    state = state,
                     lastDialogRole = sentenceLastDialogRole ?: state.lastDialogRole,
                     isPureLeadingQuote = isPureLeading,
                     dualGender = dualGender,
                 )
                 rawSpans.add(DialogSpan(openPart, role))
+                state.activeSceneRoles.add(role)
                 state.inQuote = true
                 state.openQuoteRole = role
                 sentenceLastDialogRole = role
@@ -238,10 +314,15 @@ internal object DialogScriptParser {
         }
 
         state.prevSentence = trimmed
-        state.lastDialogRole = if (sentenceEndedWithDialog || sentenceLastDialogRole != null) {
-            sentenceLastDialogRole
+        if (sentenceEndedWithDialog || sentenceLastDialogRole != null) {
+            state.lastDialogRole = sentenceLastDialogRole
+            state.pureNarrationStreak = 0
         } else {
-            null
+            state.lastDialogRole = null
+            state.pureNarrationStreak++
+            if (state.pureNarrationStreak >= 3) {
+                state.activeSceneRoles.clear()
+            }
         }
         return if (rawSpans.isEmpty()) listOf(DialogSpan(trimmed, DialogRole.NARRATION)) else mergeAdjacent(rawSpans)
     }

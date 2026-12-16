@@ -181,8 +181,8 @@ class SherpaTtsEngine(
                     dictDir = "",
                     noiseScale = 0.667f,
                     noiseScaleW = 0.8f,
-                    // 凡尘 VITS 原生语速偏快，拉长时长系数以与超文男声/标贝女声 1.0x 语速对齐
-                    lengthScale = 1.15f,
+                    // 凡尘 VITS 语速微调至 1.05f，兼顾利落度与超文/标贝对齐
+                    lengthScale = 1.05f,
                 ),
                 numThreads = threads,
                 debug = false,
