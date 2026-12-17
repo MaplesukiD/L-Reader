@@ -123,6 +123,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.produceState
@@ -156,6 +159,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
@@ -298,12 +302,11 @@ internal fun ReaderPane(
         fullscreen = fullscreen,
         nightMode = themeIdx == 2,
     )
-    // 滚动位置：rememberSaveable 跨旋转保留，listState 用它做初始位置；
-    // 流里每章前面多一个标题 item，新流长度 = 段数 + 1，上限按这个钳。
-    // 章节切换时 key 变化自动清零（进章定位会再按锚点滚到正确位置）。
-    // 不保存的话，旋转后列表从 0 开始，700ms 防抖一过还会把"读到第 0 段"写进进度。
-    var firstVisiblePara by rememberSaveable(bookId, reader.chapter) { mutableStateOf(0) }
-    var scrollItemFrac by remember(bookId, reader.chapter) { mutableStateOf(0f) }
+    // 滚动位置：rememberSaveable(bookId) 与 listState 同生命周期，切章时在 LaunchedEffect(reader.chapter) 显式复位。
+    // 禁止把 reader.chapter 放进 key：否则切章会新建 MutableState，而 LaunchedEffect(listState) 仍往旧状态写入，
+    // 导致新章 firstVisiblePara 永久卡在 0（页头章名不更新、抽屉「下一章」失效）。
+    var firstVisiblePara by rememberSaveable(bookId) { mutableStateOf(0) }
+    var scrollItemFrac by remember(bookId) { mutableStateOf(0f) }
     val paraCount =
         if (reader.paragraphs.isNotEmpty()) reader.paragraphs.size
         else if (reader.sentences.isNotEmpty()) 1
@@ -455,6 +458,10 @@ internal fun ReaderPane(
     /** 滚动模式的进度章号（分页仍用打开章） */
     val progressChapter = if (isPaged) reader.chapter else streamChapter
 
+    /** 章标题 item 下标，找不到返回 -1 */
+    fun streamTitleIndex(chapter: Int): Int =
+        streamItems.indexOfFirst { it is StreamItem.Title && it.chapter == chapter }
+
     /** (章, 段) → 流 item 下标，找不到返回 -1 */
     fun streamItemIndex(chapter: Int, paraIdx: Int): Int =
         streamItems.indexOfFirst { it is StreamItem.Para && it.chapter == chapter && it.paraIdx == paraIdx }
@@ -502,7 +509,7 @@ internal fun ReaderPane(
         }
     }
 
-    /** 把上一章接进流头；前面加了若干 item，滚回原位置保持视觉不动 */
+    /** 把上一章接进流头；等 Compose 完成重组后再按原像素偏移补偿，避免进章碰上方误跳上一章开头 */
     fun loadPrevIntoStream(fromItem: Int) {
         if (loadingStream || isPaged) return
         val prev = (stream.firstOrNull()?.chapter ?: reader.chapter) - 1
@@ -516,11 +523,19 @@ internal fun ReaderPane(
                 if ((stream.firstOrNull()?.chapter ?: reader.chapter) - 1 == prev &&
                     stream.none { it.chapter == prev }
                 ) {
+                    val curIndex = listState.firstVisibleItemIndex
+                    val curOffset = listState.firstVisibleItemScrollOffset
                     val added = sc.paras.size + 1
+                    val expectedTotal = streamItems.size + added
                     stream = listOf(sc) + stream
                     try {
                         autoScrolling = true
-                        runCatching { listState.scrollToItem((fromItem + added).coerceAtLeast(0)) }
+                        // 等待 LazyColumn 完成新列表测量后再补偿滚动位置，否则会落回新流 index=0（上一章开头）
+                        snapshotFlow { listState.layoutInfo.totalItemsCount }
+                            .first { it >= expectedTotal }
+                        val targetIdx = (curIndex + added).coerceAtLeast(0)
+                        runCatching { listState.scrollToItem(targetIdx, curOffset) }
+                        firstVisiblePara = targetIdx
                     } finally {
                         autoScrolling = false
                     }
@@ -712,17 +727,30 @@ internal fun ReaderPane(
         val target = saved.coerceIn(0, (reader.sentences.size - 1).coerceAtLeast(0))
         try {
             autoScrolling = true
-            val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
-            else listOf(0 until reader.sentences.size)
-            val pi = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
-            val idx = streamItemIndex(reader.chapter, pi).takeIf { it >= 0 } ?: (pi + 1)
+            val idx = if (target <= 0) {
+                // 章首（含上下章切换）必须定位到本章标题 item，让章节主标题完整露出来
+                streamTitleIndex(reader.chapter).takeIf { it >= 0 } ?: 0
+            } else {
+                val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+                else listOf(0 until reader.sentences.size)
+                val pi = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
+                streamItemIndex(reader.chapter, pi).takeIf { it >= 0 } ?: (pi + 1)
+            }
             listState.scrollToItem(idx)
+            firstVisiblePara = idx
+            scrollItemFrac = 0f
         } catch (_: Throwable) {
         } finally {
             autoScrolling = false
         }
         lastCentered = -1
-        if (isListeningHere) followOk = true
+        if (isListeningHere && play.chapter == reader.chapter) {
+            followOk = true
+        } else if (hearMode && play.playing && play.chapter >= 0 && play.chapter != reader.chapter) {
+            // 播音中通过目录/搜索等跳到其他章：刷新计时并关闭跟读，保证完整给足 3 秒浏览窗口，绝不 150ms 瞬拉回去
+            lastUserScrollAt = SystemClock.elapsedRealtime()
+            followOk = false
+        }
     }
 
     // 切换阅读方式（滚动 ⇄ 分页 ↔ 听书）时，把位置带到当前那一句
@@ -733,14 +761,20 @@ internal fun ReaderPane(
             else -> progress.textProgress(bookId)
                 ?.takeIf { it.first == reader.chapter }?.second ?: return@LaunchedEffect
         }
-        val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
-        else listOf(0 until reader.sentences.size)
-        val pi = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
-        val idx = streamItemIndex(reader.chapter, pi)
+        val idx = if (target <= 0) {
+            streamTitleIndex(reader.chapter)
+        } else {
+            val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+            else listOf(0 until reader.sentences.size)
+            val pi = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
+            streamItemIndex(reader.chapter, pi)
+        }
         if (idx >= 0) {
             try {
                 autoScrolling = true
                 listState.scrollToItem(idx)
+                firstVisiblePara = idx
+                scrollItemFrac = 0f
             } catch (_: Throwable) {
             } finally {
                 autoScrolling = false
@@ -770,7 +804,7 @@ internal fun ReaderPane(
 
     // 滚动状态只走 snapshotFlow：按视口上方 18% 探测线锚定当前可见章节及段内偏移，
     // 滑入新章立即更新页头章名并实时推进左下角页数统计
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, bookId) {
         snapshotFlow {
             val info = listState.layoutInfo
             val vh = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
@@ -795,7 +829,7 @@ internal fun ReaderPane(
     // 听书跟读（分页模式自动翻页）：用户一手动翻页/滚动就关掉，
     // 避免用户往回翻页查看时被朗读进度拽回去
 
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, bookId) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
             if (scrolling && !autoScrolling) {
                 lastUserScrollAt = SystemClock.elapsedRealtime()
@@ -812,19 +846,13 @@ internal fun ReaderPane(
         }
     }
 
-    // 快滑到底了就把下一章接进来；滑到流头就把上一章接进来（只滚动模式）
+    // 快滑到底了就把下一章接进来（只滚动模式）；流头拼入上一章改为由顶部下拉 NestedScrollConnection 精确触发，
+    // 避免章首向下阅读或轻触顶部时误加载上一章
     LaunchedEffect(listState, stream.size, bookId, reader.chapter, isPaged) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .collect { last ->
                 if (isPaged || loadingStream) return@collect
                 if (last >= streamItems.size - 6) loadNextIntoStream()
-            }
-    }
-    LaunchedEffect(listState, stream.size, bookId, reader.chapter, isPaged) {
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .collect { first ->
-                if (isPaged || loadingStream) return@collect
-                if (first == 0) loadPrevIntoStream(first)
             }
     }
 
@@ -974,7 +1002,7 @@ internal fun ReaderPane(
         vm.bumpPageCount()
     }
     // 页头标题：跟随当前可见章（滚动模式下可能已经滚进下一章）
-    val headerTitle = remember(reader.chapter, streamChapter, reader.title, streamData, bookMeta, catalog) {
+    val headerTitle = remember(isPaged, reader.chapter, streamChapter, reader.title, streamData, bookMeta, catalog) {
         val curCh = if (isPaged) reader.chapter else streamChapter
         catalog?.displayTitle(curCh) ?: if (isPaged) splitChapterTitle(reader.title)
         else {
@@ -987,16 +1015,17 @@ internal fun ReaderPane(
     // 页脚页码：只按字数估，滚动/分页都跟着当前位置走，不会再"不动"
     val footerPages = curPage to totalPage
 
-    // 播放中显式跳转（跨章或跨多组 seek）时立刻把画面同步到新播放位置，不等 3 秒回正倒计时
+    // 播放中显式跳转（跨章或跨多组 seek）时立刻把画面同步到新播放位置，不等 3 秒回正倒计时；
+    // 仅在真正 playing 时触发：切章 preparing 期间 BookOpener 正在异步加载正文，此时绝不能抢调 returnToPlayingReader 撞废 openGen
     var lastTrackedPlayCh by remember { mutableStateOf(play.chapter) }
     var lastTrackedPlayGroup by remember { mutableStateOf(play.curGroup) }
-    LaunchedEffect(play.chapter, play.curGroup, hearMode, play.playing, play.preparing) {
+    LaunchedEffect(play.chapter, play.curGroup, hearMode, play.playing) {
         val chChanged = play.chapter >= 0 && play.chapter != lastTrackedPlayCh
         val bigGroupJump = play.chapter == lastTrackedPlayCh &&
             kotlin.math.abs(play.curGroup - lastTrackedPlayGroup) > 1
         lastTrackedPlayCh = play.chapter
         lastTrackedPlayGroup = play.curGroup
-        if (!hearMode || (!play.playing && !play.preparing)) return@LaunchedEffect
+        if (!hearMode || !play.playing) return@LaunchedEffect
         if (chChanged || bigGroupJump) {
             lastUserScrollAt = 0L
             lastCentered = -1
@@ -1031,7 +1060,7 @@ internal fun ReaderPane(
 
     LaunchedEffect(play.curGroup, playingSentence, playingHere, selectionActive, followOk, streamItems.size) {
         if (!playingHere || selectionActive || isPaged || !followOk) return@LaunchedEffect
-        if (SystemClock.elapsedRealtime() - lastUserScrollAt < 3000) return@LaunchedEffect
+        if (SystemClock.elapsedRealtime() - lastUserScrollAt < 3000L) return@LaunchedEffect
         val target = when {
             curSentence >= 0 -> curSentence
             curGroupRange != null -> curGroupRange.first
@@ -1045,15 +1074,15 @@ internal fun ReaderPane(
         if (idx >= 0) centerOnSentence(idx)
     }
 
-    // 手动滑走/翻走后超过 3 秒无操作：自动恢复跟读并回到正在播的那一章/那一句
-    LaunchedEffect(lastUserScrollAt, followOk, play.playing, play.chapter, reader.chapter, selectionActive, sheetOpen, showSearch) {
-        if (!hearMode || !play.playing || play.chapter < 0) return@LaunchedEffect
+    // 手动滑走/翻走/跳转后超过 3 秒无操作：自动恢复跟读并回到正在播的那一章/那一句（正在切章准备时不抢拉）
+    LaunchedEffect(lastUserScrollAt, followOk, play.playing, play.preparing, play.chapter, reader.chapter, selectionActive, sheetOpen, showSearch) {
+        if (!hearMode || !play.playing || play.preparing || play.chapter < 0) return@LaunchedEffect
         if (selectionActive || sheetOpen || showSearch) return@LaunchedEffect
         if (followOk && reader.chapter == play.chapter) return@LaunchedEffect
         val elapsed = SystemClock.elapsedRealtime() - lastUserScrollAt
         val waitMs = (3000L - elapsed).coerceAtLeast(150L)
         delay(waitMs)
-        if (!hearMode || !play.playing || selectionActive || sheetOpen || showSearch) return@LaunchedEffect
+        if (!hearMode || !play.playing || play.preparing || selectionActive || sheetOpen || showSearch) return@LaunchedEffect
         if (reader.chapter != play.chapter) {
             vm.returnToPlayingReader()
         } else {
@@ -1502,11 +1531,41 @@ internal fun ReaderPane(
                     ): Float = with(defaultFling) { performFling(initialVelocity * 0.82f) }
                 }
             }
+            val topPullThresholdPx = with(density) { 24.dp.toPx() }
+            val loadPrevNow = rememberUpdatedState(::loadPrevIntoStream)
+            val topPullPrevConnection = remember(listState, topPullThresholdPx) {
+                var pullAccum = 0f
+                object : NestedScrollConnection {
+                    override fun onPostScroll(
+                        consumed: androidx.compose.ui.geometry.Offset,
+                        available: androidx.compose.ui.geometry.Offset,
+                        source: NestedScrollSource,
+                    ): androidx.compose.ui.geometry.Offset {
+                        if (source == NestedScrollSource.UserInput &&
+                            available.y > 0f &&
+                            !autoScrolling &&
+                            !loadingStream &&
+                            listState.firstVisibleItemIndex == 0 &&
+                            listState.firstVisibleItemScrollOffset == 0
+                        ) {
+                            pullAccum += available.y
+                            if (pullAccum >= topPullThresholdPx) {
+                                pullAccum = 0f
+                                loadPrevNow.value(0)
+                            }
+                        } else if (consumed.y != 0f || available.y <= 0f) {
+                            pullAccum = 0f
+                        }
+                        return androidx.compose.ui.geometry.Offset.Zero
+                    }
+                }
+            }
             LazyColumn(
                 state = listState,
                 flingBehavior = readerFling,
                 modifier = Modifier
                     .fillMaxSize()
+                    .nestedScroll(topPullPrevConnection)
                     // 双指缩放字号：只在两指时吞事件，单指滚动不受影响
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -2040,6 +2099,8 @@ internal fun ReaderPane(
                         onBookScrubEnd = { frac ->
                             if (chapterChars.isNotEmpty()) {
                                 holdAnchor = true
+                                lastUserScrollAt = SystemClock.elapsedRealtime()
+                                followOk = false
                                 val (ch, off) = ReadingProgress.locateBookPosition(chapterChars, frac)
                                 paneScope.launch {
                                     if (ch == reader.chapter) {
