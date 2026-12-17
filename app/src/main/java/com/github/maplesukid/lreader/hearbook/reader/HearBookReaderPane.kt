@@ -987,6 +987,39 @@ internal fun ReaderPane(
     // 页脚页码：只按字数估，滚动/分页都跟着当前位置走，不会再"不动"
     val footerPages = curPage to totalPage
 
+    // 播放中显式跳转（跨章或跨多组 seek）时立刻把画面同步到新播放位置，不等 3 秒回正倒计时
+    var lastTrackedPlayCh by remember { mutableStateOf(play.chapter) }
+    var lastTrackedPlayGroup by remember { mutableStateOf(play.curGroup) }
+    LaunchedEffect(play.chapter, play.curGroup, hearMode, play.playing, play.preparing) {
+        val chChanged = play.chapter >= 0 && play.chapter != lastTrackedPlayCh
+        val bigGroupJump = play.chapter == lastTrackedPlayCh &&
+            kotlin.math.abs(play.curGroup - lastTrackedPlayGroup) > 1
+        lastTrackedPlayCh = play.chapter
+        lastTrackedPlayGroup = play.curGroup
+        if (!hearMode || (!play.playing && !play.preparing)) return@LaunchedEffect
+        if (chChanged || bigGroupJump) {
+            lastUserScrollAt = 0L
+            lastCentered = -1
+            followOk = true
+            if (play.chapter >= 0 && play.chapter != reader.chapter) {
+                vm.returnToPlayingReader()
+            } else if (!isPaged) {
+                val target = when {
+                    curSentence >= 0 -> curSentence
+                    curGroupRange != null -> curGroupRange.first
+                    else -> -1
+                }
+                if (target >= 0) {
+                    val ps = if (reader.paragraphs.isNotEmpty()) reader.paragraphs
+                    else listOf(0 until reader.sentences.size)
+                    val paraIdx = TxtParser.paragraphIndexOf(ps, target).let { if (it < 0) 0 else it }
+                    val idx = streamItemIndex(reader.chapter, paraIdx)
+                    if (idx >= 0) centerOnSentence(idx)
+                }
+            }
+        }
+    }
+
     // 跟读开关跟着播放状态走：没有近期手动滑走时立即跟读，刚手动滑过就等 3 秒回正倒计时
     LaunchedEffect(playingHere) {
         if (!playingHere) {
@@ -1402,25 +1435,11 @@ internal fun ReaderPane(
                     }
                 }
             } else {
-            val handleScrollTap: (Float, Float) -> Unit = { x, w ->
-                val frac = if (w > 0f) x / w else 0.5f
-                when {
-                    frac < READER_TAP_LEFT_FRAC -> paneScope.launch {
-                        val dist = if (viewportH > 0f) viewportH * 0.78f else 600f
-                        runCatching { listState.animateScrollBy(-dist) }
-                    }
-                    frac > READER_TAP_RIGHT_FRAC -> paneScope.launch {
-                        val dist = if (viewportH > 0f) viewportH * 0.78f else 600f
-                        runCatching { listState.animateScrollBy(dist) }
-                    }
-                    else -> sheetOpen = true
-                }
-            }
+            // 滚动模式仅靠上下滑动浏览内容，单击正文任意区域只呼出菜单，不触发翻屏滚动
             var scrollRootPos by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
             val scrollRootPosNow = rememberUpdatedState(scrollRootPos)
             val scrollStreamNow = rememberUpdatedState(stream)
             val scrollLongPressNow = rememberUpdatedState(::handleLongPress)
-            val handleScrollTapNow = rememberUpdatedState(handleScrollTap)
             Box(
                 Modifier
                     .weight(1f)
@@ -1432,11 +1451,11 @@ internal fun ReaderPane(
                         viewportW = sz.width.toFloat()
                         viewportH = sz.height.toFloat()
                     }
-                    // 统一点击与长按入口：正文、段间空隙、左右留白、文末空白全区域均可稳稳唤出选区或翻屏
+                    // 统一点击与长按入口：正文、段间空隙、左右留白、文末空白全区域均可稳稳唤出选区或菜单
                     .pointerInput(viewportH) {
                         detectTapGestures(
-                            onTap = { pos ->
-                                handleScrollTapNow.value(pos.x, size.width.toFloat())
+                            onTap = {
+                                sheetOpen = true
                             },
                             onLongPress = { pos ->
                                 val rootPt = scrollRootPosNow.value + pos

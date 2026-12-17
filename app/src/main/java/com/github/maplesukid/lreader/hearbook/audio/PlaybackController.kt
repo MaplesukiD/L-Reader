@@ -396,6 +396,24 @@ class PlaybackController(scope: CoroutineScope) {
         deps.reportStatus("正在播放")
     }
 
+    /** 仅同步待播起点（不触发合成与播放），用于阅读切听书时把待播位置对齐到当前视线 */
+    fun syncStandbyPosition(chapter: Int, group: Int, totalGroups: Int) {
+        val g = group.coerceAtLeast(0)
+        base = g
+        ready = g
+        pendingSeek = null
+        waitingNext = false
+        update {
+            it.copy(
+                chapter = chapter,
+                curGroup = g,
+                totalGroups = totalGroups,
+                readyGroups = 0,
+                phase = HearBookSession.PlaybackPhase.Paused,
+            )
+        }
+    }
+
     fun resume(deps: ControlDeps) {
         val ch = deps.curCh
         if (ch < 0) return

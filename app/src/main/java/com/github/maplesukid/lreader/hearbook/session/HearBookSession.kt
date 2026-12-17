@@ -867,15 +867,16 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             stopAll()
             _status.value = "纯阅读模式"
         } else {
-            val ch = curCh
-            if (ch >= 0 && _reader.value != null) {
+            // 仅切入听书模式并把待播起点对齐到当前阅读视线，不自动合成出声；等用户点播放或选句再发声
+            val r = _reader.value
+            val ch = r?.chapter ?: curCh
+            if (ch >= 0 && r != null) {
+                curCh = ch
                 val sent = reading.anchorFor(bookId, ch) ?: 0
-                val g = if (curRanges.isNotEmpty()) TxtParser.groupIndexOf(curRanges, sent) else 0
-                _status.value = "正在准备听书…"
-                open(ch, OpenIntent.Listen(autoPlayGroup = g))
-            } else {
-                _status.value = "听书模式已开"
+                val g = if (r.groups.isNotEmpty()) TxtParser.groupIndexOf(r.groups, sent) else 0
+                playback.syncStandbyPosition(ch, g, r.groups.size)
             }
+            _status.value = "听书模式已开"
         }
     }
 
