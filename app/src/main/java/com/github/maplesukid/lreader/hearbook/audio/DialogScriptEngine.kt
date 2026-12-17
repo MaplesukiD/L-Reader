@@ -1,5 +1,6 @@
 package com.github.maplesukid.lreader.hearbook.audio
 
+import com.github.maplesukid.lreader.core.data.HearBookLog
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.ScriptPiece
 import com.github.maplesukid.tts.local.OnnxDialogClassifier
@@ -27,8 +28,8 @@ internal interface DialogSpeakerPredictor {
  *   Stage 2 通用无监督整书角色性别表」两阶段解耦架构，实现高精确率女声判定与保守男声回退。
  */
 internal interface DialogScriptEngine {
-    /** 整章加载时的可选预处理钩子（规则引擎为空操作，ONNX 引擎用于构建整章上下文缓存与增量更新整书角色表） */
-    fun prepareChapter(chapterKey: String, allSentences: List<String>) {}
+    /** 整章加载时的可选预处理钩子（规则引擎为空操作，ONNX 引擎优先用原始章节文本保持完整引号与真实段落换行） */
+    fun prepareChapter(chapterKey: String, allSentences: List<String>, rawChapterText: String = "") {}
 
     /** 是否需要对整本书做一次性跨章角色表预热 */
     fun needsBookWarmup(bookId: String): Boolean = false
@@ -89,11 +90,16 @@ internal class OnnxDialogScriptEngine(
 ) : DialogScriptEngine {
 
     companion object {
-        /** 稳健甜点档：跨书验证集对话内 FEMALE 精确率 ~0.954，兼顾召回 */
-        const val DEFAULT_MARGIN_THRESHOLD = -4.0f
+        /** 跨书验证集甜点档（margin=-16.0：FEMALE P ~0.935，召回最高） */
+        const val DEFAULT_MARGIN_THRESHOLD = -16.0f
         const val DEFAULT_NARRATION_THRESHOLD = 0.50f
         const val MAX_SPAN_TOKENS = 6
         const val MAX_SPAN_CHARS = 6
+        private val COMPLETE_QUOTE_REGEX = Regex("“([^“”\\n]{2,400})”")
+        private val NON_WORD_REGEX = Regex("[^\\u4e00-\\u9fffA-Za-z0-9]+")
+
+        private fun normalizeMatchKey(text: String): String =
+            NON_WORD_REGEX.replace(text, "")
 
         /**
          * 从 Stage 1 SQuAD 2.0 原始 logits 解码最优合法说话人 Span 与 `margin = bestSpanLogit - clsLogit`。
@@ -159,9 +165,15 @@ internal class OnnxDialogScriptEngine(
         }
     }
 
+    private data class ResolvedQuote(
+        val matchKey: String,
+        val role: DialogRole?,
+    )
+
     private val lock = Any()
     private var cachedChapterKey: String? = null
     private var cachedChapterText: String = ""
+    private var cachedChapterQuotes: List<ResolvedQuote> = emptyList()
     private val quoteCache = HashMap<String, DialogRole>()
 
     private fun bookIdFromChapterKey(chapterKey: String): String =
@@ -187,16 +199,70 @@ internal class OnnxDialogScriptEngine(
         bookGenderStore.saveToFile(bookId, file)
     }
 
-    override fun prepareChapter(chapterKey: String, allSentences: List<String>) {
-        val joined = allSentences.joinToString("\n")
-        val bookId = bookIdFromChapterKey(chapterKey)
-        if (bookId.isNotEmpty() && joined.isNotBlank()) {
-            bookGenderStore.ingestChapter(bookId, chapterKey, joined)
-        }
+    override fun prepareChapter(chapterKey: String, allSentences: List<String>, rawChapterText: String) {
         synchronized(lock) {
             if (cachedChapterKey == chapterKey) return
+        }
+        // 严格对齐训练口径：优先使用原始章节文本（保留真实段落 \n 与完整跨句引号），避免切句插 \n 屏蔽后置归因
+        val sourceText = if (rawChapterText.isNotBlank()) rawChapterText else allSentences.joinToString("")
+        val cleanText = WordPieceTokenizer.normalizeQuotes(WordPieceTokenizer.sanitize(sourceText))
+        val bookId = bookIdFromChapterKey(chapterKey)
+        if (bookId.isNotEmpty() && cleanText.isNotBlank()) {
+            bookGenderStore.ingestChapter(bookId, chapterKey, cleanText)
+        }
+
+        val resolvedList = ArrayList<ResolvedQuote>()
+        var femaleCount = 0
+        var maleCount = 0
+        var narrCount = 0
+        var failCount = 0
+        for (m in COMPLETE_QUOTE_REGEX.findAll(cleanText)) {
+            val inner = m.groupValues[1]
+            if (inner.length < 2) continue
+            val qStart = m.range.first
+            val qEnd = m.range.last
+            // prevCtx 含开引号，quote 不含外层引号，nextCtx 含闭引号
+            val prevCtx = cleanText.substring((qStart - WordPieceTokenizer.MAX_PREV_CHARS).coerceAtLeast(0), qStart + 1)
+            val nextCtx = cleanText.substring(qEnd, (qEnd + 1 + WordPieceTokenizer.MAX_NEXT_CHARS).coerceAtMost(cleanText.length))
+            val pred = predictor.predict(prevCtx, inner, nextCtx)
+            val role = when {
+                pred == null -> {
+                    failCount++
+                    null
+                }
+                pred.narrationProb >= narrationThreshold -> {
+                    narrCount++
+                    DialogRole.NARRATION
+                }
+                !pred.speakerSpan.isNullOrBlank() && pred.spanMargin >= marginThreshold -> {
+                    val r = bookGenderStore.resolveSpeakerRole(
+                        bookId = bookId,
+                        rawSpan = pred.speakerSpan,
+                        contextText = pred.spanContextText,
+                        spanCharStart = pred.spanCharStart,
+                    )
+                    if (r == DialogRole.FEMALE) femaleCount++ else maleCount++
+                    r
+                }
+                else -> {
+                    maleCount++
+                    DialogRole.MALE
+                }
+            }
+            resolvedList.add(ResolvedQuote(matchKey = normalizeMatchKey(inner), role = role))
+        }
+
+        runCatching {
+            HearBookLog.info(
+                "对白",
+                "ONNX 整章解析 $chapterKey：完整引号 ${resolvedList.size} 句（女=$femaleCount 男=$maleCount 旁白=$narrCount 失败=$failCount）",
+            )
+        }
+
+        synchronized(lock) {
             cachedChapterKey = chapterKey
-            cachedChapterText = joined
+            cachedChapterText = cleanText
+            cachedChapterQuotes = resolvedList
             quoteCache.clear()
         }
     }
@@ -219,17 +285,61 @@ internal class OnnxDialogScriptEngine(
         )
         if (!multiRoleEnabled || basePieces.isEmpty()) return basePieces
 
-        val bookId = bookIdFromChapterKey(chapterKey)
-        val fullText = WordPieceTokenizer.normalizeQuotes(
-            WordPieceTokenizer.sanitize(
-                synchronized(lock) {
-                    if (cachedChapterKey == chapterKey && cachedChapterText.isNotEmpty()) {
-                        cachedChapterText
-                    } else {
-                        cleanedSentences.joinToString("\n")
+        val chapterQuotes = synchronized(lock) {
+            if (cachedChapterKey == chapterKey) cachedChapterQuotes else emptyList()
+        }
+
+        // 已通过 prepareChapter 在完整引号粒度完成 ONNX 整章推理：直接按完整引号映射回每个 TTS 切片
+        if (chapterQuotes.isNotEmpty()) {
+            var qCursor = 0
+            return basePieces.map { piece ->
+                val norm = WordPieceTokenizer.normalizeQuotes(WordPieceTokenizer.sanitize(piece.text)).trim()
+                val looksQuoted = piece.role != DialogRole.NARRATION ||
+                    (norm.isNotEmpty() && (norm.first() == '“' || norm.last() == '”'))
+                if (!looksQuoted) return@map piece
+
+                val fragKey = normalizeMatchKey(norm)
+                if (fragKey.isEmpty()) return@map piece
+
+                var matchedIdx = -1
+                for (i in qCursor until chapterQuotes.size) {
+                    val qKey = chapterQuotes[i].matchKey
+                    if (qKey.isNotEmpty() && (qKey.contains(fragKey) || fragKey.contains(qKey))) {
+                        matchedIdx = i
+                        break
                     }
                 }
-            )
+                if (matchedIdx < 0) {
+                    for (i in 0 until qCursor) {
+                        val qKey = chapterQuotes[i].matchKey
+                        if (qKey.isNotEmpty() && (qKey.contains(fragKey) || fragKey.contains(qKey))) {
+                            matchedIdx = i
+                            break
+                        }
+                    }
+                }
+                if (matchedIdx >= 0) {
+                    // 完整命中整章引号后推进游标，避免重复对白都映射到第一条；
+                    // 长引号被 TTS 再切段时只推进到当前引号，后续碎片仍能匹配同一引号。
+                    val qKey = chapterQuotes[matchedIdx].matchKey
+                    if (matchedIdx >= qCursor) {
+                        qCursor = if (fragKey.contains(qKey)) {
+                            matchedIdx + 1
+                        } else {
+                            matchedIdx
+                        }
+                    }
+                    val resolved = chapterQuotes[matchedIdx].role
+                    if (resolved != null) return@map piece.copy(role = resolved)
+                }
+                piece
+            }
+        }
+
+        // 兜底路径（未调用 prepareChapter 的单组直调场景）
+        val bookId = bookIdFromChapterKey(chapterKey)
+        val fullText = WordPieceTokenizer.normalizeQuotes(
+            WordPieceTokenizer.sanitize(cleanedSentences.joinToString(""))
         )
         if (bookId.isNotEmpty() && fullText.isNotBlank()) {
             bookGenderStore.ingestChapter(bookId, chapterKey, fullText)
@@ -246,7 +356,6 @@ internal class OnnxDialogScriptEngine(
                 searchCursor = (pos + sanitizedPiece.length).coerceAtMost(fullText.length)
             }
 
-            // 与训练口径严格对齐：quote 不含外层引号，prevCtx 含开引号，nextCtx 含闭引号
             val hasOpenQuote = sanitizedPiece.length >= 2 && sanitizedPiece.first() in "“「『\""
             val hasCloseQuote = sanitizedPiece.length >= 2 && sanitizedPiece.last() in "”」』\""
             val innerStartOffset = if (hasOpenQuote) 1 else 0

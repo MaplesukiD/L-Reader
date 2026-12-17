@@ -437,7 +437,7 @@ class GenerationScheduler(
 
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
             if (t.needsBookCharacterWarmup(bid)) {
-                val cacheFile = File(r.bookDir(bid), "character_gender_table_v1.tsv")
+                val cacheFile = File(r.bookDir(bid), "character_gender_table_v2.tsv")
                 if (!t.loadBookCharacterCache(bid, cacheFile) && warmupLaunchedBooks.add(bid)) {
                     val count = deps.chapterCount
                     val curContent = chapter.content
@@ -602,7 +602,7 @@ class GenerationScheduler(
                         File(File(r.bookDir(bid), ".jump_tmp"), "${ch}_${i}_P.wav")
                     } else null
                     val chKey = "$bid#$ch"
-                    t.prepareChapterScript(chKey, sentences)
+                    t.prepareChapterScript(chKey, sentences, rawChapterText = chapter.content)
                     val groupSents = range.map { sentences.getOrNull(it).orEmpty() }
                     t.synthesizeGroup(
                         groupSentences = groupSents,

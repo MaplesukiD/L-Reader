@@ -215,7 +215,7 @@ internal class BookCharacterGenderStore {
     companion object {
         private const val MAX_BOOKS = 6
         private const val FEMALE_RATIO_THRESHOLD = 0.85f
-        private const val CACHE_HEADER = "#lreader_char_gender_v1"
+        private const val CACHE_HEADER = "#lreader_char_gender_v2"
 
         /** 颜色/服饰/物品后缀保护（对齐 table_rules.md MODIFIER_AFTER）：紧跟这些字时不视为角色名 */
         internal const val COLOR_OR_ITEM_SUFFIXES = "色布衣裙袍衫服帽鞋袜巾帕带簪钗佩牌纸笔书扇杯碗盘盒袋包被帘帐光"
@@ -257,7 +257,7 @@ internal class BookCharacterGenderStore {
         private const val NAME_ATOM =
             """(?:(?:令狐|南宫|欧阳|慕容|上官|司徒|皇甫|诸葛|端木|独孤|东方|西门|轩辕|公孙|夏侯|百里|司马|长孙|宇文|尉迟|澹台|闻人|赫连|纳兰)[\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{2,3}?)"""
         private const val NAME_BOUNDARY =
-            """(?=[微轻冷突忽连缓静默看望转起走坐点摇笑道说问叹哼抬低皱盯松递拉抱搂冲朝向对听见闻觉想正已便就却也又还只刚才一不没被把从在于这那频的了着过，,。！？!?；;：:“”\s]|$)"""
+            """(?=[微轻冷淡沉声突忽连缓静默看望转起走坐点摇笑道说问叹哼抬低皱盯松递拉抱搂冲朝向对听见闻觉想正已便就却也又还只刚才一不没被把从在于这那频的了着过，,。！？!?；;：:“”\s]|$)"""
         private const val CLEAN_NAME_CHAR =
             """(?:(?![的了是在有和与也都就不很太又再把被让给向从到对为以着过看望见找问叫称])[\u4e00-\u9fff])"""
 
@@ -283,7 +283,7 @@ internal class BookCharacterGenderStore {
         // Rule 2: 严格紧邻下一分句主语代词绑定
         private val LEADING_SUBJECT_REGEX = Regex("""^($NAME_ATOM)$NAME_BOUNDARY""")
         private val ADJ_CLAUSE_PRONOUN_SUBJECT_REGEX = Regex(
-            """^(?:但|却|又|也|便|就|则|只见)?(她|他)[说道笑问喊冷轻叹点头摇抬低转看望起走坐微皱哼回哭怒骂想觉得正要连忙缓缓轻轻微微默默]"""
+            """^(?:但|却|又|也|便|就|则|只见|于是|然后|随后|接着|此时|这时|顿时|突然|忽然|随即|连忙|急忙|不禁|不由|忍不住|这才|终于|只是|悄悄|偷偷|暗暗)?(她|他)(?![的们])(?:也|又|便|却|还|都|正|刚|已经|已|立刻|马上|随即|顿时|微微|轻轻|缓缓|默默|不由|不禁|忍不住|连忙|急忙|淡淡|冷冷|轻声|低声|沉声|轻哼|冷笑|笑着|皱眉|点头|摇头|这才|终于|突然|忽然|继续|接着|一边|只是|悄悄|偷偷|暗暗)*[说道笑问喊冷淡沉轻叹点头摇抬低转看望起走坐微皱哼回哭怒骂想觉知听见垂柔温羞气急愣怔蹙撇抿眨咧捂颤咳冲扑抓扯拍摸捏递送拿掏开答继接]"""
         )
         private val OBJECT_PRONOUN_PREFIX_REGEX = Regex(
             """(?:对|向|朝|给|把|被|让|看|望|见|松开|递给|拉着|盯着|搂着|抱着|理|问|冲|冲着|对着)了?着?[他她]$"""

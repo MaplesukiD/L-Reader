@@ -269,6 +269,7 @@ class HearBookTts(context: Context) {
                     fallback = RuleDialogScriptEngine,
                 )
                 onnxActive = true
+                lastPreparedChapterKey = ""
                 return
             }
         }
@@ -276,11 +277,13 @@ class HearBookTts(context: Context) {
         onnxClassifier = null
         scriptEngine = RuleDialogScriptEngine
         onnxActive = false
+        lastPreparedChapterKey = ""
     }
 
     /** 切换剧本解析策略（默认规则引擎；下载 ONNX 小模型后可热切换为 OnnxDialogScriptEngine） */
     internal fun setScriptEngine(engine: DialogScriptEngine) {
         scriptEngine = engine
+        lastPreparedChapterKey = ""
     }
 
     private fun cleanSentence(raw: String, skip: Boolean = skipBrackets): String {
@@ -291,13 +294,14 @@ class HearBookTts(context: Context) {
     @Volatile
     private var lastPreparedChapterKey: String = ""
 
-    /** 整章加载后通知当前剧本引擎做可选预处理（与 synthesizeGroup 共用同一清洗口径，保证定位零丢失） */
-    fun prepareChapterScript(chapterKey: String, allSentences: List<String>) {
+    /** 整章加载后通知当前剧本引擎做可选预处理（优先传入原始章节文本，严格对齐训练时的完整引号与段落换行口径） */
+    fun prepareChapterScript(chapterKey: String, allSentences: List<String>, rawChapterText: String = "") {
         if (scriptEngine === RuleDialogScriptEngine) return
-        val cacheKey = "$chapterKey|$skipBrackets|${allSentences.size}"
+        if (dialogVoiceId == DIALOG_VOICE_OFF && dialogFemaleVoiceId == DIALOG_VOICE_OFF) return
+        val cacheKey = "$chapterKey|$skipBrackets|${allSentences.size}|${rawChapterText.length}"
         if (cacheKey == lastPreparedChapterKey) return
         val skip = skipBrackets
-        scriptEngine.prepareChapter(chapterKey, allSentences.map { cleanSentence(it, skip) })
+        scriptEngine.prepareChapter(chapterKey, allSentences.map { cleanSentence(it, skip) }, rawChapterText)
         lastPreparedChapterKey = cacheKey
     }
 

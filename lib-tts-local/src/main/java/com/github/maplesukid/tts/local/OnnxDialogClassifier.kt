@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.util.Log
 import kotlin.math.exp
 
 /**
@@ -42,6 +43,8 @@ class OnnxDialogClassifier(private val context: Context) {
                 }
                 env.createSession(DialogClassifierStorage.onnxFile(context).absolutePath, opts)
                     .also { session = it }
+            }.onFailure { e ->
+                Log.e("OnnxDialogClassifier", "createSession failed: ${e.message}", e)
             }.getOrNull()
         }
     }
@@ -109,6 +112,8 @@ class OnnxDialogClassifier(private val context: Context) {
                 runCatching { tType.close() }
                 runCatching { tSpanMask.close() }
             }
+        }.onFailure { e ->
+            Log.e("OnnxDialogClassifier", "predictSpan failed: ${e.message}", e)
         }.getOrNull()
     }
 
