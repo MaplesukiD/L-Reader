@@ -122,6 +122,9 @@ android {
         resources {
             excludes += ['META-INF/*']
         }
+        jniLibs {
+            pickFirsts += ['lib/**/libonnxruntime.so']
+        }
     }
 
     aaptOptions {

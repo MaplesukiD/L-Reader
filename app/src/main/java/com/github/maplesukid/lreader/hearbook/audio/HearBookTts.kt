@@ -6,8 +6,10 @@ import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRol
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogSpan
 import com.github.maplesukid.lreader.core.data.HearBookLog
 import com.github.maplesukid.lreader.core.data.TxtParser
+import com.github.maplesukid.tts.local.DialogClassifierStorage
 import com.github.maplesukid.tts.local.EngineState
 import com.github.maplesukid.tts.local.LocalTts
+import com.github.maplesukid.tts.local.OnnxDialogClassifier
 import com.github.maplesukid.tts.local.SherpaTtsEngine
 import com.github.maplesukid.tts.local.SystemTtsEngine
 import com.github.maplesukid.tts.local.TtsError
@@ -223,6 +225,65 @@ class HearBookTts(context: Context) {
     @Volatile
     private var loadFailedLogged = false
 
+    @Volatile
+    private var scriptEngine: DialogScriptEngine = RuleDialogScriptEngine
+
+    @Volatile
+    private var onnxClassifier: OnnxDialogClassifier? = null
+
+    @Volatile
+    private var onnxActive: Boolean = false
+
+    init {
+        refreshScriptEngine()
+    }
+
+    /** 按本地小模型就绪状态自动装配策略：已下载则切 OnnxDialogScriptEngine，否则走 RuleDialogScriptEngine */
+    fun refreshScriptEngine() {
+        val ready = DialogClassifierStorage.isReady(appContext)
+        if (ready == onnxActive) return
+        if (ready) {
+            val vocab = runCatching {
+                WordPieceTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext))
+            }.getOrNull()
+            if (vocab != null) {
+                val clf = OnnxDialogClassifier(appContext)
+                onnxClassifier = clf
+                scriptEngine = OnnxDialogScriptEngine(
+                    predictor = object : DialogQuotePredictor {
+                        override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogQuotePredictor.Prediction? {
+                            val enc = vocab.encode(prevCtx, quote, nextCtx)
+                            val out = clf.classify(enc.inputIds, enc.attentionMask, enc.tokenTypeIds) ?: return null
+                            val role = when (out.labelIndex) {
+                                0 -> DialogRole.MALE
+                                1 -> DialogRole.FEMALE
+                                else -> DialogRole.NARRATION
+                            }
+                            return DialogQuotePredictor.Prediction(role, out.confidence)
+                        }
+                    },
+                    fallback = RuleDialogScriptEngine,
+                )
+                onnxActive = true
+                return
+            }
+        }
+        onnxClassifier?.close()
+        onnxClassifier = null
+        scriptEngine = RuleDialogScriptEngine
+        onnxActive = false
+    }
+
+    /** 切换剧本解析策略（默认规则引擎；下载 ONNX 小模型后可热切换为 OnnxDialogScriptEngine） */
+    internal fun setScriptEngine(engine: DialogScriptEngine) {
+        scriptEngine = engine
+    }
+
+    /** 整章加载后通知当前剧本引擎做可选预处理（规则引擎为空操作，ONNX 引擎建立整章上下文缓存） */
+    fun prepareChapterScript(chapterKey: String, allSentences: List<String>) {
+        scriptEngine.prepareChapter(chapterKey, allSentences)
+    }
+
     /** 由 [HearBookSession] 在每次合成前同步当前设置 */
     fun configure(
         model: String,
@@ -238,6 +299,7 @@ class HearBookTts(context: Context) {
         dialogVoiceId = dialogVoice
         dialogFemaleVoiceId = dialogFemaleVoice
         skipBrackets = skip
+        refreshScriptEngine()
     }
 
     /** 优先用引擎真实采样率；引擎还没加载时退回模型目录常量 */
@@ -296,7 +358,8 @@ class HearBookTts(context: Context) {
             ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
         val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
             ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
-        val pieces = DialogScriptParser.parseGroup(
+        val pieces = scriptEngine.parseGroup(
+            chapterKey = "",
             cleanedSentences = listOf(speakText),
             maxSegChars = maxSeg,
             multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
@@ -332,7 +395,8 @@ class HearBookTts(context: Context) {
             val stripped = if (skip) TxtParser.stripBrackets(raw).ifEmpty { raw } else raw
             cleanForTts(stripped).ifEmpty { stripped }
         }
-        val pieces = DialogScriptParser.parseGroup(
+        val pieces = scriptEngine.parseGroup(
+            chapterKey = outFile.parentFile?.name.orEmpty(),
             cleanedSentences = cleanedList,
             maxSegChars = maxSeg,
             multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
@@ -543,6 +607,9 @@ class HearBookTts(context: Context) {
             .onFailure { HearBookLog.warn("引擎", "释放女声对白引擎失败：${it.message}") }
         runCatching { system.release() }
             .onFailure { HearBookLog.warn("引擎", "释放系统引擎失败：${it.message}") }
+        runCatching { onnxClassifier?.close() }
+        onnxClassifier = null
+        onnxActive = false
     }
 
     suspend fun systemVoices(): List<SystemTtsEngine.SysVoice> = system.voices()

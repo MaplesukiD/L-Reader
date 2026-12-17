@@ -28,6 +28,7 @@ android {
 
 dependencies {
     implementation(files("libs/sherpa-onnx.aar"))
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     api(libs.kotlinx.coroutines.core)
     api(libs.kotlin.result)
     testImplementation(libs.junit)

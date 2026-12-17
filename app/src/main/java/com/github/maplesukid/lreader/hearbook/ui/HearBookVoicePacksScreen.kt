@@ -20,6 +20,8 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
+import com.github.maplesukid.tts.local.DialogClassifierStorage
 import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
 import kotlinx.coroutines.Dispatchers
@@ -289,6 +292,110 @@ fun HearBookVoicePacksScreen() {
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 智能对白性别分类小模型（ONNX，可选按需下载）
+        item(key = "dialog_gender_onnx_card") {
+            var clfReady by remember(gen) { mutableStateOf(DialogClassifierStorage.isReady(context)) }
+            var clfDownloading by remember { mutableStateOf(false) }
+            var clfProgress by remember { mutableStateOf(0f) }
+            var clfError by remember { mutableStateOf<String?>(null) }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ),
+            ) {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "智能对白性别分类 · ONNX",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (clfReady) "已启用" else "未下载（默认规则）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (clfReady) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "按需下载端侧蒸馏小模型（ModelScope: ${DialogClassifierStorage.MODEL_REPO}），下载后自动切为整章级上下文 AI 分男女，未下载时保留规则引擎。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (clfDownloading) {
+                        LinearProgressIndicator(
+                            progress = { clfProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (clfError != null) {
+                        Text(
+                            clfError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (clfReady) {
+                            OutlinedButton(onClick = {}, enabled = false) { Text("已就绪") }
+                            TextButton(
+                                onClick = {
+                                    DialogClassifierStorage.delete(context)
+                                    clfReady = false
+                                    clfError = null
+                                },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("删除模型", color = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            Button(
+                                enabled = !clfDownloading,
+                                onClick = {
+                                    clfDownloading = true
+                                    clfProgress = 0f
+                                    clfError = null
+                                    scope.launch {
+                                        val res = DialogClassifierStorage.download(context.applicationContext) { p ->
+                                            clfProgress = p
+                                        }
+                                        clfDownloading = false
+                                        if (res.isSuccess) {
+                                            clfReady = DialogClassifierStorage.isReady(context)
+                                        } else {
+                                            clfError = res.exceptionOrNull()?.message ?: "下载失败"
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (clfDownloading) "下载中…" else "下载小模型")
                             }
                         }
                     }
