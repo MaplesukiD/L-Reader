@@ -15,7 +15,10 @@ import kotlin.math.exp
  *   - start_logits（[1, seqLen]）：说话人 Span 起始 logit（索引 0=[CLS] 代表隐式无说话人）
  *   - end_logits（[1, seqLen]）：说话人 Span 结束 logit
  */
-class OnnxDialogClassifier(private val context: Context) {
+class OnnxDialogClassifier(
+    private val context: Context,
+    private val onError: ((String) -> Unit)? = null,
+) {
 
     data class SpanOutput(
         val narrationProb: Float,
@@ -25,6 +28,17 @@ class OnnxDialogClassifier(private val context: Context) {
 
     private val lock = Any()
     private var session: OrtSession? = null
+    @Volatile
+    private var lastErrorMsg: String? = null
+
+    private fun reportError(stage: String, e: Throwable) {
+        val msg = "$stage: ${e.javaClass.simpleName}: ${e.message ?: "no message"}"
+        Log.e("OnnxDialogClassifier", msg, e)
+        if (msg != lastErrorMsg) {
+            lastErrorMsg = msg
+            onError?.invoke(msg)
+        }
+    }
 
     private fun ensureSession(): OrtSession? {
         synchronized(lock) {
@@ -44,7 +58,7 @@ class OnnxDialogClassifier(private val context: Context) {
                 env.createSession(DialogClassifierStorage.onnxFile(context).absolutePath, opts)
                     .also { session = it }
             }.onFailure { e ->
-                Log.e("OnnxDialogClassifier", "createSession failed: ${e.message}", e)
+                reportError("createSession", e)
             }.getOrNull()
         }
     }
@@ -113,7 +127,7 @@ class OnnxDialogClassifier(private val context: Context) {
                 runCatching { tSpanMask.close() }
             }
         }.onFailure { e ->
-            Log.e("OnnxDialogClassifier", "predictSpan failed: ${e.message}", e)
+            reportError("predictSpan", e)
         }.getOrNull()
     }
 

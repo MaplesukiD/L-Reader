@@ -2,6 +2,7 @@ package com.github.maplesukid.lreader.hearbook.ui
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.github.maplesukid.lreader.core.data.AppLog
 import com.github.maplesukid.lreader.core.data.HearBookLog
 
@@ -117,24 +121,46 @@ fun HearBookLogScreen() {
             )
             TextButton(
                 onClick = {
-                    val body = "===== 听书日志（最近 ${shown.size} 行）=====\n" +
-                        shown.take(1000).reversed().joinToString("\n")
-                    runCatching {
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "听书日志")
-                            putExtra(Intent.EXTRA_TEXT, body)
+                    val snapshot = shown.reversed()
+                    val levelTag = if (onlyError) "error" else "info"
+                    scope.launch {
+                        val exported = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val dir = File(ctx.cacheDir, "export_logs").apply { mkdirs() }
+                                // 清理过旧导出文件，避免缓存膨胀
+                                dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(10)?.forEach { it.delete() }
+                                val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                                val file = File(dir, "lreader_log_${levelTag}_$ts.txt")
+                                val header = "===== L-Reader ${levelTag.uppercase(Locale.US)} 日志（共 ${snapshot.size} 行）=====\n"
+                                file.writeText(header + snapshot.joinToString("\n") + "\n", Charsets.UTF_8)
+                                file
+                            }.getOrNull()
                         }
-                        ctx.startActivity(
-                            Intent.createChooser(send, "分享日志").apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (exported == null) {
+                            Toast.makeText(ctx, "导出日志文件失败", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        runCatching {
+                            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", exported)
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, exported.name)
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
-                        )
+                            ctx.startActivity(
+                                Intent.createChooser(send, "导出日志 (${exported.name})").apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        }.onFailure {
+                            Toast.makeText(ctx, "调起系统分享失败：${it.message}", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 enabled = shown.isNotEmpty()
             ) {
-                Text("分享")
+                Text("导出")
             }
             val canClear = if (onlyError) errorCount > 0 else normalCount > 0
             TextButton(

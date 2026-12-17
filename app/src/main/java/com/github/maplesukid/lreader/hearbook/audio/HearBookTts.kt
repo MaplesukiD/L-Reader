@@ -247,7 +247,9 @@ class HearBookTts(context: Context) {
                 WordPieceTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext))
             }.getOrNull()
             if (vocab != null) {
-                val clf = OnnxDialogClassifier(appContext)
+                val clf = OnnxDialogClassifier(appContext) { err ->
+                    HearBookLog.error("ONNX", err)
+                }
                 onnxClassifier = clf
                 scriptEngine = OnnxDialogScriptEngine(
                     predictor = object : DialogSpeakerPredictor {
