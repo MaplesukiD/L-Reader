@@ -433,6 +433,26 @@ class GenerationScheduler(
             }
 
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
+            if (t.needsBookCharacterWarmup(bid)) {
+                val count = deps.chapterCount
+                if (count > 0) {
+                    val indices = LinkedHashSet<Int>(24)
+                    for (idx in 0 until minOf(count, 15)) indices.add(idx)
+                    for (idx in (ch - 4).coerceAtLeast(0)..minOf(ch + 4, count - 1)) indices.add(idx)
+                    val warmupChapters = ArrayList<Pair<String, String>>(indices.size)
+                    for (idx in indices) {
+                        val content = if (idx == ch) {
+                            chapter.content
+                        } else {
+                            runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
+                        }
+                        if (!content.isNullOrBlank()) {
+                            warmupChapters.add("$bid#$idx" to content)
+                        }
+                    }
+                    t.warmupBookCharacters(bid, warmupChapters)
+                }
+            }
             val metas = mutableListOf<GroupMeta>()
             var haveAudio = 0
             val chapterT0 = SystemClock.elapsedRealtime()
@@ -569,6 +589,8 @@ class GenerationScheduler(
                     val previewFile = if (needFastPreview) {
                         File(File(r.bookDir(bid), ".jump_tmp"), "${ch}_${i}_P.wav")
                     } else null
+                    val chKey = "$bid#$ch"
+                    t.prepareChapterScript(chKey, sentences)
                     val groupSents = range.map { sentences.getOrNull(it).orEmpty() }
                     t.synthesizeGroup(
                         groupSentences = groupSents,
@@ -585,6 +607,7 @@ class GenerationScheduler(
                                 playback.sampledStarts = playback.sampledStarts + (i to starts)
                             }
                         },
+                        chapterKey = chKey,
                     )
                 }
                 val file = if (exists) resolved else r.resolvedGroupFile(bid, ch, i, bucket)

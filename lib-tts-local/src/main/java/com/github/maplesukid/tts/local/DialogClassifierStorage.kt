@@ -16,7 +16,8 @@ object DialogClassifierStorage {
 
     const val MODEL_REPO = "MaplesukiD/lreader-dialog-gender-onnx"
     private const val DIR_NAME = "dialog_gender_onnx"
-    const val ONNX_FILE = "dialog_gender_int8.onnx"
+    const val ONNX_FILE = "stage1_span.int8.onnx"
+    private const val LEGACY_ONNX_FILE = "dialog_gender_int8.onnx"
     const val VOCAB_FILE = "vocab.txt"
 
     private const val MS_BASE = "https://modelscope.cn/models/$MODEL_REPO/resolve/master"
@@ -45,6 +46,7 @@ object DialogClassifierStorage {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = modelDir(context).apply { mkdirs() }
+            runCatching { File(dir, LEGACY_ONNX_FILE).delete() }
             val files = listOf(VOCAB_FILE, ONNX_FILE)
             files.forEachIndexed { idx, name ->
                 val target = File(dir, name)

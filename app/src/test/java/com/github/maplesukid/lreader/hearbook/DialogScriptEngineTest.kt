@@ -1,19 +1,25 @@
 package com.github.maplesukid.lreader.hearbook
 
-import com.github.maplesukid.lreader.hearbook.audio.DialogQuotePredictor
+import com.github.maplesukid.lreader.hearbook.audio.BookCharacterGenderStore
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
+import com.github.maplesukid.lreader.hearbook.audio.DialogSpeakerPredictor
 import com.github.maplesukid.lreader.hearbook.audio.OnnxDialogScriptEngine
 import com.github.maplesukid.lreader.hearbook.audio.RuleDialogScriptEngine
 import com.github.maplesukid.lreader.hearbook.audio.WordPieceTokenizer
+import com.github.maplesukid.tts.local.OnnxDialogClassifier
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DialogScriptEngineTest {
 
     @Test
-    fun wordPieceTokenizerEncodesCjkAndAsciiWithSpecialTokens() {
+    fun wordPieceTokenizerEncodesStage1FormatWithQuoteTruncationAndSegmentTypes() {
         val vocab = mapOf(
+            "[unused1]" to 1,
+            "[unused2]" to 2,
             "[UNK]" to 100,
             "[CLS]" to 101,
             "[SEP]" to 102,
@@ -26,32 +32,197 @@ class DialogScriptEngineTest {
         )
         val tok = WordPieceTokenizer(vocab)
         val encoded = tok.encode(prevCtx = "她笑", quote = "你好okay", nextCtx = "笑")
-        // [CLS] 她 笑 [SEP] 你 好 ok ##ay [SEP] 笑 [SEP]
+        // [CLS] 她 笑 [unused1] 你 好 ok ##ay [unused2] 笑 [SEP]
         assertEquals(
-            listOf(101L, 200L, 201L, 102L, 202L, 203L, 204L, 205L, 102L, 201L, 102L),
+            listOf(101L, 200L, 201L, 1L, 202L, 203L, 204L, 205L, 2L, 201L, 102L),
             encoded.inputIds.toList(),
         )
         assertEquals(encoded.inputIds.size, encoded.attentionMask.size)
         assertEquals(encoded.inputIds.size, encoded.tokenTypeIds.size)
-        assertEquals(0L, encoded.tokenTypeIds[0])
-        assertEquals(1L, encoded.tokenTypeIds[4])
+        // 仅 [unused1] quote [unused2]（索引 3..8）的 token_type_ids 为 1，叙述区全为 0
+        assertEquals(
+            listOf(0L, 0L, 0L, 1L, 1L, 1L, 1L, 1L, 1L, 0L, 0L),
+            encoded.tokenTypeIds.toList(),
+        )
+        // span_mask：[CLS](0)、prev(1..2)、next 换行前(9) 为 1；引号区(3..8) 与 [SEP](10) 为 0
+        assertEquals(
+            listOf(1L, 1L, 1L, 0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L),
+            encoded.spanMask.toList(),
+        )
+        // 验证长对白头尾截断（前 32 + 后 16）与直角引号归一化
+        val longQuote = "甲".repeat(40) + "乙".repeat(20)
+        assertEquals("甲".repeat(32) + "乙".repeat(16), WordPieceTokenizer.truncateQuote(longQuote))
+        assertEquals("“你好”", WordPieceTokenizer.normalizeQuotes("「你好」"))
     }
 
     @Test
-    fun onnxEngineOverridesWhenConfidenceMeetsThresholdAndCachesByChapter() {
+    fun wordPieceTokenizerSanitizesControlCharsAndNonBmp() {
+        val cleaned = WordPieceTokenizer.sanitize("你好\r\n\u0000世界\uD83D\uDE00\t！")
+        assertEquals("你好\n世界\t！", cleaned)
+    }
+
+    @Test
+    fun wordPieceTokenizerMasksPreviousQuotesQuoteBodyAndNextParagraphAfterNewline() {
+        val vocab = mapOf(
+            "[unused1]" to 1,
+            "[unused2]" to 2,
+            "[UNK]" to 100,
+            "[CLS]" to 101,
+            "[SEP]" to 102,
+            "长" to 201,
+            "公" to 202,
+            "主" to 203,
+            "”" to 204,
+            "洛" to 205,
+            "道" to 206,
+            "“" to 207,
+            "好" to 208,
+            "笑" to 209,
+            "舒" to 210,
+            "月" to 211,
+        )
+        val tok = WordPieceTokenizer(vocab)
+        val encoded = tok.encode(
+            prevCtx = "长公主”洛道“",
+            quote = "好",
+            nextCtx = "”笑\n舒月",
+        )
+        // [CLS]=valid, "长公主”" 为残余历史引号内部=masked, "洛道"=valid, "“"=masked,
+        // [unused1] 好 [unused2]=masked, "”"=masked, "笑"=valid, "\n"后"舒月"=masked, [SEP]=masked
+        assertTrue(encoded.validSpanMask[0])
+        val idxLo = encoded.inputIds.indexOf(205L)
+        val idxGong = encoded.inputIds.indexOf(202L)
+        val idxXiao = encoded.inputIds.indexOf(209L)
+        val idxShu = encoded.inputIds.indexOf(210L)
+        assertTrue("合法叙述主语应允许选中", encoded.validSpanMask[idxLo])
+        assertFalse("历史引号内人物必须被屏蔽", encoded.validSpanMask[idxGong])
+        assertTrue("同段后置叙述应允许选中", encoded.validSpanMask[idxXiao])
+        assertFalse("nextCtx 首个换行后的下段人物必须物理屏蔽", encoded.validSpanMask[idxShu])
+        assertEquals("送入 ONNX 的 span_mask 在 next 换行前应为 1", 1L, encoded.spanMask[idxXiao])
+        assertEquals("送入 ONNX 的 span_mask 在 next 换行后必须为 0", 0L, encoded.spanMask[idxShu])
+    }
+
+    @Test
+    fun decodeBestSpanBlocksNextParagraphAndColorSuffix() {
+        val vocab = mapOf(
+            "[unused1]" to 1,
+            "[unused2]" to 2,
+            "[UNK]" to 100,
+            "[CLS]" to 101,
+            "[SEP]" to 102,
+            "月" to 201,
+            "白" to 202,
+            "色" to 203,
+            "时" to 204,
+            "雨" to 205,
+            "道" to 206,
+            "“" to 207,
+            "嗯" to 208,
+            "”" to 209,
+            "舒" to 210,
+        )
+        val tok = WordPieceTokenizer(vocab)
+        val encoded = tok.encode(
+            prevCtx = "月白色时雨道“",
+            quote = "嗯",
+            nextCtx = "”\n舒月",
+        )
+        val n = encoded.inputIds.size
+        val startLogits = FloatArray(n) { -5f }
+        val endLogits = FloatArray(n) { -5f }
+        // CLS logit = 0
+        startLogits[0] = 0f
+        endLogits[0] = 0f
+        // 给 nextCtx 换行后的“舒月”打超高分，应被物理屏蔽
+        val idxShu = encoded.inputIds.indexOf(210L)
+        val idxYue2 = encoded.inputIds.lastIndexOf(201L)
+        startLogits[idxShu] = 20f
+        endLogits[idxYue2] = 20f
+        // 给“月白”（紧跟“色”）打更高合并分 16f（单字分仅 3f），应被颜色后缀保护跳过
+        val idxYue1 = encoded.inputIds.indexOf(201L)
+        val idxBai = encoded.inputIds.indexOf(202L)
+        startLogits[idxYue1] = 8f
+        endLogits[idxBai] = 8f
+        // 给真实主语“时雨”打 10f
+        val idxShi = encoded.inputIds.indexOf(204L)
+        val idxYu = encoded.inputIds.indexOf(205L)
+        startLogits[idxShi] = 5f
+        endLogits[idxYu] = 5f
+
+        val pred = OnnxDialogScriptEngine.decodeBestSpan(
+            encoded = encoded,
+            output = OnnxDialogClassifier.SpanOutput(
+                narrationProb = 0.05f,
+                startLogits = startLogits,
+                endLogits = endLogits,
+            ),
+        )
+        assertEquals("时雨", pred.speakerSpan)
+        assertEquals(10.0f, pred.spanMargin, 1e-4f)
+    }
+
+    @Test
+    fun bookGenderStoreAppliesUniversalTableBRulesAndSafeLookup() {
+        val store = BookCharacterGenderStore()
+        val chapterText = """
+            洛青舟这才松开了她，冷笑一声。
+            黎漠看着她的俏脸，微微皱眉。
+            少年洛青舟道：“老子才不怕！”
+            林清寒微微一笑，她轻声道：“本姑娘自有打算。”
+            洛青舟看向蓝烟，道：“姑娘，请留步。”
+            一块月白色的手帕掉在地上。
+        """.trimIndent()
+        store.ingestChapter(bookId = "book-1", chapterKey = "book-1#0", rawText = chapterText)
+
+        assertEquals("林清寒应由严格同句她+自称判女", DialogRole.FEMALE, store.lookupRole("book-1", "林清寒"))
+        assertEquals("蓝烟应由宾语呼语规则判女", DialogRole.FEMALE, store.lookupRole("book-1", "蓝烟"))
+        assertEquals("洛青舟应由称谓与自称判男", DialogRole.MALE, store.lookupRole("book-1", "洛青舟"))
+        assertNull("黎漠看着她的俏脸绝不能给黎漠记女票", store.lookupRole("book-1", "黎漠"))
+        assertNull("月白色后缀保护下绝不能把月白记入角色表", store.lookupRole("book-1", "月白"))
+
+        // 安全查表验证：再加入同后缀女性角色“苏青舟”，验证截短 span="青舟" 绝不子串误命中
+        store.ingestChapter("book-1", "book-1#1", "少女苏青舟笑道：“本姑娘来了。”")
+        assertEquals(DialogRole.FEMALE, store.lookupRole("book-1", "苏青舟"))
+        assertEquals(
+            "截短 span 青舟在无前字时不得子串误命中苏青舟，应安全回退 MALE",
+            DialogRole.MALE,
+            store.resolveSpeakerRole("book-1", rawSpan = "青舟"),
+        )
+        assertEquals(
+            "截短 span 青舟向原文前补 1 字“洛”后精确命中洛青舟=MALE",
+            DialogRole.MALE,
+            store.resolveSpeakerRole("book-1", rawSpan = "青舟", contextText = "洛青舟道", spanCharStart = 1),
+        )
+        assertEquals(
+            "截短 span 青舟向原文前补 1 字“苏”后精确命中苏青舟=FEMALE",
+            DialogRole.FEMALE,
+            store.resolveSpeakerRole("book-1", rawSpan = "青舟", contextText = "苏青舟道", spanCharStart = 1),
+        )
+    }
+
+    @Test
+    fun onnxEngineResolvesFemaleViaBookTableAndCachesByChapter() {
+        val store = BookCharacterGenderStore()
         var calls = 0
-        val predictor = object : DialogQuotePredictor {
-            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogQuotePredictor.Prediction {
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction {
                 calls++
-                return DialogQuotePredictor.Prediction(DialogRole.FEMALE, 0.92f)
+                return DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.02f,
+                    speakerSpan = "林清寒",
+                    spanMargin = 6.5f,
+                    spanContextText = prevCtx,
+                    spanCharStart = prevCtx.indexOf("林清寒").coerceAtLeast(0),
+                )
             }
         }
-        val engine = OnnxDialogScriptEngine(predictor = predictor, confidenceThreshold = 0.75f)
+        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+        engine.warmupBook("bookA", listOf("bookA#0" to "少女林清寒微微一笑，她轻轻点头。"))
         val sentences = listOf("林清寒微微一笑：“今日便到此为止吧。”")
-        engine.prepareChapter("ch-1", sentences)
+        engine.prepareChapter("bookA#1", sentences)
 
-        val first = engine.parseGroup("ch-1", sentences, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
-        val second = engine.parseGroup("ch-1", sentences, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+        val first = engine.parseGroup("bookA#1", sentences, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+        val second = engine.parseGroup("bookA#1", sentences, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
 
         assertEquals(DialogRole.FEMALE, first.last().role)
         assertEquals(DialogRole.FEMALE, second.last().role)
@@ -59,20 +230,79 @@ class DialogScriptEngineTest {
     }
 
     @Test
-    fun onnxEngineFallsBackToRuleEngineWhenConfidenceTooLow() {
-        val lowConfPredictor = object : DialogQuotePredictor {
-            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogQuotePredictor.Prediction =
-                DialogQuotePredictor.Prediction(DialogRole.MALE, 0.52f)
+    fun onnxEngineHandlesMixedGenderObjectTrapLowMarginAndNarration() {
+        val store = BookCharacterGenderStore()
+        store.ingestChapter("bookB", "bookB#0", "少年洛青舟道：“老子不去。”")
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction = when {
+                "系统提示" in quote -> DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.88f,
+                    speakerSpan = "少女",
+                    spanMargin = 5.0f,
+                )
+                "郡主" in quote -> DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.05f,
+                    speakerSpan = "洛青舟",
+                    spanMargin = 7.2f,
+                    spanContextText = prevCtx,
+                    spanCharStart = prevCtx.indexOf("洛青舟").coerceAtLeast(0),
+                )
+                else -> DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.08f,
+                    speakerSpan = "少女",
+                    spanMargin = -8.5f, // 低于默认阈值 -4.0，必须安全回退 MALE
+                )
+            }
         }
         val engine = OnnxDialogScriptEngine(
-            predictor = lowConfPredictor,
-            fallback = RuleDialogScriptEngine,
-            confidenceThreshold = 0.75f,
+            predictor = predictor,
+            bookGenderStore = store,
+            marginThreshold = -4.0f,
+            narrationThreshold = 0.50f,
         )
-        val sentences = listOf("少女轻笑一声：“师兄，我们走吧。”")
-        val pieces = engine.parseGroup("ch-2", sentences, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
-        // 低置信度 0.52 < 0.75，必须保留规则引擎判定的 FEMALE
-        assertEquals(DialogRole.FEMALE, pieces.last().role)
+        val sentences = listOf(
+            "洛青舟这才松开了她，道：“郡主，睡了吗？”",
+            "少女轻声道：“这里很安静，师兄。”",
+            "眼前弹出光幕：“系统提示：任务已完成。”",
+        )
+        engine.prepareChapter("bookB#1", sentences)
+        val pieces = engine.parseGroup("bookB#1", sentences, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+
+        val q1 = pieces.first { "郡主" in it.text }
+        val q2 = pieces.first { "这里很安静" in it.text }
+        val q3 = pieces.first { "系统提示" in it.text }
+        assertEquals("男女同场宾语她+呼语郡主下，说话人洛青舟应稳判 MALE", DialogRole.MALE, q1.role)
+        assertEquals("低于 margin 阈值必须保守回退 MALE，防止误切女声", DialogRole.MALE, q2.role)
+        assertEquals("高旁白概率应降级为 NARRATION", DialogRole.NARRATION, q3.role)
+    }
+
+    @Test
+    fun onnxEngineDistinguishesDuplicateShortQuotesByContext() {
+        var calls = 0
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction {
+                calls++
+                assertEquals("好，我知道了。", quote)
+                assertTrue("prevCtx 应包含紧邻开引号", prevCtx.endsWith("“"))
+                assertTrue("nextCtx 应包含紧邻闭引号", nextCtx.startsWith("”"))
+                val span = if ("少女" in prevCtx) "少女" else "少年"
+                return DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.03f,
+                    speakerSpan = span,
+                    spanMargin = 6.0f,
+                )
+            }
+        }
+        val engine = OnnxDialogScriptEngine(predictor = predictor)
+        val sentences = listOf(
+            "少年点头道：“好，我知道了。”",
+            "少女微笑道：“好，我知道了。”",
+        )
+        engine.prepareChapter("bookC#0", sentences)
+        val pieces = engine.parseGroup("bookC#0", sentences, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+        val dialogRoles = pieces.filter { it.role != DialogRole.NARRATION }.map { it.role }
+        assertEquals(listOf(DialogRole.MALE, DialogRole.FEMALE), dialogRoles)
+        assertEquals("两条不同上下文的相同对白应分别推理", 2, calls)
     }
 
     @Test

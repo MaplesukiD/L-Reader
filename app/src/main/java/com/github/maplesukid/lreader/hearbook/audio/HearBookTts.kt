@@ -250,16 +250,20 @@ class HearBookTts(context: Context) {
                 val clf = OnnxDialogClassifier(appContext)
                 onnxClassifier = clf
                 scriptEngine = OnnxDialogScriptEngine(
-                    predictor = object : DialogQuotePredictor {
-                        override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogQuotePredictor.Prediction? {
+                    predictor = object : DialogSpeakerPredictor {
+                        override fun predict(
+                            prevCtx: String,
+                            quote: String,
+                            nextCtx: String,
+                        ): DialogSpeakerPredictor.Prediction? {
                             val enc = vocab.encode(prevCtx, quote, nextCtx)
-                            val out = clf.classify(enc.inputIds, enc.attentionMask, enc.tokenTypeIds) ?: return null
-                            val role = when (out.labelIndex) {
-                                0 -> DialogRole.MALE
-                                1 -> DialogRole.FEMALE
-                                else -> DialogRole.NARRATION
-                            }
-                            return DialogQuotePredictor.Prediction(role, out.confidence)
+                            val out = clf.predictSpan(
+                                inputIds = enc.inputIds,
+                                attentionMask = enc.attentionMask,
+                                tokenTypeIds = enc.tokenTypeIds,
+                                spanMask = enc.spanMask,
+                            ) ?: return null
+                            return OnnxDialogScriptEngine.decodeBestSpan(enc, out)
                         }
                     },
                     fallback = RuleDialogScriptEngine,
@@ -279,9 +283,26 @@ class HearBookTts(context: Context) {
         scriptEngine = engine
     }
 
-    /** 整章加载后通知当前剧本引擎做可选预处理（规则引擎为空操作，ONNX 引擎建立整章上下文缓存） */
+    private fun cleanSentence(raw: String, skip: Boolean = skipBrackets): String {
+        val stripped = if (skip) TxtParser.stripBrackets(raw).ifEmpty { raw } else raw
+        return cleanForTts(stripped).ifEmpty { stripped }
+    }
+
+    /** 整章加载后通知当前剧本引擎做可选预处理（与 synthesizeGroup 共用同一清洗口径，保证定位零丢失） */
     fun prepareChapterScript(chapterKey: String, allSentences: List<String>) {
-        scriptEngine.prepareChapter(chapterKey, allSentences)
+        if (scriptEngine === RuleDialogScriptEngine) return
+        val skip = skipBrackets
+        scriptEngine.prepareChapter(chapterKey, allSentences.map { cleanSentence(it, skip) })
+    }
+
+    /** 是否需要对整本书做一次性角色性别表预热（仅在 ONNX 两阶段引擎启用且该书未预热时返回 true） */
+    fun needsBookCharacterWarmup(bookId: String): Boolean =
+        scriptEngine !== RuleDialogScriptEngine && scriptEngine.needsBookWarmup(bookId)
+
+    /** 一次性预热整书角色性别表（按章去重，无副作用） */
+    fun warmupBookCharacters(bookId: String, chapters: List<Pair<String, String>>) {
+        if (scriptEngine === RuleDialogScriptEngine) return
+        scriptEngine.warmupBook(bookId, chapters)
     }
 
     /** 由 [HearBookSession] 在每次合成前同步当前设置 */
@@ -379,6 +400,7 @@ class HearBookTts(context: Context) {
         previewFile: File? = null,
         onPreviewReady: ((file: File, durMs: Int) -> Unit)? = null,
         onSentenceStarts: ((IntArray) -> Unit)? = null,
+        chapterKey: String = "",
     ): Int {
         if (!ensure()) {
             val err = if (isCurrentModelMissing()) TtsError.ModelMissing else TtsError.Load()
@@ -391,12 +413,9 @@ class HearBookTts(context: Context) {
             ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
         val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
             ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
-        val cleanedList = groupSentences.map { raw ->
-            val stripped = if (skip) TxtParser.stripBrackets(raw).ifEmpty { raw } else raw
-            cleanForTts(stripped).ifEmpty { stripped }
-        }
+        val cleanedList = groupSentences.map { cleanSentence(it, skip) }
         val pieces = scriptEngine.parseGroup(
-            chapterKey = outFile.parentFile?.name.orEmpty(),
+            chapterKey = chapterKey.ifEmpty { outFile.parentFile?.name.orEmpty() },
             cleanedSentences = cleanedList,
             maxSegChars = maxSeg,
             multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,

@@ -1,0 +1,343 @@
+package com.github.maplesukid.lreader.hearbook.audio
+
+import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
+
+/**
+ * 通用无监督整书级角色性别聚合表（表方案 B*，跨书通用，不含任何特定书名/人名先验）：
+ *
+ * 按书号 (`bookId`) 增量累积各章节的高精确率语法证据：
+ * 1. 显式性别称谓/同位语（无跨逗号误捕）；
+ * 2. 严格紧邻下一分句主语位 `她/他` 绑定（排除介词/及物动词宾语位）；
+ * 3. 主语绑定高纯度女性外貌/服饰描写词（排除所有格与视觉/接触动词前缀）；
+ * 4. 引号内强性别自称绑定显式说话人；
+ * 5. 宾语呼语线索（`对/向/看着 Y …道：“…姑娘/师姐/仙子，”` 把女性票记给宾语 Y）。
+ *
+ * 判定采用严格精度优先（方案 B*）：仅当 `maleVotes == 0 && strongFemaleVotes >= 1`
+ * 或 `totalFemaleVotes >= 2 && femaleRatio >= 0.85` 时才判为 [DialogRole.FEMALE]，
+ * 其余安全回退 [DialogRole.MALE]。
+ */
+internal class BookCharacterGenderStore {
+
+    internal data class GenderVotes(
+        var strongFemale: Int = 0,
+        var weakFemale: Int = 0,
+        var strongMale: Int = 0,
+    ) {
+        val totalFemale: Int get() = strongFemale + weakFemale
+
+        fun resolvedRole(): DialogRole? {
+            val f = totalFemale
+            val m = strongMale
+            if (f == 0 && m == 0) return null
+            if (m == 0 && strongFemale >= 1) return DialogRole.FEMALE
+            if (f >= 2 && f.toFloat() / (f + m).toFloat() >= FEMALE_RATIO_THRESHOLD) {
+                return DialogRole.FEMALE
+            }
+            return DialogRole.MALE
+        }
+    }
+
+    private class BookEntry {
+        val scannedChapters = HashSet<String>()
+        val votes = HashMap<String, GenderVotes>()
+        var warmedUp: Boolean = false
+    }
+
+    private val lock = Any()
+    private val books = LinkedHashMap<String, BookEntry>(MAX_BOOKS + 1, 0.75f, true)
+
+    fun needsWarmup(bookId: String): Boolean {
+        if (bookId.isBlank()) return false
+        synchronized(lock) {
+            return books[bookId]?.warmedUp != true
+        }
+    }
+
+    fun markWarmedUp(bookId: String) {
+        if (bookId.isBlank()) return
+        synchronized(lock) {
+            getOrCreateBookLocked(bookId).warmedUp = true
+        }
+    }
+
+    fun ingestChapter(bookId: String, chapterKey: String, rawText: String) {
+        if (bookId.isBlank() || rawText.isBlank()) return
+        synchronized(lock) {
+            val entry = getOrCreateBookLocked(bookId)
+            if (chapterKey.isNotEmpty() && !entry.scannedChapters.add(chapterKey)) return
+            scanTextInto(WordPieceTokenizer.normalizeQuotes(WordPieceTokenizer.sanitize(rawText)), entry.votes)
+        }
+    }
+
+    fun lookupRole(bookId: String, name: String): DialogRole? {
+        if (bookId.isBlank() || name.isBlank()) return null
+        synchronized(lock) {
+            return books[bookId]?.votes?.get(name)?.resolvedRole()
+        }
+    }
+
+    /**
+     * 安全解析 Stage 1 抽出的说话人 Span：
+     * - 严禁 `span in key` 子串查表（杜绝 `青舟` 误命中 `青舟大姐`）；
+     * - 仅允许直接代词/称谓判定、精确查表、以及向原文前补 1 汉字后的精确查表（如 `青舟` -> `洛青舟`）。
+     */
+    fun resolveSpeakerRole(
+        bookId: String,
+        rawSpan: String,
+        contextText: String = "",
+        spanCharStart: Int = -1,
+    ): DialogRole {
+        val span = rawSpan.trim()
+        if (span.isEmpty()) return DialogRole.MALE
+
+        if (span == "她") return DialogRole.FEMALE
+        if (span == "他") return DialogRole.MALE
+
+        // 显式性别称谓优先（如 少女 / 二小姐 / 紫霞仙子 / 少年 / 老者）
+        val isMaleTitle = DIRECT_MALE_TITLE_REGEX.containsMatchIn(span)
+        val isFemaleTitle = DIRECT_FEMALE_TITLE_REGEX.containsMatchIn(span)
+        if (isFemaleTitle && !isMaleTitle) return DialogRole.FEMALE
+        if (isMaleTitle && !isFemaleTitle) return DialogRole.MALE
+
+        // 1. 原文前补 1 汉字精确查表（修复 3 字名少框首字，如 "青舟" -> "洛青舟"）
+        if (span.length in 2..3 && spanCharStart > 0 && spanCharStart <= contextText.length) {
+            val prevCh = contextText[spanCharStart - 1]
+            if (isCjk(prevCh)) {
+                val extended = "$prevCh$span"
+                if (isPlausibleName(extended)) {
+                    lookupRole(bookId, extended)?.let { return it }
+                }
+            }
+        }
+
+        // 2. 精确查表
+        lookupRole(bookId, span)?.let { return it }
+
+        // 3. 安全称谓后缀剥离后再精确查表（不含性别词的一般后缀，如 峰主/长老/大人）
+        val stripped = NEUTRAL_TITLE_SUFFIX_REGEX.replace(span, "")
+        if (stripped.length in 2..4 && stripped != span) {
+            lookupRole(bookId, stripped)?.let { return it }
+        }
+
+        return DialogRole.MALE
+    }
+
+    private fun getOrCreateBookLocked(bookId: String): BookEntry {
+        val existing = books[bookId]
+        if (existing != null) return existing
+        if (books.size >= MAX_BOOKS) {
+            val eldestKey = books.keys.firstOrNull()
+            if (eldestKey != null) books.remove(eldestKey)
+        }
+        return BookEntry().also { books[bookId] = it }
+    }
+
+    companion object {
+        private const val MAX_BOOKS = 6
+        private const val FEMALE_RATIO_THRESHOLD = 0.85f
+
+        /** 颜色/服饰/物品后缀保护（对齐 table_rules.md MODIFIER_AFTER）：紧跟这些字时不视为角色名 */
+        internal const val COLOR_OR_ITEM_SUFFIXES = "色布衣裙袍衫服帽鞋袜巾帕带簪钗佩牌纸笔书扇杯碗盘盒袋包被帘帐光"
+
+        private val COMPOUND_SURNAMES = setOf(
+            "令狐", "南宫", "欧阳", "慕容", "上官", "司徒", "皇甫", "诸葛",
+            "端木", "独孤", "东方", "西门", "轩辕", "公孙", "夏侯", "百里",
+            "司马", "长孙", "宇文", "尉迟", "澹台", "闻人", "赫连", "纳兰",
+        )
+
+        private val NAME_STOP_WORDS = setOf(
+            "说道", "笑道", "轻笑", "冷笑", "沉声", "低声", "开口", "问道", "答道", "微皱",
+            "转身", "点头", "摇头", "看向", "望向", "此时", "这时", "突然", "忽然", "已经",
+            "不由", "不禁", "还是", "只是", "可是", "没有", "不是", "什么", "怎么", "这样",
+            "那样", "众人", "大家", "两人", "二人", "三人", "几人", "自己", "心中", "眼里",
+            "脸上", "声音", "语气", "眉头", "眼神", "嘴角", "双手", "身体", "一时", "一旁",
+            "随后", "随即", "接着", "同时", "连忙", "缓缓", "轻轻", "微微", "默默", "悄悄",
+            "少女", "女子", "姑娘", "女人", "女孩", "少年", "男子", "男人", "大汉", "老者",
+            "公子", "少爷", "小姐", "夫人", "仙子", "师姐", "师妹", "师兄", "师弟", "丫鬟",
+            "长老", "皇帝", "皇子", "王爷", "公主", "郡主", "将军", "系统", "提示", "他们",
+            "她们", "我们", "你们", "这个", "那个", "一个", "几个", "所有", "知道", "听见",
+        )
+
+        private const val FUNC_CHARS = "的了是在有和与也都就不很太又再把被让给向从到对为以着过之乎者也"
+
+        private val QUOTE_SPAN_REGEX = Regex("""“[^”]*”""")
+        private val SENTENCE_SPLIT_REGEX = Regex("""[。！？!?\n]+""")
+        private val CLAUSE_SPLIT_REGEX = Regex("""[，,；;：:]+""")
+
+        private val DIRECT_FEMALE_TITLE_REGEX = Regex(
+            """(?:少女|姑娘|仙子|小姐|姐姐|妹妹|师姐|师妹|夫人|丫鬟|女修|女侠|女鬼|圣女|魔女|公主|郡主|王妃|皇后|太后|姨娘|师娘|师母|婆婆|老妇|老妪|大姐|大娘|阿姨|女士|太太|岳母|娘子|丫头|女子|女孩|女人|美人)$"""
+        )
+        private val DIRECT_MALE_TITLE_REGEX = Regex(
+            """(?:少年|男子|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师|大叔|大哥|老弟|男孩|男生)$"""
+        )
+        private val NEUTRAL_TITLE_SUFFIX_REGEX = Regex("""(?:等人|身影|本人|峰主|宗主|掌门|阁主|城主|殿主|大人|前辈|道友|同学|队长|老板)$""")
+
+        // Rule 1: 显式称谓与命名（不跨逗号，姓名止于常见动词/助词边界）
+        private const val NAME_ATOM =
+            """(?:(?:令狐|南宫|欧阳|慕容|上官|司徒|皇甫|诸葛|端木|独孤|东方|西门|轩辕|公孙|夏侯|百里|司马|长孙|宇文|尉迟|澹台|闻人|赫连|纳兰)[\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{2,3}?)"""
+        private const val NAME_BOUNDARY =
+            """(?=[微轻冷突忽连缓静默看望转起走坐点摇笑道说问叹哼抬低皱盯松递拉抱搂冲朝向对听见闻觉想正已便就却也又还只刚才一不没被把从在于这那频的了着过，,。！？!?；;：:“”\s]|$)"""
+        private const val CLEAN_NAME_CHAR =
+            """(?:(?![的了是在有和与也都就不很太又再把被让给向从到对为以着过看望见找问叫称])[\u4e00-\u9fff])"""
+
+        private val FEMALE_TITLE_PREFIX_REGEX = Regex(
+            """(?:少女|姑娘|仙子|小姐|姐姐|妹妹|师姐|师妹|夫人|丫鬟|女修|女侠|女鬼|圣女|魔女|公主|郡主|王妃|皇后|太后|女士|太太)($NAME_ATOM)$NAME_BOUNDARY"""
+        )
+        private val FEMALE_TITLE_SUFFIX_REGEX = Regex(
+            """($CLEAN_NAME_CHAR{2,3})(?:姑娘|仙子|小姐|姐姐|妹妹|师姐|师妹|夫人|丫鬟|女侠|女修|圣女|魔女|公主|郡主|王妃|大姐|阿姨|女士|太太)"""
+        )
+        private val FEMALE_NAMED_REGEX = Regex(
+            """(?:(?:名叫|叫作|叫做|名为)($NAME_ATOM)的(?:丫鬟|少女|女子|女孩|女人|姑娘|美人|仙子|女修|女玩家)|她(?:叫|名叫|名为|唤作)($NAME_ATOM)$NAME_BOUNDARY)"""
+        )
+        private val MALE_TITLE_PREFIX_REGEX = Regex(
+            """(?:少年|男子|大汉|老者|老头|师兄|师弟|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师)($NAME_ATOM)$NAME_BOUNDARY"""
+        )
+        private val MALE_TITLE_SUFFIX_REGEX = Regex(
+            """($CLEAN_NAME_CHAR{2,3})(?:公子|少爷|师兄|师弟|老爷|长老|将军|王爷|皇子|大侠|先生|师叔|师伯|道长|大师|大叔|大哥|老弟)"""
+        )
+        private val MALE_NAMED_REGEX = Regex(
+            """(?:(?:名叫|叫作|叫做|名为)($NAME_ATOM)的(?:少年|男子|男人|男孩|青年|大汉|老者|男修)|他(?:叫|名叫|名为|唤作)($NAME_ATOM)$NAME_BOUNDARY)"""
+        )
+
+        // Rule 2: 严格紧邻下一分句主语代词绑定
+        private val LEADING_SUBJECT_REGEX = Regex("""^($NAME_ATOM)$NAME_BOUNDARY""")
+        private val ADJ_CLAUSE_PRONOUN_SUBJECT_REGEX = Regex(
+            """^(?:但|却|又|也|便|就|则|只见)?(她|他)[说道笑问喊冷轻叹点头摇抬低转看望起走坐微皱哼回哭怒骂想觉得正要连忙缓缓轻轻微微默默]"""
+        )
+        private val OBJECT_PRONOUN_PREFIX_REGEX = Regex(
+            """(?:对|向|朝|给|把|被|让|看|望|见|松开|递给|拉着|盯着|搂着|抱着|理|问|冲|冲着|对着)了?着?[他她]$"""
+        )
+
+        // Rule 3: 主语绑定高纯度女性描写词（排除所有格与视觉/接触动词前缀）
+        private val FEMALE_DESC_REGEX = Regex(
+            """俏脸|玉手|黛眉|娇躯|裙摆|红唇|杏眼|玉足|酥胸|娇声|美眸|莲步|凤眸|纤腰|粉颈|樱唇|秀发|青丝"""
+        )
+        private val DESC_OTHER_OWNER_REGEX = Regex(
+            """(?:她的|少女的|女子的|姑娘的|女人的|盯着|看着|望着|打量着|落在|捧着|握着|捏着|抚着|摸着|吻着|拉着|揽着|搂着)[^，,。！？\n]{0,4}$"""
+        )
+
+        // Rule 4: 引号内性别自称绑定显式说话人
+        private val EXPLICIT_SPEAKER_QUOTE_REGEX = Regex(
+            """(?:^|[。！？!?\n，,])($NAME_ATOM)$NAME_BOUNDARY[^。！？!?“”\n]{0,14}[道说笑问喊冷轻叹回哼][：:]?“([^”]{1,120})”"""
+        )
+        private val FEMALE_SELF_REF_REGEX = Regex("""本姑娘|本小姐|奴家|妾身|老娘|本宫|岳母|姑奶奶|师姐我|姐姐我|妹妹我""")
+        private val MALE_SELF_REF_REGEX = Regex("""老子|本公子|本少爷|老夫|本王|本座|在下|师兄我|师弟我|为父""")
+
+        // Rule 5: 宾语呼语线索（把女性称谓票记给宾语 Y 而非说话人 X）
+        private val OBJECT_VOCATIVE_FEMALE_REGEX = Regex(
+            """(?:对|向|朝|看着|望着|看向|望向|冲着|冲|对着)($NAME_ATOM)$NAME_BOUNDARY[^。！？!?“”\n]{0,16}[道说笑问喊冷轻叹回][：:]?“[\u4e00-\u9fff]{0,2}(?:姑娘|小姐|师姐|师妹|仙子|夫人|丫头|娘子|圣女|公主|郡主|大姐|妹妹|姐姐)[，,！!？?…]"""
+        )
+
+        internal fun isCjk(ch: Char): Boolean {
+            val cp = ch.code
+            return cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF
+        }
+
+        internal fun hasBlockedSuffix(text: String, endExclusive: Int): Boolean {
+            if (endExclusive >= text.length) return false
+            return text[endExclusive] in COLOR_OR_ITEM_SUFFIXES
+        }
+
+        internal fun isPlausibleName(candidate: String): Boolean {
+            val len = candidate.length
+            if (len !in 2..4) return false
+            if (len == 4 && candidate.substring(0, 2) !in COMPOUND_SURNAMES) return false
+            if (candidate in NAME_STOP_WORDS) return false
+            if (candidate.any { it in FUNC_CHARS || !isCjk(it) }) return false
+            return true
+        }
+
+        internal fun normalizeCandidateName(raw: String): String? {
+            val s = raw.trim()
+            if (s.length == 4 && s.substring(0, 2) !in COMPOUND_SURNAMES) {
+                val tail3 = s.substring(1)
+                if (isPlausibleName(tail3)) return tail3
+                val head3 = s.substring(0, 3)
+                if (isPlausibleName(head3)) return head3
+                return null
+            }
+            return s.takeIf { isPlausibleName(it) }
+        }
+
+        private fun voteOf(map: MutableMap<String, GenderVotes>, name: String): GenderVotes =
+            map.getOrPut(name) { GenderVotes() }
+
+        internal fun scanTextInto(text: String, votes: MutableMap<String, GenderVotes>) {
+            // 1. 含引号规则（Rule 4 自称 + Rule 5 宾语呼语）
+            for (m in EXPLICIT_SPEAKER_QUOTE_REGEX.findAll(text)) {
+                val g = m.groups[1] ?: continue
+                if (hasBlockedSuffix(text, g.range.last + 1)) continue
+                val name = normalizeCandidateName(g.value) ?: continue
+                val quote = m.groupValues[2]
+                if (FEMALE_SELF_REF_REGEX.containsMatchIn(quote)) {
+                    voteOf(votes, name).strongFemale++
+                }
+                if (MALE_SELF_REF_REGEX.containsMatchIn(quote)) {
+                    voteOf(votes, name).strongMale++
+                }
+            }
+            for (m in OBJECT_VOCATIVE_FEMALE_REGEX.findAll(text)) {
+                val g = m.groups[1] ?: continue
+                if (hasBlockedSuffix(text, g.range.last + 1)) continue
+                val targetName = normalizeCandidateName(g.value) ?: continue
+                voteOf(votes, targetName).strongFemale++
+            }
+
+            // 2. 剥离引号内部文本，仅在叙述句上运行 Rule 1 / Rule 2 / Rule 3
+            val narrationOnly = QUOTE_SPAN_REGEX.replace(text, " ")
+
+            // Rule 1: 显式称谓与命名
+            fun applyTitleRegex(regex: Regex, isFemale: Boolean) {
+                for (m in regex.findAll(narrationOnly)) {
+                    val g = m.groups[1] ?: m.groups[2] ?: continue
+                    if (hasBlockedSuffix(narrationOnly, g.range.last + 1)) continue
+                    val name = normalizeCandidateName(g.value) ?: continue
+                    val v = voteOf(votes, name)
+                    if (isFemale) v.strongFemale++ else v.strongMale++
+                }
+            }
+            applyTitleRegex(FEMALE_TITLE_PREFIX_REGEX, isFemale = true)
+            applyTitleRegex(FEMALE_TITLE_SUFFIX_REGEX, isFemale = true)
+            applyTitleRegex(FEMALE_NAMED_REGEX, isFemale = true)
+            applyTitleRegex(MALE_TITLE_PREFIX_REGEX, isFemale = false)
+            applyTitleRegex(MALE_TITLE_SUFFIX_REGEX, isFemale = false)
+            applyTitleRegex(MALE_NAMED_REGEX, isFemale = false)
+
+            // Rule 2 & Rule 3: 按句扫描
+            for (rawSent in SENTENCE_SPLIT_REGEX.split(narrationOnly)) {
+                val sent = rawSent.trim()
+                if (sent.length < 4) continue
+                val clauses = CLAUSE_SPLIT_REGEX.split(sent).map { it.trim() }.filter { it.isNotEmpty() }
+                if (clauses.isEmpty()) continue
+
+                // Rule 2: 仅绑定紧邻下一分句主语位 她/他
+                for (ci in 0 until clauses.lastIndex) {
+                    val c1 = clauses[ci]
+                    val c2 = clauses[ci + 1]
+                    val subjMatch = LEADING_SUBJECT_REGEX.find(c1) ?: continue
+                    val subjRaw = subjMatch.groupValues[1]
+                    if (hasBlockedSuffix(c1, subjMatch.range.last + 1)) continue
+                    val subjName = normalizeCandidateName(subjRaw) ?: continue
+                    if (OBJECT_PRONOUN_PREFIX_REGEX.containsMatchIn(c1)) continue
+                    val pronMatch = ADJ_CLAUSE_PRONOUN_SUBJECT_REGEX.find(c2) ?: continue
+                    val pron = pronMatch.groupValues[1]
+                    val v = voteOf(votes, subjName)
+                    if (pron == "她") v.strongFemale++ else v.strongMale++
+                }
+
+                // Rule 3: 句首主语绑定高纯度女性描写词（排除所有格/视觉动词干扰）
+                val firstClause = clauses[0]
+                val leadMatch = LEADING_SUBJECT_REGEX.find(firstClause) ?: continue
+                if (hasBlockedSuffix(firstClause, leadMatch.range.last + 1)) continue
+                val leadName = normalizeCandidateName(leadMatch.groupValues[1]) ?: continue
+                for (dm in FEMALE_DESC_REGEX.findAll(sent)) {
+                    val prefixStart = (dm.range.first - 8).coerceAtLeast(0)
+                    val prefix = sent.substring(prefixStart, dm.range.first)
+                    if (DESC_OTHER_OWNER_REGEX.containsMatchIn(prefix)) continue
+                    voteOf(votes, leadName).weakFemale++
+                    break
+                }
+            }
+        }
+    }
+}
