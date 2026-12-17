@@ -3,6 +3,7 @@ package com.github.maplesukid.lreader.hearbook.audio
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.ScriptPiece
 import com.github.maplesukid.tts.local.OnnxDialogClassifier
+import java.io.File
 
 /**
  * 端侧 Stage 1 说话人 Span 预测器接口（供 ONNX 推理或单测 Mock 实现）。
@@ -34,6 +35,12 @@ internal interface DialogScriptEngine {
 
     /** 一次性预热整书角色性别表（按章去重，不重复计票） */
     fun warmupBook(bookId: String, chapters: List<Pair<String, String>>) {}
+
+    /** 从磁盘加载整书角色性别表缓存，命中且已预热返回 true */
+    fun loadBookCharacterCache(bookId: String, file: File): Boolean = false
+
+    /** 将整书角色性别表落盘 */
+    fun saveBookCharacterCache(bookId: String, file: File) {}
 
     fun parseGroup(
         chapterKey: String,
@@ -171,6 +178,13 @@ internal class OnnxDialogScriptEngine(
             }
         }
         bookGenderStore.markWarmedUp(bookId)
+    }
+
+    override fun loadBookCharacterCache(bookId: String, file: File): Boolean =
+        bookGenderStore.loadFromFile(bookId, file)
+
+    override fun saveBookCharacterCache(bookId: String, file: File) {
+        bookGenderStore.saveToFile(bookId, file)
     }
 
     override fun prepareChapter(chapterKey: String, allSentences: List<String>) {

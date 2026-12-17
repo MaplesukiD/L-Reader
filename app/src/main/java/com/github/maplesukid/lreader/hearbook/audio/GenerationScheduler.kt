@@ -90,6 +90,9 @@ class GenerationScheduler(
     private var readyCacheKey: String = ""
     private var readyCacheSet: Set<Int> = emptySet()
 
+    /** 已触发后台角色表预热的书，避免重复启动协程 */
+    private val warmupLaunchedBooks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     /** 池维护丢到后台，不挡界面；30 秒内最多跑一次（批量生成时避免 O(N²)） */
     private var lastPoolAt = 0L
 
@@ -434,23 +437,32 @@ class GenerationScheduler(
 
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
             if (t.needsBookCharacterWarmup(bid)) {
-                val count = deps.chapterCount
-                if (count > 0) {
-                    val indices = LinkedHashSet<Int>(24)
-                    for (idx in 0 until minOf(count, 15)) indices.add(idx)
-                    for (idx in (ch - 4).coerceAtLeast(0)..minOf(ch + 4, count - 1)) indices.add(idx)
-                    val warmupChapters = ArrayList<Pair<String, String>>(indices.size)
-                    for (idx in indices) {
-                        val content = if (idx == ch) {
-                            chapter.content
-                        } else {
-                            runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
-                        }
-                        if (!content.isNullOrBlank()) {
-                            warmupChapters.add("$bid#$idx" to content)
+                val cacheFile = File(r.bookDir(bid), "character_gender_table_v1.tsv")
+                if (!t.loadBookCharacterCache(bid, cacheFile) && warmupLaunchedBooks.add(bid)) {
+                    val count = deps.chapterCount
+                    val curContent = chapter.content
+                    if (count > 0) {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val indices = LinkedHashSet<Int>(24)
+                            for (idx in 0 until minOf(count, 15)) indices.add(idx)
+                            for (idx in (ch - 4).coerceAtLeast(0)..minOf(ch + 4, count - 1)) indices.add(idx)
+                            val warmupChapters = ArrayList<Pair<String, String>>(indices.size)
+                            for (idx in indices) {
+                                val content = if (idx == ch) {
+                                    curContent
+                                } else {
+                                    runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
+                                }
+                                if (!content.isNullOrBlank()) {
+                                    warmupChapters.add("$bid#$idx" to content)
+                                }
+                            }
+                            runCatching {
+                                t.warmupBookCharacters(bid, warmupChapters)
+                                t.saveBookCharacterCache(bid, cacheFile)
+                            }
                         }
                     }
-                    t.warmupBookCharacters(bid, warmupChapters)
                 }
             }
             val metas = mutableListOf<GroupMeta>()

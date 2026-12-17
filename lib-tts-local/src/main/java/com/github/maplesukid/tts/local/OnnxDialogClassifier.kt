@@ -32,7 +32,12 @@ class OnnxDialogClassifier(private val context: Context) {
             return runCatching {
                 val env = OrtEnvironment.getEnvironment()
                 val opts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(2)
+                    setIntraOpNumThreads(1)
+                    setInterOpNumThreads(1)
+                    setCPUArenaAllocator(false)
+                    setMemoryPatternOptimization(false)
+                    addConfigEntry("session.intra_op.allow_spinning", "0")
+                    addConfigEntry("session.inter_op.allow_spinning", "0")
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                 }
                 env.createSession(DialogClassifierStorage.onnxFile(context).absolutePath, opts)

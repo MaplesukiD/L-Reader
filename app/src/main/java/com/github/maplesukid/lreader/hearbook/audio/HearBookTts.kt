@@ -288,11 +288,17 @@ class HearBookTts(context: Context) {
         return cleanForTts(stripped).ifEmpty { stripped }
     }
 
+    @Volatile
+    private var lastPreparedChapterKey: String = ""
+
     /** 整章加载后通知当前剧本引擎做可选预处理（与 synthesizeGroup 共用同一清洗口径，保证定位零丢失） */
     fun prepareChapterScript(chapterKey: String, allSentences: List<String>) {
         if (scriptEngine === RuleDialogScriptEngine) return
+        val cacheKey = "$chapterKey|$skipBrackets|${allSentences.size}"
+        if (cacheKey == lastPreparedChapterKey) return
         val skip = skipBrackets
         scriptEngine.prepareChapter(chapterKey, allSentences.map { cleanSentence(it, skip) })
+        lastPreparedChapterKey = cacheKey
     }
 
     /** 是否需要对整本书做一次性角色性别表预热（仅在 ONNX 两阶段引擎启用且该书未预热时返回 true） */
@@ -303,6 +309,16 @@ class HearBookTts(context: Context) {
     fun warmupBookCharacters(bookId: String, chapters: List<Pair<String, String>>) {
         if (scriptEngine === RuleDialogScriptEngine) return
         scriptEngine.warmupBook(bookId, chapters)
+    }
+
+    /** 从磁盘缓存加载整书角色性别表，命中返回 true */
+    fun loadBookCharacterCache(bookId: String, file: File): Boolean =
+        scriptEngine !== RuleDialogScriptEngine && scriptEngine.loadBookCharacterCache(bookId, file)
+
+    /** 将整书角色性别表落盘 */
+    fun saveBookCharacterCache(bookId: String, file: File) {
+        if (scriptEngine === RuleDialogScriptEngine) return
+        scriptEngine.saveBookCharacterCache(bookId, file)
     }
 
     /** 由 [HearBookSession] 在每次合成前同步当前设置 */

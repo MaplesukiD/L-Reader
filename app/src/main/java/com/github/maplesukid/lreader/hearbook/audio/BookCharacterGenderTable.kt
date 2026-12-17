@@ -1,6 +1,7 @@
 package com.github.maplesukid.lreader.hearbook.audio
 
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
+import java.io.File
 
 /**
  * 通用无监督整书级角色性别聚合表（表方案 B*，跨书通用，不含任何特定书名/人名先验）：
@@ -57,6 +58,85 @@ internal class BookCharacterGenderStore {
         if (bookId.isBlank()) return
         synchronized(lock) {
             getOrCreateBookLocked(bookId).warmedUp = true
+        }
+    }
+
+    /** 从磁盘缓存加载整书角色性别表，命中且已预热返回 true，避免重启后重复扫章 */
+    fun loadFromFile(bookId: String, file: File): Boolean {
+        if (bookId.isBlank() || !file.isFile) return false
+        return runCatching {
+            val lines = file.readLines(Charsets.UTF_8)
+            if (lines.isEmpty() || lines[0] != CACHE_HEADER) return@runCatching false
+            var warmed = false
+            val scanned = HashSet<String>()
+            val loadedVotes = HashMap<String, GenderVotes>()
+            for (i in 1 until lines.size) {
+                val line = lines[i]
+                when {
+                    line.startsWith("#warmedUp=") -> warmed = line.removePrefix("#warmedUp=") == "1"
+                    line.startsWith("#scanned=") -> {
+                        val raw = line.removePrefix("#scanned=")
+                        if (raw.isNotEmpty()) raw.split(',').filterTo(scanned) { it.isNotEmpty() }
+                    }
+                    line.isNotEmpty() -> {
+                        val parts = line.split('\t')
+                        if (parts.size == 4) {
+                            val name = parts[0]
+                            val sf = parts[1].toIntOrNull() ?: continue
+                            val wf = parts[2].toIntOrNull() ?: continue
+                            val sm = parts[3].toIntOrNull() ?: continue
+                            if (name.isNotEmpty()) {
+                                loadedVotes[name] = GenderVotes(sf, wf, sm)
+                            }
+                        }
+                    }
+                }
+            }
+            synchronized(lock) {
+                val entry = getOrCreateBookLocked(bookId)
+                entry.scannedChapters.addAll(scanned)
+                for ((name, v) in loadedVotes) {
+                    val cur = entry.votes[name]
+                    if (cur == null) {
+                        entry.votes[name] = v
+                    } else {
+                        cur.strongFemale = maxOf(cur.strongFemale, v.strongFemale)
+                        cur.weakFemale = maxOf(cur.weakFemale, v.weakFemale)
+                        cur.strongMale = maxOf(cur.strongMale, v.strongMale)
+                    }
+                }
+                if (warmed) entry.warmedUp = true
+            }
+            warmed
+        }.getOrDefault(false)
+    }
+
+    /** 将整书角色性别表原子落盘，后续开书直接读缓存 */
+    fun saveToFile(bookId: String, file: File) {
+        if (bookId.isBlank()) return
+        val snapshot = synchronized(lock) {
+            val entry = books[bookId] ?: return
+            Triple(
+                entry.warmedUp,
+                entry.scannedChapters.toList(),
+                entry.votes.map { (k, v) -> "$k\t${v.strongFemale}\t${v.weakFemale}\t${v.strongMale}" },
+            )
+        }
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            val sb = StringBuilder(snapshot.third.size * 24 + 128)
+            sb.append(CACHE_HEADER).append('\n')
+            sb.append("#warmedUp=").append(if (snapshot.first) "1" else "0").append('\n')
+            sb.append("#scanned=").append(snapshot.second.joinToString(",")).append('\n')
+            for (row in snapshot.third) {
+                sb.append(row).append('\n')
+            }
+            tmp.writeText(sb.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(sb.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
         }
     }
 
@@ -135,6 +215,7 @@ internal class BookCharacterGenderStore {
     companion object {
         private const val MAX_BOOKS = 6
         private const val FEMALE_RATIO_THRESHOLD = 0.85f
+        private const val CACHE_HEADER = "#lreader_char_gender_v1"
 
         /** 颜色/服饰/物品后缀保护（对齐 table_rules.md MODIFIER_AFTER）：紧跟这些字时不视为角色名 */
         internal const val COLOR_OR_ITEM_SUFFIXES = "色布衣裙袍衫服帽鞋袜巾帕带簪钗佩牌纸笔书扇杯碗盘盒袋包被帘帐光"

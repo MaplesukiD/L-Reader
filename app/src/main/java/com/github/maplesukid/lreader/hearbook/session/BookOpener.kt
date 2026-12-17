@@ -414,8 +414,8 @@ class BookOpener(
             }
             val allReady = playback.generated >= ranges.size
             deps.reportStatus(
-                if (allReady) "「${ch.title}」音频已备好，点播放"
-                else "「${ch.title}」先看着，音频后台生成中…",
+                if (allReady) "音频已备好，点播放"
+                else "音频后台生成中…",
             )
 
             // 仅开章浏览（未点播放）时，引擎就绪即可落回 Paused，不再让界面一直在 Preparing 转圈
