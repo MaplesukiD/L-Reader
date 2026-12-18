@@ -63,6 +63,105 @@ class GenerationScheduler(
     companion object {
         /** 默认向前预取章数（设置里没值时的兜底） */
         private const val PREFETCH_AHEAD = 1
+        private const val JUMP_LEAD_LIMIT = 28
+        private const val JUMP_TAIL_LIMIT = 42
+        private const val JUMP_SOFT_CUTS = "。！？；，、,.!?;："
+        private const val JUMP_STRONG_CUTS = "。！？；…!?;.\n"
+
+        /**
+         * 将单段文本按标点切出不超过 [maxLen] 的前缀与余段（保证前缀非空且严格变短）。
+         * 若余段去掉引号与空白后为空，则不切分，避免留下孤立引号碎片。
+         */
+        private fun splitJumpTextAt(text: String, maxLen: Int, isLead: Boolean): Pair<String, String> {
+            if (text.length <= maxLen || maxLen <= 0) return text to ""
+            var cut = -1
+            if (isLead) {
+                val minIdx = minOf(9, maxLen - 1).coerceAtLeast(1)
+                val upper = minOf(maxLen, text.length)
+                for (idx in minIdx until upper) {
+                    if (text[idx] in JUMP_SOFT_CUTS) {
+                        cut = idx + 1
+                        break
+                    }
+                }
+                if (cut < 0) cut = minOf(maxLen, text.length)
+            } else {
+                val minIdx = minOf(10, maxLen - 1).coerceAtLeast(1)
+                for (k in maxLen - 1 downTo minIdx) {
+                    if (text[k] in JUMP_STRONG_CUTS) {
+                        cut = k + 1
+                        break
+                    }
+                }
+                if (cut < 0) {
+                    for (k in maxLen - 1 downTo minIdx) {
+                        if (text[k] in JUMP_SOFT_CUTS) {
+                            cut = k + 1
+                            break
+                        }
+                    }
+                }
+                if (cut < 0) cut = maxLen
+            }
+            val head = text.substring(0, cut)
+            val rest = text.substring(cut)
+            val meaningfulRest = rest.trim('“', '”', '「', '」', '『', '』', '"', '\'', ' ', '\t')
+            if (meaningfulRest.isEmpty() || rest.length <= 4) {
+                return text to ""
+            }
+            return head to rest
+        }
+
+        /**
+         * 把已按整章上下文解析好角色的 [DialogScriptParser.ScriptPiece] 列表，
+         * 打包成「极速首包 L (≤28字) + 流式尾包 T0, T1… (每包 ≤42字)」：
+         * 超长片段切分后仍原样继承 [DialogScriptParser.ScriptPiece.role] 与 `sentenceIndex`，
+         * 既保住秒出声，又不劈断引号导致后半截丢男女音色。
+         */
+        internal fun packJumpPieceBatches(
+            pieces: List<DialogScriptParser.ScriptPiece>,
+            leadLimit: Int = JUMP_LEAD_LIMIT,
+            tailLimit: Int = JUMP_TAIL_LIMIT,
+        ): List<List<DialogScriptParser.ScriptPiece>> {
+            val queue = ArrayDeque<DialogScriptParser.ScriptPiece>(pieces.size)
+            for (p in pieces) {
+                if (p.text.isNotBlank()) queue.addLast(p)
+            }
+            if (queue.isEmpty()) return emptyList()
+
+            val batches = ArrayList<List<DialogScriptParser.ScriptPiece>>(4)
+            while (queue.isNotEmpty()) {
+                val isLead = batches.isEmpty()
+                val limit = if (isLead) leadLimit else tailLimit
+                val batch = ArrayList<DialogScriptParser.ScriptPiece>(4)
+                var curLen = 0
+
+                while (queue.isNotEmpty()) {
+                    val p = queue.removeFirst()
+                    val len = p.text.length
+                    if (curLen + len <= limit) {
+                        batch.add(p)
+                        curLen += len
+                        continue
+                    }
+                    val remaining = limit - curLen
+                    // 已有足够字数且剩余预算太小时，直接收包，不把下一段切出极短残片
+                    if (curLen >= 10 && remaining < 8) {
+                        queue.addFirst(p)
+                        break
+                    }
+                    val splitBudget = if (curLen == 0) limit else remaining
+                    val (head, rest) = splitJumpTextAt(p.text, splitBudget, isLead = isLead && curLen == 0)
+                    batch.add(p.copy(text = head))
+                    if (rest.isNotEmpty()) {
+                        queue.addFirst(p.copy(text = rest))
+                    }
+                    break
+                }
+                if (batch.isNotEmpty()) batches.add(batch)
+            }
+            return batches
+        }
     }
 
     /**
@@ -317,55 +416,6 @@ class GenerationScheduler(
         }
     }
 
-    /**
-     * 跳转起点未缓存时，切成「极速首包 L（10–28 字） + 流式小尾包 T0, T1, ...（每包 ≤ 42 字）」，
-     * L 播着的同时 T0/T1/T2 边合成边直出 WAV 追加给播放器，消除"说完一句卡几秒"。
-     */
-    private fun cutJumpParts(text: String): List<String> {
-        if (text.length <= 28) return listOf(text)
-        val cuts = "。！？；，、,.!?;："
-        var leadEnd = -1
-        for (idx in 9 until minOf(34, text.length)) {
-            if (text[idx] in cuts) {
-                leadEnd = idx + 1
-                break
-            }
-        }
-        if (leadEnd < 0) leadEnd = minOf(24, text.length)
-        val lead = text.substring(0, leadEnd)
-        val rest = text.substring(leadEnd)
-        if (rest.length <= 6) return listOf(text)
-
-        val parts = ArrayList<String>(4)
-        parts.add(lead)
-        var pos = 0
-        while (pos < rest.length) {
-            val maxEnd = minOf(pos + 42, rest.length)
-            var cut = -1
-            if (maxEnd < rest.length) {
-                for (k in maxEnd - 1 downTo pos + 10) {
-                    if (rest[k] in "。！？；…!?;.\n") {
-                        cut = k + 1
-                        break
-                    }
-                }
-                if (cut < 0) {
-                    for (k in maxEnd - 1 downTo pos + 10) {
-                        if (rest[k] in cuts) {
-                            cut = k + 1
-                            break
-                        }
-                    }
-                }
-            }
-            if (cut < 0) cut = maxEnd
-            val seg = rest.substring(pos, cut).trim()
-            if (seg.isNotEmpty()) parts.add(seg)
-            pos = cut
-        }
-        return parts
-    }
-
     private suspend fun runChapter(ch: Int, req: AudioTaskManager.Req) {
         val r = deps.repo ?: return
         val t = deps.tts ?: return
@@ -437,7 +487,7 @@ class GenerationScheduler(
 
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
             if (t.needsBookCharacterWarmup(bid)) {
-                val cacheFile = File(r.bookDir(bid), "character_gender_table_v2.tsv")
+                val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
                 if (!t.loadBookCharacterCache(bid, cacheFile) && warmupLaunchedBooks.add(bid)) {
                     val count = deps.chapterCount
                     val curContent = chapter.content
@@ -499,16 +549,20 @@ class GenerationScheduler(
                 }
 
                 // 跳转目标：只要从指定句起跳（含未缓存组与缺句起点的已缓存组），
-                // 均切成极速首包 L + 流式小尾包 T0/T1…，直出 WAV 零转码延迟
+                // 先按整章上下文与角色性别表完成男女识别，再切成极速首包 L + 流式小尾包 T0/T1…，
+                // 既保持直出 WAV 零转码延迟，又杜绝跳播丢整书角色表或硬切劈断引号。
                 val jt = playback.jumpTargetSentence
                 if (i == startFrom && jt != null && jt.first == bid && jt.second == ch && jt.third in range) {
                     playback.jumpTargetSentence = null
                     val startSent = jt.third
-                    val textFromS = TxtParser.joinForSpeech(sentences, startSent..range.last)
-                    if (textFromS.isNotBlank()) {
-                        val parts = cutJumpParts(textFromS)
-                        val leadText = parts.first()
-                        val tailParts = if (parts.size > 1) parts.subList(1, parts.size) else emptyList()
+                    val jumpSentences = (startSent..range.last).map { sentences.getOrNull(it).orEmpty() }
+                    val chKey = "$bid#$ch"
+                    t.prepareChapterScript(chKey, sentences, rawChapterText = chapter.content)
+                    val parsedPieces = t.parseGroupPieces(jumpSentences, chapterKey = chKey)
+                    val batches = packJumpPieceBatches(parsedPieces)
+                    if (batches.isNotEmpty()) {
+                        val leadBatch = batches.first()
+                        val tailBatches = if (batches.size > 1) batches.subList(1, batches.size) else emptyList()
                         val tmpDir = File(r.bookDir(bid), ".jump_tmp").apply {
                             mkdirs()
                             // 只清理非本代次的旧临时切片，避免删除仍在被播放器释出的文件句柄
@@ -517,31 +571,32 @@ class GenerationScheduler(
                             }
                         }
                         val leadOut = File(tmpDir, "${ch}_${i}_g${myGen}_L.wav")
-                        val relOffsets = IntArray((range.last - startSent + 1) + 1)
-                        val totalSpeechLen = textFromS.length
-                        for (idx in startSent..range.last) {
-                            val k = idx - startSent
-                            relOffsets[k + 1] = if (idx == range.last) {
-                                totalSpeechLen
-                            } else {
-                                TxtParser.joinForSpeech(sentences, startSent..idx)
-                                    .length
-                                    .coerceIn(relOffsets[k], totalSpeechLen)
+                        val sentLens = IntArray(jumpSentences.size)
+                        for (batch in batches) {
+                            for (p in batch) {
+                                if (p.sentenceIndex in sentLens.indices) {
+                                    sentLens[p.sentenceIndex] += p.text.length
+                                }
                             }
                         }
-                        if (tailParts.isNotEmpty()) deps.player?.setJumpGroupPending(i)
+                        val relOffsets = IntArray(jumpSentences.size + 1)
+                        for (k in sentLens.indices) {
+                            relOffsets[k + 1] = relOffsets[k] + sentLens[k]
+                        }
+                        if (tailBatches.isNotEmpty()) deps.player?.setJumpGroupPending(i)
                         if (!t.isReady && !t.ensure()) {
                             deps.player?.clearJumpGroupPending(i)
                             return
                         }
                         try {
-                            val durL = t.synthesizeTo(leadText, leadOut)
+                            val durL = t.synthesizePreparsedPieces(leadBatch, leadOut)
                             if (taskQueue.generation() != myGen) {
                                 runCatching { leadOut.delete() }
                                 return
                             }
+                            val leadLen = leadBatch.sumOf { it.text.length }
                             val slices = linkedMapOf(
-                                "L" to PlaybackController.JumpPart(0, leadText.length, durL)
+                                "L" to PlaybackController.JumpPart(0, leadLen, durL)
                             )
                             playback.jumpSlice = PlaybackController.JumpSlice(
                                 bookId = bid,
@@ -554,21 +609,22 @@ class GenerationScheduler(
                             )
                             onGroupReady(ch, i, leadOut, durL, myGen, bid, mySig, tag = "L")
 
-                            var charCursor = leadText.length
-                            for ((tIdx, tailPart) in tailParts.withIndex()) {
+                            var charCursor = leadLen
+                            for ((tIdx, tailBatch) in tailBatches.withIndex()) {
                                 if (taskQueue.shouldAbort(myGen, ch, i)) break
                                 val tag = "T$tIdx"
                                 val tailOut = File(tmpDir, "${ch}_${i}_g${myGen}_${tag}.wav")
-                                val durT = t.synthesizeTo(tailPart, tailOut)
+                                val durT = t.synthesizePreparsedPieces(tailBatch, tailOut)
                                 if (taskQueue.generation() != myGen) {
                                     runCatching { tailOut.delete() }
                                     return
                                 }
-                                if (tIdx == tailParts.lastIndex) {
+                                if (tIdx == tailBatches.lastIndex) {
                                     deps.player?.clearJumpGroupPending(i)
                                 }
-                                slices[tag] = PlaybackController.JumpPart(charCursor, tailPart.length, durT)
-                                charCursor += tailPart.length
+                                val tailLen = tailBatch.sumOf { it.text.length }
+                                slices[tag] = PlaybackController.JumpPart(charCursor, tailLen, durT)
+                                charCursor += tailLen
                                 playback.jumpSlice = playback.jumpSlice?.copy(slices = slices.toMap())
                                 onGroupReady(ch, i, tailOut, durT, myGen, bid, mySig, tag = tag, advanceLoaded = false)
                             }

@@ -72,19 +72,44 @@ internal object DialogScriptParser {
         }
         if (FEMALE_CUE_REGEX.containsMatchIn(text)) state.activeSceneRoles.add(DialogRole.FEMALE)
         if (MALE_CUE_REGEX.containsMatchIn(text)) state.activeSceneRoles.add(DialogRole.MALE)
-        // 同场判定不只依赖“她笑道/他沉声”这类动作线索：普通“她/他”也说明该性别在场
+        // 同场判定不只依赖“她笑道/他沉声”这类动作线索：普通“她/他”或整书角色表命中也说明该性别在场
         if ('她' in text) state.activeSceneRoles.add(DialogRole.FEMALE)
         if (MALE_PRONOUN_REGEX.containsMatchIn(text)) state.activeSceneRoles.add(DialogRole.MALE)
+        if (state.externalNameGender.isNotEmpty()) {
+            for ((name, role) in state.externalNameGender) {
+                if (name.isNotEmpty() && name in text) {
+                    state.activeSceneRoles.add(role)
+                }
+            }
+        }
     }
 
-    private fun lookupNameRole(ctx: String, nameGender: Map<String, DialogRole>): DialogRole? {
-        if (nameGender.isEmpty() || ctx.isEmpty()) return null
+    private fun lookupNameRole(
+        ctx: String,
+        localGender: Map<String, DialogRole>,
+        externalGender: Map<String, DialogRole> = emptyMap(),
+    ): DialogRole? {
+        if ((localGender.isEmpty() && externalGender.isEmpty()) || ctx.isEmpty()) return null
         var bestPos = -1
+        var bestLen = 0
         var bestRole: DialogRole? = null
-        for ((name, role) in nameGender) {
+        for ((name, role) in localGender) {
+            if (name in externalGender) continue // 整书角色表（含手动更正）优先生效
             val idx = ctx.lastIndexOf(name)
-            if (idx > bestPos) {
+            if (idx < 0) continue
+            if (idx > bestPos || (idx == bestPos && name.length > bestLen)) {
                 bestPos = idx
+                bestLen = name.length
+                bestRole = role
+            }
+        }
+        for ((name, role) in externalGender) {
+            if (name.isEmpty()) continue
+            val idx = ctx.lastIndexOf(name)
+            if (idx < 0) continue
+            if (idx > bestPos || (idx == bestPos && name.length >= bestLen)) {
+                bestPos = idx
+                bestLen = name.length
                 bestRole = role
             }
         }
@@ -130,8 +155,8 @@ internal object DialogScriptParser {
             return if (fDist < mDist) DialogRole.FEMALE else DialogRole.MALE
         }
 
-        // 章内人名性别记忆：无代词/称谓时，命中已记住的角色名直接切对应性别
-        lookupNameRole(localCtx, state.nameGender)?.let { return it }
+        // 章内/整书人名性别记忆：无代词/称谓时，命中已知角色名（含手动更正）直接切对应性别
+        lookupNameRole(localCtx, state.nameGender, state.externalNameGender)?.let { return it }
 
         // 连续纯引号对话：仅当当前场景明确同时存在男女角色时才允许自然交替，双男场景绝不误切女声
         if (
@@ -154,7 +179,7 @@ internal object DialogScriptParser {
             if (fPrev != null && mPrev != null) {
                 return if (fPrev.range.last > mPrev.range.last) DialogRole.FEMALE else DialogRole.MALE
             }
-            lookupNameRole(prevTail, state.nameGender)?.let { return it }
+            lookupNameRole(prevTail, state.nameGender, state.externalNameGender)?.let { return it }
         }
         return DialogRole.MALE
     }
@@ -176,6 +201,7 @@ internal object DialogScriptParser {
         var lastDialogRole: DialogRole? = null,
         var prevSentence: String = "",
         val nameGender: MutableMap<String, DialogRole> = LinkedHashMap(),
+        val externalNameGender: Map<String, DialogRole> = emptyMap(),
         val activeSceneRoles: MutableSet<DialogRole> = LinkedHashSet(),
         var pureNarrationStreak: Int = 0,
     )
@@ -336,9 +362,10 @@ internal object DialogScriptParser {
         multiRoleEnabled: Boolean,
         dualGender: Boolean,
         splitFn: (String, Int) -> List<String>,
+        bookCharacterRoles: Map<String, DialogRole> = emptyMap(),
     ): List<ScriptPiece> {
         val out = ArrayList<ScriptPiece>(cleanedSentences.size * 2)
-        val state = ParseState()
+        val state = ParseState(externalNameGender = bookCharacterRoles)
         for ((si, text) in cleanedSentences.withIndex()) {
             if (text.isBlank()) continue
             val spans = if (multiRoleEnabled) {

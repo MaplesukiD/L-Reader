@@ -71,6 +71,7 @@ import com.github.maplesukid.lreader.core.data.ChapterCatalog
 import com.github.maplesukid.lreader.core.data.ChapterMeta
 import com.github.maplesukid.lreader.core.data.HearAnnotation
 import com.github.maplesukid.lreader.core.data.HearBookProgress
+import com.github.maplesukid.lreader.hearbook.audio.BookCharacterEntry
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.lreader.core.data.HearBookmark
@@ -161,18 +162,21 @@ internal fun ChapterPane(
     val tasks by vm.tasks.collectAsState()
     val readySet by vm.ready.collectAsState()
     val playingChapter by vm.playingChapter.collectAsState()
+    // 角色性别表：目录隔壁的分页签，支持查看与手动更正（仅对后续新生成音频生效）
+    var characters by remember(book.id) { mutableStateOf(emptyList<BookCharacterEntry>()) }
+    var scanningCharacters by remember(book.id) { mutableStateOf(false) }
     // 划线列表：和目录同级的一个 tab。进页面/切章后异步读库，保证刚画的线也在
     var annotations by remember(book.id) { mutableStateOf(emptyList<HearAnnotation>()) }
-    // 书签列表：和目录同级的第三个 tab
+    // 书签列表：和目录同级的 tab
     var bookmarks by remember(book.id) { mutableStateOf(emptyList<HearBookmark>()) }
     // 每章「已读 %」：和划线一起异步读，组合期不碰数据库
     var chapterPercents by remember(book.id) { mutableStateOf(IntArray(0)) }
-    // 0 = 目录，1 = 标注，2 = 书签。
-    // 书架卡片"标注/书签"入口通过 pendingChapterTab 指定首屏，进来消费一次就清零
+    // 0 = 目录，1 = 角色，2 = 标注，3 = 书签。
+    // 书架卡片入口通过 pendingChapterTab 指定首屏，进来消费一次就清零
     var tab by remember(book.id) {
         mutableStateOf(
             vm.pendingChapterTab
-                .takeIf { it in 0..2 }
+                .takeIf { it in 0..3 }
                 .also { vm.pendingChapterTab = -1 } ?: 0
         )
     }
@@ -181,6 +185,7 @@ internal fun ChapterPane(
     val paneScope = rememberCoroutineScope()
 
     LaunchedEffect(book.id, textProgress) {
+        characters = vm.loadBookCharacters(book.id)
         annotations = progress.annotationsOf(book.id)
         bookmarks = progress.bookmarksOf(book.id)
         // 一次查询拿整本真实百分比，不再按章轮询
@@ -232,9 +237,10 @@ internal fun ChapterPane(
             }
         )
 
-        // 目录 / 标注 / 书签 全宽分页签，不再和音色/继续提示挤在一行
+        // 目录 / 角色 / 标注 / 书签 全宽分页签，不再和音色/继续提示挤在一行
         val tabTitles = listOf(
             "目录",
+            if (characters.isNotEmpty()) "角色 ${characters.size}" else "角色",
             if (annotations.isNotEmpty()) "标注 ${annotations.size}" else "标注",
             if (bookmarks.isNotEmpty()) "书签 ${bookmarks.size}" else "书签",
         )
@@ -306,6 +312,42 @@ internal fun ChapterPane(
         }
 
         if (tab == 1) {
+            BookCharacterTab(
+                characters = characters,
+                scanning = scanningCharacters,
+                onScan = {
+                    if (!scanningCharacters) {
+                        scanningCharacters = true
+                        paneScope.launch {
+                            try {
+                                val focusCh = textProgress?.first
+                                    ?: playingChapter.takeIf { it >= 0 }
+                                    ?: -1
+                                characters = vm.scanBookCharacters(book.id, focusCh)
+                            } finally {
+                                scanningCharacters = false
+                            }
+                        }
+                    }
+                },
+                onSetRole = { name, role ->
+                    paneScope.launch {
+                        characters = vm.setBookCharacterRole(book.id, name, role)
+                    }
+                },
+                onClearOverride = { name ->
+                    paneScope.launch {
+                        characters = vm.clearBookCharacterOverride(book.id, name)
+                    }
+                },
+                onRemove = { name ->
+                    paneScope.launch {
+                        characters = vm.removeBookCharacter(book.id, name)
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
+        } else if (tab == 2) {
             // ===== 标注列表：和目录同级，点击跳转到划线所在位置 =====
             if (annotations.isEmpty()) {
                 Text(
@@ -436,7 +478,7 @@ internal fun ChapterPane(
                     }
                 )
             }
-        } else if (tab == 2) {
+        } else if (tab == 3) {
             // ===== 书签：点一行跳回去（按 charOffset 换算成句）=====
             if (bookmarks.isEmpty()) {
                 Text(

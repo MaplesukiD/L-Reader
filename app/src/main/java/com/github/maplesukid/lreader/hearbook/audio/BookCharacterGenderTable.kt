@@ -4,6 +4,19 @@ import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRol
 import java.io.File
 
 /**
+ * 角色性别表对外展示条目（供目录「角色」页查看与手动更正）。
+ */
+internal data class BookCharacterEntry(
+    val name: String,
+    val role: DialogRole,
+    val isManual: Boolean,
+    val strongFemale: Int = 0,
+    val weakFemale: Int = 0,
+    val strongMale: Int = 0,
+    val hasAutoVotes: Boolean = false,
+)
+
+/**
  * 通用无监督整书级角色性别聚合表（表方案 B*，跨书通用，不含任何特定书名/人名先验）：
  *
  * 按书号 (`bookId`) 增量累积各章节的高精确率语法证据：
@@ -13,7 +26,8 @@ import java.io.File
  * 4. 引号内强性别自称绑定显式说话人；
  * 5. 宾语呼语线索（`对/向/看着 Y …道：“…姑娘/师姐/仙子，”` 把女性票记给宾语 Y）。
  *
- * 判定采用严格精度优先（方案 B*）：仅当 `maleVotes == 0 && strongFemaleVotes >= 1`
+ * 判定优先级：`屏蔽删除 > 手动更正 > 自动票数（方案 B*）`。
+ * 方案 B*：仅当 `maleVotes == 0 && strongFemaleVotes >= 1`
  * 或 `totalFemaleVotes >= 2 && femaleRatio >= 0.85` 时才判为 [DialogRole.FEMALE]，
  * 其余安全回退 [DialogRole.MALE]。
  */
@@ -41,7 +55,15 @@ internal class BookCharacterGenderStore {
     private class BookEntry {
         val scannedChapters = HashSet<String>()
         val votes = HashMap<String, GenderVotes>()
+        val manualOverrides = HashMap<String, DialogRole>()
+        val ignoredNames = HashSet<String>()
         var warmedUp: Boolean = false
+        var loadedFromDisk: Boolean = false
+        var resolvedCache: Map<String, DialogRole>? = null
+
+        fun invalidateCache() {
+            resolvedCache = null
+        }
     }
 
     private val lock = Any()
@@ -64,12 +86,18 @@ internal class BookCharacterGenderStore {
     /** 从磁盘缓存加载整书角色性别表，命中且已预热返回 true，避免重启后重复扫章 */
     fun loadFromFile(bookId: String, file: File): Boolean {
         if (bookId.isBlank() || !file.isFile) return false
+        synchronized(lock) {
+            val existing = books[bookId]
+            if (existing != null && existing.loadedFromDisk) return existing.warmedUp
+        }
         return runCatching {
             val lines = file.readLines(Charsets.UTF_8)
             if (lines.isEmpty() || lines[0] != CACHE_HEADER) return@runCatching false
             var warmed = false
             val scanned = HashSet<String>()
             val loadedVotes = HashMap<String, GenderVotes>()
+            val loadedOverrides = HashMap<String, DialogRole>()
+            val loadedIgnored = HashSet<String>()
             for (i in 1 until lines.size) {
                 val line = lines[i]
                 when {
@@ -78,10 +106,28 @@ internal class BookCharacterGenderStore {
                         val raw = line.removePrefix("#scanned=")
                         if (raw.isNotEmpty()) raw.split(',').filterTo(scanned) { it.isNotEmpty() }
                     }
-                    line.isNotEmpty() -> {
+                    line.startsWith("#override=") -> {
+                        val parts = line.removePrefix("#override=").split('\t')
+                        if (parts.size == 2) {
+                            val name = sanitizeName(parts[0])
+                            val role = when (parts[1]) {
+                                "F" -> DialogRole.FEMALE
+                                "M" -> DialogRole.MALE
+                                else -> null
+                            }
+                            if (name.isNotEmpty() && role != null) {
+                                loadedOverrides[name] = role
+                            }
+                        }
+                    }
+                    line.startsWith("#ignored=") -> {
+                        val name = sanitizeName(line.removePrefix("#ignored="))
+                        if (name.isNotEmpty()) loadedIgnored.add(name)
+                    }
+                    line.isNotEmpty() && !line.startsWith("#") -> {
                         val parts = line.split('\t')
                         if (parts.size == 4) {
-                            val name = parts[0]
+                            val name = sanitizeName(parts[0])
                             val sf = parts[1].toIntOrNull() ?: continue
                             val wf = parts[2].toIntOrNull() ?: continue
                             val sm = parts[3].toIntOrNull() ?: continue
@@ -96,6 +142,7 @@ internal class BookCharacterGenderStore {
                 val entry = getOrCreateBookLocked(bookId)
                 entry.scannedChapters.addAll(scanned)
                 for ((name, v) in loadedVotes) {
+                    if (name in entry.ignoredNames) continue
                     val cur = entry.votes[name]
                     if (cur == null) {
                         entry.votes[name] = v
@@ -105,7 +152,20 @@ internal class BookCharacterGenderStore {
                         cur.strongMale = maxOf(cur.strongMale, v.strongMale)
                     }
                 }
+                for (name in loadedIgnored) {
+                    if (name !in entry.manualOverrides) {
+                        entry.ignoredNames.add(name)
+                        entry.votes.remove(name)
+                    }
+                }
+                for ((name, role) in loadedOverrides) {
+                    if (name !in entry.manualOverrides && name !in entry.ignoredNames) {
+                        entry.manualOverrides[name] = role
+                    }
+                }
                 if (warmed) entry.warmedUp = true
+                entry.loadedFromDisk = true
+                entry.invalidateCache()
             }
             warmed
         }.getOrDefault(false)
@@ -114,27 +174,41 @@ internal class BookCharacterGenderStore {
     /** 将整书角色性别表原子落盘，后续开书直接读缓存 */
     fun saveToFile(bookId: String, file: File) {
         if (bookId.isBlank()) return
-        val snapshot = synchronized(lock) {
+        val content = synchronized(lock) {
             val entry = books[bookId] ?: return
-            Triple(
-                entry.warmedUp,
-                entry.scannedChapters.toList(),
-                entry.votes.map { (k, v) -> "$k\t${v.strongFemale}\t${v.weakFemale}\t${v.strongMale}" },
-            )
+            val sb = StringBuilder(entry.votes.size * 24 + entry.manualOverrides.size * 24 + 128)
+            sb.append(CACHE_HEADER).append('\n')
+            sb.append("#warmedUp=").append(if (entry.warmedUp) "1" else "0").append('\n')
+            sb.append("#scanned=").append(entry.scannedChapters.joinToString(",")).append('\n')
+            for ((name, role) in entry.manualOverrides.entries.sortedBy { it.key }) {
+                val clean = sanitizeName(name)
+                if (clean.isEmpty()) continue
+                val code = if (role == DialogRole.FEMALE) "F" else "M"
+                sb.append("#override=").append(clean).append('\t').append(code).append('\n')
+            }
+            for (name in entry.ignoredNames.sorted()) {
+                val clean = sanitizeName(name)
+                if (clean.isNotEmpty()) {
+                    sb.append("#ignored=").append(clean).append('\n')
+                }
+            }
+            for ((k, v) in entry.votes) {
+                if (k in entry.ignoredNames) continue
+                val clean = sanitizeName(k)
+                if (clean.isEmpty()) continue
+                sb.append(clean).append('\t')
+                    .append(v.strongFemale).append('\t')
+                    .append(v.weakFemale).append('\t')
+                    .append(v.strongMale).append('\n')
+            }
+            sb.toString()
         }
         runCatching {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            val sb = StringBuilder(snapshot.third.size * 24 + 128)
-            sb.append(CACHE_HEADER).append('\n')
-            sb.append("#warmedUp=").append(if (snapshot.first) "1" else "0").append('\n')
-            sb.append("#scanned=").append(snapshot.second.joinToString(",")).append('\n')
-            for (row in snapshot.third) {
-                sb.append(row).append('\n')
-            }
-            tmp.writeText(sb.toString(), Charsets.UTF_8)
+            tmp.writeText(content, Charsets.UTF_8)
             if (!tmp.renameTo(file)) {
-                file.writeText(sb.toString(), Charsets.UTF_8)
+                file.writeText(content, Charsets.UTF_8)
                 tmp.delete()
             }
         }
@@ -146,13 +220,127 @@ internal class BookCharacterGenderStore {
             val entry = getOrCreateBookLocked(bookId)
             if (chapterKey.isNotEmpty() && !entry.scannedChapters.add(chapterKey)) return
             scanTextInto(WordPieceTokenizer.normalizeQuotes(WordPieceTokenizer.sanitize(rawText)), entry.votes)
+            if (entry.ignoredNames.isNotEmpty()) {
+                entry.ignoredNames.forEach { entry.votes.remove(it) }
+            }
+            entry.invalidateCache()
+        }
+    }
+
+    /** 手动设置/新增角色性别（最高优先级，不会被后续自动扫章覆盖） */
+    fun setManualRole(bookId: String, rawName: String, role: DialogRole): Boolean {
+        if (bookId.isBlank() || role == DialogRole.NARRATION) return false
+        val name = sanitizeName(rawName)
+        if (name.isEmpty()) return false
+        synchronized(lock) {
+            val entry = getOrCreateBookLocked(bookId)
+            entry.ignoredNames.remove(name)
+            entry.manualOverrides[name] = role
+            entry.invalidateCache()
+        }
+        return true
+    }
+
+    /** 撤销某角色的手动更正（若有自动票数则恢复自动识别结果，否则从列表移除） */
+    fun clearManualRole(bookId: String, rawName: String): Boolean {
+        if (bookId.isBlank()) return false
+        val name = sanitizeName(rawName)
+        if (name.isEmpty()) return false
+        synchronized(lock) {
+            val entry = books[bookId] ?: return false
+            val removed = entry.manualOverrides.remove(name) != null
+            if (removed) entry.invalidateCache()
+            return removed
+        }
+    }
+
+    /** 删除并屏蔽某条角色记录（防止非人名脏词在后续扫章中重新出现） */
+    fun removeCharacter(bookId: String, rawName: String): Boolean {
+        if (bookId.isBlank()) return false
+        val name = sanitizeName(rawName)
+        if (name.isEmpty()) return false
+        synchronized(lock) {
+            val entry = getOrCreateBookLocked(bookId)
+            entry.manualOverrides.remove(name)
+            entry.votes.remove(name)
+            entry.ignoredNames.add(name)
+            entry.invalidateCache()
+        }
+        return true
+    }
+
+    /** 获取当前书维护的角色性别表快照：已更正靠前，其次按证据票数降序 */
+    fun listCharacters(bookId: String): List<BookCharacterEntry> {
+        if (bookId.isBlank()) return emptyList()
+        synchronized(lock) {
+            val entry = books[bookId] ?: return emptyList()
+            val allNames = LinkedHashSet<String>(entry.manualOverrides.size + entry.votes.size)
+            allNames.addAll(entry.manualOverrides.keys)
+            allNames.addAll(entry.votes.keys)
+            val result = ArrayList<BookCharacterEntry>(allNames.size)
+            for (name in allNames) {
+                if (name in entry.ignoredNames) continue
+                val manual = entry.manualOverrides[name]
+                val v = entry.votes[name]
+                val autoRole = v?.resolvedRole()
+                val resolved = manual ?: autoRole ?: continue
+                result.add(
+                    BookCharacterEntry(
+                        name = name,
+                        role = resolved,
+                        isManual = manual != null,
+                        strongFemale = v?.strongFemale ?: 0,
+                        weakFemale = v?.weakFemale ?: 0,
+                        strongMale = v?.strongMale ?: 0,
+                        hasAutoVotes = autoRole != null,
+                    )
+                )
+            }
+            result.sortWith(
+                compareByDescending<BookCharacterEntry> { it.isManual }
+                    .thenByDescending { it.strongFemale + it.weakFemale + it.strongMale }
+                    .thenBy { it.name }
+            )
+            return result
+        }
+    }
+
+    /** 返回当前书全部生效角色映射（手动更正优先），供规则引擎 O(1) 复用 */
+    fun resolvedRolesMap(bookId: String): Map<String, DialogRole> {
+        if (bookId.isBlank()) return emptyMap()
+        synchronized(lock) {
+            val entry = books[bookId] ?: return emptyMap()
+            entry.resolvedCache?.let { return it }
+            val map = HashMap<String, DialogRole>(entry.votes.size + entry.manualOverrides.size)
+            for ((name, v) in entry.votes) {
+                if (name in entry.ignoredNames) continue
+                v.resolvedRole()?.let { map[name] = it }
+            }
+            for ((name, role) in entry.manualOverrides) {
+                if (name in entry.ignoredNames) continue
+                map[name] = role
+            }
+            entry.resolvedCache = map
+            return map
         }
     }
 
     fun lookupRole(bookId: String, name: String): DialogRole? {
         if (bookId.isBlank() || name.isBlank()) return null
         synchronized(lock) {
-            return books[bookId]?.votes?.get(name)?.resolvedRole()
+            val entry = books[bookId] ?: return null
+            if (name in entry.ignoredNames) return null
+            entry.manualOverrides[name]?.let { return it }
+            return entry.votes[name]?.resolvedRole()
+        }
+    }
+
+    private fun lookupManualOverride(bookId: String, name: String): DialogRole? {
+        if (bookId.isBlank() || name.isBlank()) return null
+        synchronized(lock) {
+            val entry = books[bookId] ?: return null
+            if (name in entry.ignoredNames) return null
+            return entry.manualOverrides[name]
         }
     }
 
@@ -172,6 +360,9 @@ internal class BookCharacterGenderStore {
 
         if (span == "她") return DialogRole.FEMALE
         if (span == "他") return DialogRole.MALE
+
+        // 手动更正最高优先（即使角色名含称谓字样，用户手动指定也绝对生效）
+        lookupManualOverride(bookId, span)?.let { return it }
 
         // 显式性别称谓优先（如 少女 / 二小姐 / 紫霞仙子 / 少年 / 老者）
         val isMaleTitle = DIRECT_MALE_TITLE_REGEX.containsMatchIn(span)
@@ -213,9 +404,13 @@ internal class BookCharacterGenderStore {
     }
 
     companion object {
+        internal const val CACHE_FILE_NAME = "character_gender_table_v2.tsv"
         private const val MAX_BOOKS = 6
         private const val FEMALE_RATIO_THRESHOLD = 0.85f
         private const val CACHE_HEADER = "#lreader_char_gender_v2"
+
+        private fun sanitizeName(raw: String): String =
+            raw.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').trim()
 
         /** 颜色/服饰/物品后缀保护（对齐 table_rules.md MODIFIER_AFTER）：紧跟这些字时不视为角色名 */
         internal const val COLOR_OR_ITEM_SUFFIXES = "色布衣裙袍衫服帽鞋袜巾帕带簪钗佩牌纸笔书扇杯碗盘盒袋包被帘帐光"

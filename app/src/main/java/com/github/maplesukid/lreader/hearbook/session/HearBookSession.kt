@@ -20,8 +20,13 @@ import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
 import com.github.maplesukid.lreader.hearbook.audio.AudioCodec
 import com.github.maplesukid.lreader.hearbook.audio.AudioTaskManager
+import com.github.maplesukid.lreader.hearbook.audio.BookCharacterEntry
+import com.github.maplesukid.lreader.hearbook.audio.BookCharacterGenderStore
+import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 import com.github.maplesukid.lreader.core.data.BookMeta
 import com.github.maplesukid.lreader.hearbook.audio.GenerationScheduler
+import java.io.File
+import kotlinx.coroutines.withContext
 import com.github.maplesukid.lreader.core.data.AppSettings
 import com.github.maplesukid.lreader.core.data.HearBookLog
 import com.github.maplesukid.lreader.hearbook.audio.HearBookPlaybackService
@@ -578,6 +583,103 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             HearBookLog.info("对白", "已同步刷新对白剧本引擎状态")
         }
     }
+
+    private fun characterTableFile(bid: String): File? {
+        val r = repo ?: return null
+        if (bid.isBlank()) return null
+        return File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
+    }
+
+    /** 读取指定书维护的角色性别表（优先从磁盘缓存恢复，不触发写盘与音频清理） */
+    internal suspend fun loadBookCharacters(bid: String): List<BookCharacterEntry> = withContext(Dispatchers.IO) {
+        val t = tts ?: return@withContext emptyList()
+        if (bid.isBlank()) return@withContext emptyList()
+        characterTableFile(bid)?.let { f ->
+            if (f.isFile) t.loadBookCharacterCache(bid, f)
+        }
+        t.listBookCharacters(bid)
+    }
+
+    /** 扫描本书章节提取角色性别表并落盘（保留用户已手动更正/屏蔽项，不删旧音频） */
+    internal suspend fun scanBookCharacters(bid: String, focusChapter: Int = -1): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            val r = repo ?: return@withContext emptyList()
+            if (bid.isBlank()) return@withContext emptyList()
+            val file = characterTableFile(bid)
+            if (file != null && file.isFile) t.loadBookCharacterCache(bid, file)
+            val meta = _book.value?.takeIf { it.id == bid } ?: r.readMeta(bid)
+            val count = meta?.chapters?.size ?: 0
+            if (count > 0) {
+                val indices = LinkedHashSet<Int>()
+                if (count <= 120) {
+                    for (idx in 0 until count) indices.add(idx)
+                } else {
+                    for (idx in 0 until minOf(count, 40)) indices.add(idx)
+                    if (focusChapter in 0 until count) {
+                        for (idx in (focusChapter - 15).coerceAtLeast(0)..minOf(focusChapter + 15, count - 1)) {
+                            indices.add(idx)
+                        }
+                    }
+                    val step = (count / 50).coerceAtLeast(1)
+                    var idx = 0
+                    while (idx < count) {
+                        indices.add(idx)
+                        idx += step
+                    }
+                }
+                val chapters = ArrayList<Pair<String, String>>(indices.size)
+                for (ci in indices) {
+                    val content = runCatching { r.readChapter(bid, ci)?.content }.getOrNull()
+                    if (!content.isNullOrBlank()) {
+                        chapters.add("$bid#$ci" to content)
+                    }
+                }
+                t.warmupBookCharacters(bid, chapters)
+                if (file != null) t.saveBookCharacterCache(bid, file)
+                t.invalidateBookScriptCache(bid)
+            }
+            t.listBookCharacters(bid)
+        }
+
+    /** 手动设置/新增角色性别并落盘（仅影响后续新生成音频，不动已缓存旧音频） */
+    internal suspend fun setBookCharacterRole(bid: String, name: String, role: DialogRole): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            if (bid.isBlank()) return@withContext emptyList()
+            val file = characterTableFile(bid)
+            if (file != null && file.isFile) t.loadBookCharacterCache(bid, file)
+            if (t.setBookCharacterRole(bid, name, role) && file != null) {
+                t.saveBookCharacterCache(bid, file)
+            }
+            t.listBookCharacters(bid)
+        }
+
+    /** 撤销某角色的手动更正（恢复自动识别结果） */
+    internal suspend fun clearBookCharacterOverride(bid: String, name: String): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            if (bid.isBlank()) return@withContext emptyList()
+            val file = characterTableFile(bid)
+            if (file != null && file.isFile) t.loadBookCharacterCache(bid, file)
+            if (t.clearBookCharacterOverride(bid, name) && file != null) {
+                t.saveBookCharacterCache(bid, file)
+            }
+            t.listBookCharacters(bid)
+        }
+
+    /** 删除并屏蔽某条角色记录（防止脏词后续重新被扫出） */
+    internal suspend fun removeBookCharacter(bid: String, name: String): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            if (bid.isBlank()) return@withContext emptyList()
+            val file = characterTableFile(bid)
+            if (file != null && file.isFile) t.loadBookCharacterCache(bid, file)
+            if (t.removeBookCharacter(bid, name) && file != null) {
+                t.saveBookCharacterCache(bid, file)
+            }
+            t.listBookCharacters(bid)
+        }
     /** 让在途合成任务全部作废：清空音频、改朗读选项时用 */
     override fun invalidateWorkers() = scheduler.invalidate()
 

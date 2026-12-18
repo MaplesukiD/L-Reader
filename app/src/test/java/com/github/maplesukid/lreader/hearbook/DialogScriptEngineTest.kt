@@ -1,12 +1,15 @@
 package com.github.maplesukid.lreader.hearbook
 
 import com.github.maplesukid.lreader.hearbook.audio.BookCharacterGenderStore
+import com.github.maplesukid.lreader.hearbook.audio.BookRuleDialogScriptEngine
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 import com.github.maplesukid.lreader.hearbook.audio.DialogSpeakerPredictor
+import com.github.maplesukid.lreader.hearbook.audio.GenerationScheduler
 import com.github.maplesukid.lreader.hearbook.audio.OnnxDialogScriptEngine
 import com.github.maplesukid.lreader.hearbook.audio.RuleDialogScriptEngine
 import com.github.maplesukid.lreader.hearbook.audio.WordPieceTokenizer
 import com.github.maplesukid.tts.local.OnnxDialogClassifier
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -441,5 +444,159 @@ class DialogScriptEngineTest {
             dualGender = true,
         ) { s, _ -> listOf(s) }
         assertTrue(pieces.any { it.role == DialogRole.MALE })
+    }
+
+    @Test
+    fun bookGenderStoreManualOverrideAndIgnoreSurviveScansAndPersistence() {
+        val store = BookCharacterGenderStore()
+        store.ingestChapter("book-m", "book-m#0", "少年林青道：“老子才不怕！”少女脏词轻笑。")
+        assertEquals(DialogRole.MALE, store.lookupRole("book-m", "林青"))
+        assertEquals(DialogRole.FEMALE, store.lookupRole("book-m", "脏词"))
+
+        // 手动把林青改为女声，删除屏蔽“脏词”
+        assertTrue(store.setManualRole("book-m", "林青", DialogRole.FEMALE))
+        assertTrue(store.removeCharacter("book-m", "脏词"))
+        assertEquals(DialogRole.FEMALE, store.lookupRole("book-m", "林青"))
+        assertNull(store.lookupRole("book-m", "脏词"))
+
+        // 后续扫章再出现更多男票和脏词，均不得覆盖手动更正或复活已删除词
+        store.ingestChapter("book-m", "book-m#1", "公子林青冷哼，他转身离去。少女脏词又笑道：“哼。”")
+        assertEquals(DialogRole.FEMALE, store.lookupRole("book-m", "林青"))
+        assertNull(store.lookupRole("book-m", "脏词"))
+        assertTrue(store.listCharacters("book-m").none { it.name == "脏词" })
+
+        // 落盘并重新加载到全新 Store 实例，验证手动更正与屏蔽项完整保留
+        val tmp = File.createTempFile("char_gender_test_", ".tsv")
+        try {
+            store.markWarmedUp("book-m")
+            store.saveToFile("book-m", tmp)
+
+            val reloaded = BookCharacterGenderStore()
+            assertTrue(reloaded.loadFromFile("book-m", tmp))
+            assertEquals(DialogRole.FEMALE, reloaded.lookupRole("book-m", "林青"))
+            assertNull(reloaded.lookupRole("book-m", "脏词"))
+            val linEntry = reloaded.listCharacters("book-m").first { it.name == "林青" }
+            assertTrue(linEntry.isManual)
+            assertTrue(linEntry.hasAutoVotes)
+
+            // 撤销手动更正后恢复自动识别（MALE）
+            assertTrue(reloaded.clearManualRole("book-m", "林青"))
+            assertEquals(DialogRole.MALE, reloaded.lookupRole("book-m", "林青"))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun bookRuleEngineAppliesBookTableAndManualOverridesWithoutOnnx() {
+        val store = BookCharacterGenderStore()
+        val ruleEngine = BookRuleDialogScriptEngine(store)
+        ruleEngine.warmupBook("book-r", listOf("book-r#0" to "少女林清寒缓步走来，她轻轻点头。少年洛青舟皱眉。"))
+        // 把洛青舟手动更正为女声验证手动表在纯规则模式同样优先
+        store.setManualRole("book-r", "洛青舟", DialogRole.FEMALE)
+
+        // 第 5 章正文里没有任何“她/他/少女/少年”代词称谓，全靠整书角色表识别
+        val sents = listOf(
+            "林清寒道：“今日便到此为止吧。”",
+            "洛青舟轻声道：“我也正有此意。”",
+        )
+        val pieces = ruleEngine.parseGroup(
+            chapterKey = "book-r#5",
+            cleanedSentences = sents,
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+        ) { s, _ -> listOf(s) }
+        val dialogRoles = pieces.filter { it.role != DialogRole.NARRATION }.map { it.role }
+        assertEquals(listOf(DialogRole.FEMALE, DialogRole.FEMALE), dialogRoles)
+
+        // 把洛青舟改回男声后，下一次解析立刻按新性别生效
+        store.setManualRole("book-r", "洛青舟", DialogRole.MALE)
+        val updated = ruleEngine.parseGroup(
+            chapterKey = "book-r#5",
+            cleanedSentences = sents,
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+        ) { s, _ -> listOf(s) }
+        val updatedRoles = updated.filter { it.role != DialogRole.NARRATION }.map { it.role }
+        assertEquals(listOf(DialogRole.FEMALE, DialogRole.MALE), updatedRoles)
+    }
+
+    @Test
+    fun onnxEngineInvalidatesCachedSlotsWhenCharacterTableChanges() {
+        val store = BookCharacterGenderStore()
+        store.ingestChapter("bookInv", "bookInv#0", "少年林青冷笑一声。")
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction =
+                DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.02f,
+                    speakerSpan = "林青",
+                    spanMargin = 7.0f,
+                    spanContextText = prevCtx,
+                    spanCharStart = prevCtx.indexOf("林青").coerceAtLeast(0),
+                )
+        }
+        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+        val sents = listOf("林青道：“今天风很大。”")
+        engine.prepareChapter("bookInv#1", sents)
+        val before = engine.parseGroup("bookInv#1", sents, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+        assertEquals(DialogRole.MALE, before.last().role)
+
+        // 用户手动更正并刷新内存剧本缓存后，后续解析立即变女声
+        store.setManualRole("bookInv", "林青", DialogRole.FEMALE)
+        engine.invalidateBookCache("bookInv")
+        engine.prepareChapter("bookInv#1", sents)
+        val after = engine.parseGroup("bookInv#1", sents, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+        assertEquals(DialogRole.FEMALE, after.last().role)
+    }
+
+    @Test
+    fun jumpPlaybackPackingPreservesFemaleRoleAcrossSplitLeadAndTailBatches() {
+        val store = BookCharacterGenderStore()
+        store.setManualRole("bookJump", "林清寒", DialogRole.FEMALE)
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction =
+                DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.01f,
+                    speakerSpan = if ("林清寒" in prevCtx) "林清寒" else "少年",
+                    spanMargin = 8.0f,
+                    spanContextText = prevCtx,
+                    spanCharStart = prevCtx.indexOf("林清寒").coerceAtLeast(0),
+                )
+        }
+        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+        val rawChapter = """
+            前文铺垫一段旁白，说明此时正在山门之前。
+            林清寒轻声道：“这件事其实我早就知道了，只是之前一直没有机会告诉你，今天既然说到这里，不如把所有误会一次说清楚吧。”
+            山风吹过树梢，落叶纷飞。
+        """.trimIndent()
+        val allSentences = rawChapter.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+        // 模拟跳转到第 1 句（中段起跳）：先建立整章索引再解析跳转片段，然后打包 L + T0/T1
+        engine.prepareChapter("bookJump#2", allSentences, rawChapterText = rawChapter)
+        val jumpSentences = allSentences.subList(1, allSentences.size)
+        val parsedPieces = engine.parseGroup(
+            chapterKey = "bookJump#2",
+            cleanedSentences = jumpSentences,
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+        ) { s, _ -> listOf(s) }
+        val batches = GenerationScheduler.packJumpPieceBatches(parsedPieces)
+
+        assertTrue("长句跳转应切出极速首包与至少一个尾包", batches.size >= 2)
+        val leadChars = batches.first().sumOf { it.text.length }
+        assertTrue("首包 L 应保持轻量化 (<=28字)，实际=$leadChars", leadChars <= 28)
+        // 关键回归断言：引号被切分到 L 和 T0/T1 后，每一段对白都必须保留 FEMALE，绝不能丢角色退化为旁白或男声
+        val allPacked = batches.flatten()
+        val quoteChunks = allPacked.filter { it.sentenceIndex == 0 && "林清寒" !in it.text }
+        assertTrue("对白应跨首包与尾包拆成多段", quoteChunks.size >= 2)
+        assertTrue("被切分到首包和尾包的每一段对白都必须保持 FEMALE 角色", quoteChunks.all { it.role == DialogRole.FEMALE })
+        assertEquals(
+            "打包前后文本必须完全无损",
+            parsedPieces.joinToString("") { it.text },
+            allPacked.joinToString("") { it.text },
+        )
     }
 }

@@ -27,6 +27,8 @@ import com.github.maplesukid.lreader.core.data.HearBookProgress
 import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.core.data.HearChapter
 import com.github.maplesukid.lreader.core.data.ReplaceRule
+import com.github.maplesukid.lreader.hearbook.audio.BookCharacterEntry
+import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 import com.github.maplesukid.lreader.hearbook.audio.SleepTimer
 import com.github.maplesukid.lreader.core.data.TxtParser
 import com.github.maplesukid.lreader.core.data.bookNameFromUri
@@ -260,6 +262,16 @@ class HearBookViewModel(
         HearBookSession.setVoice(model, voice, dialog, dialogFemale)
     fun onAudioOptionChanged() = HearBookSession.onAudioOptionChanged()
     fun onDialogClassifierChanged() = HearBookSession.onDialogClassifierChanged()
+    internal suspend fun loadBookCharacters(bookId: String): List<BookCharacterEntry> =
+        HearBookSession.loadBookCharacters(bookId)
+    internal suspend fun scanBookCharacters(bookId: String, focusChapter: Int = -1): List<BookCharacterEntry> =
+        HearBookSession.scanBookCharacters(bookId, focusChapter)
+    internal suspend fun setBookCharacterRole(bookId: String, name: String, role: DialogRole): List<BookCharacterEntry> =
+        HearBookSession.setBookCharacterRole(bookId, name, role)
+    internal suspend fun clearBookCharacterOverride(bookId: String, name: String): List<BookCharacterEntry> =
+        HearBookSession.clearBookCharacterOverride(bookId, name)
+    internal suspend fun removeBookCharacter(bookId: String, name: String): List<BookCharacterEntry> =
+        HearBookSession.removeBookCharacter(bookId, name)
     suspend fun quiesceAudioTasks() = HearBookSession.quiesceAudioTasks()
     fun clearAudioState() = HearBookSession.clearAudioState()
     fun batchChapters(indices: List<Int>) = HearBookSession.batchChapters(indices)

@@ -43,6 +43,9 @@ internal interface DialogScriptEngine {
     /** 将整书角色性别表落盘 */
     fun saveBookCharacterCache(bookId: String, file: File) {}
 
+    /** 角色性别表被用户手动修改或补扫后，清空该书内存里的已评判槽位缓存（不动磁盘旧音频） */
+    fun invalidateBookCache(bookId: String) {}
+
     fun parseGroup(
         chapterKey: String,
         cleanedSentences: List<String>,
@@ -71,6 +74,69 @@ internal object RuleDialogScriptEngine : DialogScriptEngine {
         dualGender = dualGender,
         splitFn = splitFn,
     )
+}
+
+/**
+ * 接入整书角色性别表的规则策略（未下载 ONNX 小模型时使用）：
+ * 复用同一份 [BookCharacterGenderStore]，让自动提取与用户手动更正的角色性别在纯规则模式下同样生效。
+ */
+internal class BookRuleDialogScriptEngine(
+    private val bookGenderStore: BookCharacterGenderStore,
+) : DialogScriptEngine {
+    private fun bookIdFromChapterKey(chapterKey: String): String =
+        chapterKey.substringBefore('#').ifEmpty { chapterKey }
+
+    override fun needsBookWarmup(bookId: String): Boolean =
+        bookGenderStore.needsWarmup(bookId)
+
+    override fun warmupBook(bookId: String, chapters: List<Pair<String, String>>) {
+        if (bookId.isBlank()) return
+        for ((chKey, rawText) in chapters) {
+            if (rawText.isNotBlank()) {
+                bookGenderStore.ingestChapter(bookId, chKey, rawText)
+            }
+        }
+        bookGenderStore.markWarmedUp(bookId)
+    }
+
+    override fun loadBookCharacterCache(bookId: String, file: File): Boolean =
+        bookGenderStore.loadFromFile(bookId, file)
+
+    override fun saveBookCharacterCache(bookId: String, file: File) {
+        bookGenderStore.saveToFile(bookId, file)
+    }
+
+    override fun prepareChapter(chapterKey: String, allSentences: List<String>, rawChapterText: String) {
+        val bookId = bookIdFromChapterKey(chapterKey)
+        val sourceText = if (rawChapterText.isNotBlank()) rawChapterText else allSentences.joinToString("")
+        if (bookId.isNotEmpty() && sourceText.isNotBlank()) {
+            bookGenderStore.ingestChapter(bookId, chapterKey, sourceText)
+        }
+    }
+
+    override fun parseGroup(
+        chapterKey: String,
+        cleanedSentences: List<String>,
+        maxSegChars: Int,
+        multiRoleEnabled: Boolean,
+        dualGender: Boolean,
+        splitFn: (String, Int) -> List<String>,
+    ): List<ScriptPiece> {
+        val bookId = bookIdFromChapterKey(chapterKey)
+        val roles = if (multiRoleEnabled && bookId.isNotEmpty()) {
+            bookGenderStore.resolvedRolesMap(bookId)
+        } else {
+            emptyMap()
+        }
+        return DialogScriptParser.parseGroup(
+            cleanedSentences = cleanedSentences,
+            maxSegChars = maxSegChars,
+            multiRoleEnabled = multiRoleEnabled,
+            dualGender = dualGender,
+            splitFn = splitFn,
+            bookCharacterRoles = roles,
+        )
+    }
 }
 
 /**
@@ -208,6 +274,18 @@ internal class OnnxDialogScriptEngine(
 
     override fun saveBookCharacterCache(bookId: String, file: File) {
         bookGenderStore.saveToFile(bookId, file)
+    }
+
+    override fun invalidateBookCache(bookId: String) {
+        if (bookId.isBlank()) return
+        synchronized(lock) {
+            val it = chapterCache.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (e.value.bookId == bookId) it.remove()
+            }
+            quoteCache.clear()
+        }
     }
 
     /**

@@ -225,8 +225,12 @@ class HearBookTts(context: Context) {
     @Volatile
     private var loadFailedLogged = false
 
+    internal val characterStore = BookCharacterGenderStore()
+
+    private val ruleScriptEngine = BookRuleDialogScriptEngine(characterStore)
+
     @Volatile
-    private var scriptEngine: DialogScriptEngine = RuleDialogScriptEngine
+    private var scriptEngine: DialogScriptEngine = ruleScriptEngine
 
     @Volatile
     private var onnxClassifier: OnnxDialogClassifier? = null
@@ -238,7 +242,7 @@ class HearBookTts(context: Context) {
         refreshScriptEngine()
     }
 
-    /** 按本地小模型就绪状态自动装配策略：已下载则切 OnnxDialogScriptEngine，否则走 RuleDialogScriptEngine */
+    /** 按本地小模型就绪状态自动装配策略：已下载则切 OnnxDialogScriptEngine，否则走接入角色表的规则引擎 */
     fun refreshScriptEngine() {
         val ready = DialogClassifierStorage.isReady(appContext)
         if (ready == onnxActive) return
@@ -268,7 +272,8 @@ class HearBookTts(context: Context) {
                             return OnnxDialogScriptEngine.decodeBestSpan(enc, out)
                         }
                     },
-                    fallback = RuleDialogScriptEngine,
+                    bookGenderStore = characterStore,
+                    fallback = ruleScriptEngine,
                 )
                 onnxActive = true
                 lastPreparedChapterKey = ""
@@ -277,7 +282,7 @@ class HearBookTts(context: Context) {
         }
         onnxClassifier?.close()
         onnxClassifier = null
-        scriptEngine = RuleDialogScriptEngine
+        scriptEngine = ruleScriptEngine
         onnxActive = false
         lastPreparedChapterKey = ""
     }
@@ -296,9 +301,8 @@ class HearBookTts(context: Context) {
     @Volatile
     private var lastPreparedChapterKey: String = ""
 
-    /** 整章加载后通知当前剧本引擎做可选预处理（优先传入原始章节文本，严格对齐训练时的完整引号与段落换行口径） */
+    /** 整章加载后通知当前剧本引擎做预处理（规则模式与 ONNX 模式均接入整书角色表，ONNX 模式额外建完整引号槽位索引） */
     fun prepareChapterScript(chapterKey: String, allSentences: List<String>, rawChapterText: String = "") {
-        if (scriptEngine === RuleDialogScriptEngine) return
         if (dialogVoiceId == DIALOG_VOICE_OFF && dialogFemaleVoiceId == DIALOG_VOICE_OFF) return
         val cacheKey = "$chapterKey|$skipBrackets|${allSentences.size}|${rawChapterText.length}"
         if (cacheKey == lastPreparedChapterKey) return
@@ -307,24 +311,59 @@ class HearBookTts(context: Context) {
         lastPreparedChapterKey = cacheKey
     }
 
-    /** 是否需要对整本书做一次性角色性别表预热（仅在 ONNX 两阶段引擎启用且该书未预热时返回 true） */
+    /** 是否需要对整本书做一次性角色性别表预热（规则与 ONNX 模式共用同一份角色表） */
     fun needsBookCharacterWarmup(bookId: String): Boolean =
-        scriptEngine !== RuleDialogScriptEngine && scriptEngine.needsBookWarmup(bookId)
+        characterStore.needsWarmup(bookId)
 
     /** 一次性预热整书角色性别表（按章去重，无副作用） */
     fun warmupBookCharacters(bookId: String, chapters: List<Pair<String, String>>) {
-        if (scriptEngine === RuleDialogScriptEngine) return
-        scriptEngine.warmupBook(bookId, chapters)
+        if (bookId.isBlank()) return
+        for ((chKey, rawText) in chapters) {
+            if (rawText.isNotBlank()) {
+                characterStore.ingestChapter(bookId, chKey, rawText)
+            }
+        }
+        characterStore.markWarmedUp(bookId)
     }
 
-    /** 从磁盘缓存加载整书角色性别表，命中返回 true */
+    /** 从磁盘缓存加载整书角色性别表，命中且已预热返回 true */
     fun loadBookCharacterCache(bookId: String, file: File): Boolean =
-        scriptEngine !== RuleDialogScriptEngine && scriptEngine.loadBookCharacterCache(bookId, file)
+        characterStore.loadFromFile(bookId, file)
 
     /** 将整书角色性别表落盘 */
     fun saveBookCharacterCache(bookId: String, file: File) {
-        if (scriptEngine === RuleDialogScriptEngine) return
-        scriptEngine.saveBookCharacterCache(bookId, file)
+        characterStore.saveToFile(bookId, file)
+    }
+
+    /** 获取当前书的角色性别表快照 */
+    internal fun listBookCharacters(bookId: String): List<BookCharacterEntry> =
+        characterStore.listCharacters(bookId)
+
+    /** 手动更正/新增角色性别，并仅清空内存中的剧本解析缓存（不动已缓存音频） */
+    internal fun setBookCharacterRole(bookId: String, name: String, role: DialogRole): Boolean {
+        val ok = characterStore.setManualRole(bookId, name, role)
+        if (ok) invalidateBookScriptCache(bookId)
+        return ok
+    }
+
+    /** 撤销某角色的手动更正（恢复自动识别） */
+    internal fun clearBookCharacterOverride(bookId: String, name: String): Boolean {
+        val ok = characterStore.clearManualRole(bookId, name)
+        if (ok) invalidateBookScriptCache(bookId)
+        return ok
+    }
+
+    /** 删除并屏蔽某条角色记录（防止非人名脏词后续再被扫出） */
+    internal fun removeBookCharacter(bookId: String, name: String): Boolean {
+        val ok = characterStore.removeCharacter(bookId, name)
+        if (ok) invalidateBookScriptCache(bookId)
+        return ok
+    }
+
+    /** 清空该书在内存里的剧本解析槽位缓存，使后续新生成的音频立刻按最新角色表生效 */
+    internal fun invalidateBookScriptCache(bookId: String) {
+        scriptEngine.invalidateBookCache(bookId)
+        lastPreparedChapterKey = ""
     }
 
     /** 由 [HearBookSession] 在每次合成前同步当前设置 */
@@ -383,6 +422,7 @@ class HearBookTts(context: Context) {
         outFile: File,
         previewFile: File? = null,
         onPreviewReady: ((file: File, durMs: Int) -> Unit)? = null,
+        chapterKey: String = "",
     ): Int {
         if (!ensure()) {
             val err = if (isCurrentModelMissing()) TtsError.ModelMissing else TtsError.Load()
@@ -402,7 +442,7 @@ class HearBookTts(context: Context) {
         val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
             ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
         val pieces = scriptEngine.parseGroup(
-            chapterKey = "",
+            chapterKey = chapterKey,
             cleanedSentences = listOf(speakText),
             maxSegChars = maxSeg,
             multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
@@ -410,6 +450,44 @@ class HearBookTts(context: Context) {
             splitFn = ::splitSegments,
         )
         return synthesizePieces(pieces, outFile, previewFile, onPreviewReady)
+    }
+
+    /**
+     * 基于整章索引与角色性别表解析一组句子，返回已带 [DialogRole] 与 `sentenceIndex` 的剧本片段。
+     * 供「极速句级跳播」在切分首包/尾包前先完成完整男女识别，杜绝硬切字数劈断引号或丢失整书角色表。
+     */
+    internal fun parseGroupPieces(
+        groupSentences: List<String>,
+        chapterKey: String = "",
+    ): List<DialogScriptParser.ScriptPiece> {
+        val model = modelId
+        val skip = skipBrackets
+        val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
+        val maleDlgModel = dialogModelFor(dialogVoiceId)
+            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
+            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val cleanedList = groupSentences.map { cleanSentence(it, skip) }
+        return scriptEngine.parseGroup(
+            chapterKey = chapterKey,
+            cleanedSentences = cleanedList,
+            maxSegChars = maxSeg,
+            multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
+            dualGender = maleDlgModel != null && femaleDlgModel != null && maleDlgModel != femaleDlgModel,
+            splitFn = ::splitSegments,
+        )
+    }
+
+    /** 直接合成已解析好角色的片段列表（保留男女/旁白角色，不再重复解析） */
+    internal suspend fun synthesizePreparsedPieces(
+        pieces: List<DialogScriptParser.ScriptPiece>,
+        outFile: File,
+    ): Int {
+        if (!ensure()) {
+            val err = if (isCurrentModelMissing()) TtsError.ModelMissing else TtsError.Load()
+            throw HearBookTtsException(err)
+        }
+        return synthesizePieces(pieces, outFile)
     }
 
     /**
