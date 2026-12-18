@@ -81,3 +81,7 @@
 -keepclassmembers class com.github.maplesukid.tts.local.** {
     java.lang.Integer invoke(float[]);
 }
+
+# ---- ONNX Runtime（端侧对白分类 JNI）----
+-keep class ai.onnxruntime.** { *; }
+-keepclassmembers class ai.onnxruntime.** { *; }

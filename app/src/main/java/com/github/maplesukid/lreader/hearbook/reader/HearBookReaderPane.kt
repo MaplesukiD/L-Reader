@@ -123,8 +123,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.Image
@@ -165,6 +163,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -435,23 +434,20 @@ internal fun ReaderPane(
 
     /** 流 item 摊平：每章先一个标题 item，再是段落 item（key 带章号，跨章不冲突） */
     val streamItems = remember(stream, catalog) {
-        val out = ArrayList<StreamItem>(stream.sumOf { it.paras.size + 1 })
-        for (sc in stream) {
-            val title = catalog?.displayTitle(sc.chapter) ?: splitChapterTitle(sc.title)
-            out.add(StreamItem.Title(sc.chapter, title))
-            sc.paras.forEachIndexed { pi, r -> out.add(StreamItem.Para(sc.chapter, pi, r)) }
+        ReaderStreamLogic.flatten(stream) { sc ->
+            catalog?.displayTitle(sc.chapter) ?: splitChapterTitle(sc.title)
         }
-        out
     }
 
-    /** 可见首 item 所在的章（滚动模式的"当前可见章"） */
-    val streamChapter: Int = streamItems.getOrNull(firstVisiblePara)?.chapter ?: reader.chapter
+    /** 可见首 item 所在的章（滚动模式的"当前可见章"）；按流长钳位防止切章首帧读到旧章越界下标 */
+    val safeFirstVisiblePara = firstVisiblePara.coerceIn(0, (streamItems.size - 1).coerceAtLeast(0))
+    val streamChapter: Int = streamItems.getOrNull(safeFirstVisiblePara)?.chapter ?: reader.chapter
     val streamData: StreamChapter? = remember(stream, streamChapter) {
         stream.firstOrNull { it.chapter == streamChapter }
     }
     /** 可见首 item 在该章内的首句号（标题 item = 0） */
-    val streamSentence: Int = remember(streamData, firstVisiblePara, streamItems) {
-        val v = streamItems.getOrNull(firstVisiblePara)
+    val streamSentence: Int = remember(streamData, safeFirstVisiblePara, streamItems) {
+        val v = streamItems.getOrNull(safeFirstVisiblePara)
         if (v is StreamItem.Para) streamData?.paras?.getOrNull(v.paraIdx)?.first ?: 0 else 0
     }
     val streamCount: Int = (streamData?.sentences?.size ?: 0).coerceAtLeast(1)
@@ -460,11 +456,11 @@ internal fun ReaderPane(
 
     /** 章标题 item 下标，找不到返回 -1 */
     fun streamTitleIndex(chapter: Int): Int =
-        streamItems.indexOfFirst { it is StreamItem.Title && it.chapter == chapter }
+        ReaderStreamLogic.titleIndex(streamItems, chapter)
 
     /** (章, 段) → 流 item 下标，找不到返回 -1 */
     fun streamItemIndex(chapter: Int, paraIdx: Int): Int =
-        streamItems.indexOfFirst { it is StreamItem.Para && it.chapter == chapter && it.paraIdx == paraIdx }
+        ReaderStreamLogic.paraIndex(streamItems, chapter, paraIdx)
 
     /** 章正文解析（流式追加用）：和打开章同一份规则/分组口径，解析放后台线程 */
     suspend fun parseStreamChapter(next: Int, b: BookMeta): StreamChapter? {
@@ -491,17 +487,13 @@ internal fun ReaderPane(
     fun loadNextIntoStream() {
         if (loadingStream || isPaged) return
         val b = bookMeta ?: return
-        val next = (stream.lastOrNull()?.chapter ?: reader.chapter) + 1
-        if (next >= b.chapters.size) return
-        if (stream.any { it.chapter == next }) return
+        val next = ReaderStreamLogic.nextChapterToLoad(stream, reader.chapter, b.chapters.size) ?: return
         loadingStream = true
         paneScope.launch {
             try {
                 val sc = parseStreamChapter(next, b) ?: return@launch
-                if ((stream.lastOrNull()?.chapter ?: reader.chapter) + 1 == next &&
-                    stream.none { it.chapter == next }
-                ) {
-                    stream = stream + sc
+                ReaderStreamLogic.planAppend(stream, reader.chapter, sc)?.let { updated ->
+                    stream = updated
                 }
             } finally {
                 loadingStream = false
@@ -509,36 +501,40 @@ internal fun ReaderPane(
         }
     }
 
-    /** 把上一章接进流头；等 Compose 完成重组后再按原像素偏移补偿，避免进章碰上方误跳上一章开头 */
-    fun loadPrevIntoStream(fromItem: Int) {
+    /**
+     * 把上一章接进流头并向上平滑露出上一章末尾（方案 A：无缝接着滑）：
+     * 1. 等待重组带超时保护，彻底杜绝 loadingStream/autoScrolling 永久卡死；
+     * 2. 先接管触摸过拉锁再精确定位到原当前章位置，避免 scrollToItem 被 UserInput 静默取消；
+     * 3. 紧接着向上平滑滚出 [revealPx]，让上一章结尾自然露在当前章标题上方。
+     */
+    fun loadPrevIntoStream(revealPx: Float, onUserPrevTriggered: () -> Unit = {}) {
         if (loadingStream || isPaged) return
-        val prev = (stream.firstOrNull()?.chapter ?: reader.chapter) - 1
-        if (prev < 0) return
-        if (stream.any { it.chapter == prev }) return
+        val prev = ReaderStreamLogic.prevChapterToLoad(stream, reader.chapter) ?: return
         val b = bookMeta ?: return
         loadingStream = true
         paneScope.launch {
             try {
                 val sc = parseStreamChapter(prev, b) ?: return@launch
-                if ((stream.firstOrNull()?.chapter ?: reader.chapter) - 1 == prev &&
-                    stream.none { it.chapter == prev }
-                ) {
-                    val curIndex = listState.firstVisibleItemIndex
-                    val curOffset = listState.firstVisibleItemScrollOffset
-                    val added = sc.paras.size + 1
-                    val expectedTotal = streamItems.size + added
-                    stream = listOf(sc) + stream
-                    try {
-                        autoScrolling = true
-                        // 等待 LazyColumn 完成新列表测量后再补偿滚动位置，否则会落回新流 index=0（上一章开头）
-                        snapshotFlow { listState.layoutInfo.totalItemsCount }
-                            .first { it >= expectedTotal }
-                        val targetIdx = (curIndex + added).coerceAtLeast(0)
-                        runCatching { listState.scrollToItem(targetIdx, curOffset) }
-                        firstVisiblePara = targetIdx
-                    } finally {
-                        autoScrolling = false
+                val plan = ReaderStreamLogic.planPrepend(
+                    stream = stream,
+                    fallbackChapter = reader.chapter,
+                    prevChapter = sc,
+                    currentFirstIndex = listState.firstVisibleItemIndex,
+                    currentFirstOffset = listState.firstVisibleItemScrollOffset,
+                ) ?: return@launch
+                onUserPrevTriggered()
+                stream = plan.newStream
+                try {
+                    autoScrolling = true
+                    settlePrependedChapterAndReveal(
+                        listState = listState,
+                        plan = plan,
+                        revealPx = revealPx,
+                    ) { settledIdx ->
+                        firstVisiblePara = settledIdx
                     }
+                } finally {
+                    autoScrolling = false
                 }
             } finally {
                 loadingStream = false
@@ -546,19 +542,26 @@ internal fun ReaderPane(
         }
     }
 
-    /** 只保留 reader.chapter 与可见章 ±1；删掉头部的旧章后把滚动位置前移同样数量 */
+    /** 只保留 reader.chapter 与可见章 ±1；删掉头部的旧章后按精确下标与像素偏移补偿 */
     fun trimStream(vis: Int) {
-        if (stream.size <= 1) return
-        val keep = { c: Int -> c == reader.chapter || c in (vis - 1)..(vis + 1) }
-        val dropHead = stream.takeWhile { !keep(it.chapter) }
-        val tailDropped = stream.drop(dropHead.size).any { !keep(it.chapter) }
-        if (dropHead.isEmpty() && !tailDropped) return
-        val k = dropHead.sumOf { it.paras.size + 1 }
-        stream = stream.drop(dropHead.size).filter { keep(it.chapter) }
-        if (k > 0) paneScope.launch {
+        val plan = ReaderStreamLogic.planTrim(
+            stream = stream,
+            anchorChapter = reader.chapter,
+            visibleChapter = vis,
+            currentFirstIndex = listState.firstVisibleItemIndex,
+            currentFirstOffset = listState.firstVisibleItemScrollOffset,
+        ) ?: return
+        val expectedTotal = ReaderStreamLogic.totalItems(plan.newStream)
+        stream = plan.newStream
+        if (plan.removedHeadItems > 0) paneScope.launch {
             try {
                 autoScrolling = true
-                runCatching { listState.scrollToItem((firstVisiblePara - k).coerceAtLeast(0)) }
+                withTimeoutOrNull(500L) {
+                    snapshotFlow { listState.layoutInfo.totalItemsCount }
+                        .first { it <= expectedTotal }
+                }
+                runCatching { listState.scrollToItem(plan.newFirstIndex, plan.newFirstOffset) }
+                firstVisiblePara = plan.newFirstIndex
             } finally {
                 autoScrolling = false
             }
@@ -582,8 +585,8 @@ internal fun ReaderPane(
 
     // 章内进度：分页模式按页算，滚动模式精确到段内滚动像素比例
     val density = LocalDensity.current
-    val scrollWithinChapter = remember(streamData, firstVisiblePara, scrollItemFrac, streamItems) {
-        chapterScrollFraction(streamData, streamItems, firstVisiblePara, scrollItemFrac)
+    val scrollWithinChapter = remember(streamData, safeFirstVisiblePara, scrollItemFrac, streamItems) {
+        chapterScrollFraction(streamData, streamItems, safeFirstVisiblePara, scrollItemFrac)
     }
     val withinChapter = if (isPaged) {
         (pagerPage.first.toFloat() / pagerPage.second.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -712,6 +715,7 @@ internal fun ReaderPane(
 
     // 进章定位（听书连播进章禁止被文本历史进度拉走瞬移，直接对齐播放起句）
     LaunchedEffect(reader.chapter) {
+        loadingStream = false
         val isListeningHere = hearMode && (play.playing || play.preparing || play.chapter == reader.chapter)
         val saved = if (isListeningHere) {
             playingSentence.takeIf { it >= 0 }
@@ -1531,34 +1535,37 @@ internal fun ReaderPane(
                     ): Float = with(defaultFling) { performFling(initialVelocity * 0.82f) }
                 }
             }
-            val topPullThresholdPx = with(density) { 24.dp.toPx() }
-            val loadPrevNow = rememberUpdatedState(::loadPrevIntoStream)
-            val topPullPrevConnection = remember(listState, topPullThresholdPx) {
-                var pullAccum = 0f
-                object : NestedScrollConnection {
-                    override fun onPostScroll(
-                        consumed: androidx.compose.ui.geometry.Offset,
-                        available: androidx.compose.ui.geometry.Offset,
-                        source: NestedScrollSource,
-                    ): androidx.compose.ui.geometry.Offset {
-                        if (source == NestedScrollSource.UserInput &&
-                            available.y > 0f &&
-                            !autoScrolling &&
-                            !loadingStream &&
-                            listState.firstVisibleItemIndex == 0 &&
-                            listState.firstVisibleItemScrollOffset == 0
-                        ) {
-                            pullAccum += available.y
-                            if (pullAccum >= topPullThresholdPx) {
-                                pullAccum = 0f
-                                loadPrevNow.value(0)
-                            }
-                        } else if (consumed.y != 0f || available.y <= 0f) {
-                            pullAccum = 0f
-                        }
-                        return androidx.compose.ui.geometry.Offset.Zero
+            val topPullThresholdPx = with(density) { 16.dp.toPx() }
+            val topFlingVelocityPx = with(density) { 200.dp.toPx() }
+            val minPrevRevealPx = with(density) { 96.dp.toPx() }
+            val maxPrevRevealPx = with(density) { 260.dp.toPx() }
+            val fallbackPrevRevealPx = with(density) { 160.dp.toPx() }
+            val triggerLoadPrevNow = rememberUpdatedState {
+                val revealPx = if (viewportH > 0f) {
+                    (viewportH * 0.28f).coerceIn(minPrevRevealPx, maxPrevRevealPx)
+                } else {
+                    fallbackPrevRevealPx
+                }
+                loadPrevIntoStream(revealPx) {
+                    if (hearMode && play.playing) {
+                        lastUserScrollAt = SystemClock.elapsedRealtime()
+                        followOk = false
                     }
                 }
+            }
+            val readerChapterNow = rememberUpdatedState(reader.chapter)
+            val topPullPrevConnection = remember(listState, topPullThresholdPx, topFlingVelocityPx) {
+                createTopPullPrevConnection(
+                    listState = listState,
+                    pullThresholdPx = topPullThresholdPx,
+                    flingVelocityThresholdPx = topFlingVelocityPx,
+                    canTrigger = {
+                        !autoScrolling &&
+                            !loadingStream &&
+                            ReaderStreamLogic.prevChapterToLoad(scrollStreamNow.value, readerChapterNow.value) != null
+                    },
+                    onTriggerPrev = { triggerLoadPrevNow.value() },
+                )
             }
             LazyColumn(
                 state = listState,

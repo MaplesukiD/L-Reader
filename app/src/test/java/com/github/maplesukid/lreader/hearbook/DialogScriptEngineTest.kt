@@ -306,6 +306,132 @@ class DialogScriptEngineTest {
     }
 
     @Test
+    fun onnxEngineLazyInfersOnlyCurrentGroupWithoutBlockingFirstGroup() {
+        val store = BookCharacterGenderStore()
+        var calls = 0
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction {
+                calls++
+                val span = if ("林清寒" in prevCtx) "林清寒" else "洛青舟"
+                return DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.02f,
+                    speakerSpan = span,
+                    spanMargin = 7.0f,
+                )
+            }
+        }
+        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+        engine.warmupBook("bookLazy", listOf("bookLazy#0" to "少女林清寒轻笑。少年洛青舟皱眉。"))
+
+        val rawChapter = buildString {
+            appendLine("林清寒轻声道：“第一组开篇对白，马上要播。”")
+            repeat(10) { idx ->
+                appendLine("洛青舟道：“后半章第${idx + 2}条尚未播到的长对白。”")
+            }
+        }
+        val allSentences = rawChapter.lines().filter { it.isNotBlank() }
+
+        // 整章准备只建索引，绝不同步推理整章 11 条引号阻塞首包
+        engine.prepareChapter("bookLazy#1", allSentences, rawChapterText = rawChapter)
+        assertEquals("prepareChapter 不应同步阻塞推理整章引号", 0, calls)
+
+        // 首包只包含第 1 句，应仅推理 1 次
+        val group0 = engine.parseGroup(
+            chapterKey = "bookLazy#1",
+            cleanedSentences = listOf(allSentences.first()),
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+        ) { s, _ -> listOf(s) }
+        assertEquals(DialogRole.FEMALE, group0.last().role)
+        assertEquals("第 0 组首包只应按需推理当前组命中的 1 条引号", 1, calls)
+
+        // 再次解析同一组直接命中槽位缓存，不重复推理
+        engine.parseGroup(
+            chapterKey = "bookLazy#1",
+            cleanedSentences = listOf(allSentences.first()),
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+        ) { s, _ -> listOf(s) }
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun onnxEngineNeverMismatchesShortQuoteIntoUnrelatedLongQuote() {
+        val store = BookCharacterGenderStore()
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction {
+                // 只看紧邻该引号所在当前行的说话人线索，避免把上一行少女语境带进第二句
+                val localPrev = prevCtx.substringAfterLast('\n')
+                val span = if ("少女" in localPrev) "少女" else "少年"
+                return DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.02f,
+                    speakerSpan = span,
+                    spanMargin = 7.0f,
+                )
+            }
+        }
+        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+        val rawChapter = """
+            少女微微一笑道：“好吧，这件事就这么定了，明天出发。”
+            少年点头道：“好吧。”
+            少年冷哼道：“好”
+        """.trimIndent()
+        val allSentences = listOf(
+            "少女微微一笑道：“好吧，这件事就这么定了，明天出发。”",
+            "少年点头道：“好吧。”",
+            "少年冷哼道：“好”",
+        )
+        engine.prepareChapter("bookShort#0", allSentences, rawChapterText = rawChapter)
+
+        // 模拟直接解析后半组（cursor=0 时先遇到短对白“好吧。”和单字“好”）：
+        // 旧子串逻辑会把“好吧”和“好”错误命中第 0 条女性长对白“好吧这件事就这么定了明天出发”而串号成 FEMALE！
+        val group1Pieces = engine.parseGroup(
+            chapterKey = "bookShort#0",
+            cleanedSentences = listOf("少年点头道：“好吧。”", "少年冷哼道：“好”"),
+            maxSegChars = 110,
+            multiRoleEnabled = true,
+            dualGender = true,
+        ) { s, _ -> listOf(s) }
+
+        val maleExactShort = group1Pieces.first { it.text.trim() == "“好吧。”" }
+        // 无标点单字引号按规则解析器口径归入整句旁白，不含独立“好”dialog piece；
+        // 仍须确认这句旁白没有被错误串成女声。
+        val maleOneChar = group1Pieces.first { "“好”" in it.text }
+        assertEquals("短对白“好吧。”必须优先精确匹配男性槽位，绝不能被前面女性长对白子串截胡", DialogRole.MALE, maleExactShort.role)
+        assertTrue("未入索引的单字完整短对白绝不能借位匹配女性长对白串号成 FEMALE", maleOneChar.role != DialogRole.FEMALE)
+    }
+
+    @Test
+    fun onnxEngineLruChapterCacheSurvivesPrefetchOfNextChapter() {
+        val store = BookCharacterGenderStore()
+        val seenPrev = mutableListOf<String>()
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction {
+                seenPrev.add(prevCtx)
+                return DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.02f,
+                    speakerSpan = if ("林清寒" in prevCtx) "林清寒" else "少年",
+                    spanMargin = 7.0f,
+                )
+            }
+        }
+        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+        engine.warmupBook("bookLru", listOf("bookLru#0" to "少女林清寒笑道。"))
+
+        val ch1Raw = "林清寒低声道：“第一章的第二组对白。”"
+        val ch2Raw = "少年道：“第二章预取对白。”"
+        engine.prepareChapter("bookLru#1", listOf(ch1Raw), rawChapterText = ch1Raw)
+        // 模拟后台预取第二章：不应冲掉第一章缓存
+        engine.prepareChapter("bookLru#2", listOf(ch2Raw), rawChapterText = ch2Raw)
+
+        val pieces = engine.parseGroup("bookLru#1", listOf("“第一章的第二组对白。”"), 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+        assertEquals("预取下一章后，第一章仍应保留原章上下文解析出女声", DialogRole.FEMALE, pieces.first().role)
+        assertTrue(seenPrev.any { "林清寒" in it })
+    }
+
+    @Test
     fun ruleEngineMatchesExistingBehavior() {
         val pieces = RuleDialogScriptEngine.parseGroup(
             chapterKey = "ch-3",

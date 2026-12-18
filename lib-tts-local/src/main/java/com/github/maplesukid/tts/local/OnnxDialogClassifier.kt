@@ -40,27 +40,25 @@ class OnnxDialogClassifier(
         }
     }
 
-    private fun ensureSession(): OrtSession? {
-        synchronized(lock) {
-            session?.let { return it }
-            if (!DialogClassifierStorage.isReady(context)) return null
-            return runCatching {
-                val env = OrtEnvironment.getEnvironment()
-                val opts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(1)
-                    setInterOpNumThreads(1)
-                    setCPUArenaAllocator(false)
-                    setMemoryPatternOptimization(false)
-                    addConfigEntry("session.intra_op.allow_spinning", "0")
-                    addConfigEntry("session.inter_op.allow_spinning", "0")
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                }
+    private fun ensureSessionLocked(): OrtSession? {
+        session?.let { return it }
+        if (!DialogClassifierStorage.isReady(context)) return null
+        return runCatching {
+            val env = OrtEnvironment.getEnvironment()
+            OrtSession.SessionOptions().use { opts ->
+                opts.setIntraOpNumThreads(1)
+                opts.setInterOpNumThreads(1)
+                opts.setCPUArenaAllocator(false)
+                opts.setMemoryPatternOptimization(false)
+                opts.addConfigEntry("session.intra_op.allow_spinning", "0")
+                opts.addConfigEntry("session.inter_op.allow_spinning", "0")
+                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
                 env.createSession(DialogClassifierStorage.onnxFile(context).absolutePath, opts)
                     .also { session = it }
-            }.onFailure { e ->
-                reportError("createSession", e)
-            }.getOrNull()
-        }
+            }
+        }.onFailure { e ->
+            reportError("createSession", e)
+        }.getOrNull()
     }
 
     fun predictSpan(
@@ -70,65 +68,68 @@ class OnnxDialogClassifier(
         spanMask: LongArray,
     ): SpanOutput? {
         if (inputIds.isEmpty() || spanMask.size != inputIds.size) return null
-        val s = ensureSession() ?: return null
-        val env = OrtEnvironment.getEnvironment()
-        return runCatching {
-            val tIds = OnnxTensor.createTensor(env, arrayOf(inputIds))
-            val tMask = OnnxTensor.createTensor(env, arrayOf(attentionMask))
-            val tType = OnnxTensor.createTensor(env, arrayOf(tokenTypeIds))
-            val tSpanMask = OnnxTensor.createTensor(env, arrayOf(spanMask))
-            try {
-                val inputs = mapOf(
-                    "input_ids" to tIds,
-                    "attention_mask" to tMask,
-                    "token_type_ids" to tType,
-                    "span_mask" to tSpanMask,
-                )
-                s.run(inputs).use { res ->
-                    var typeArr: FloatArray? = null
-                    var startArr: FloatArray? = null
-                    var endArr: FloatArray? = null
-                    var idx = 0
-                    for (entry in res) {
-                        @Suppress("UNCHECKED_CAST")
-                        val row = (entry.value.value as? Array<FloatArray>)?.firstOrNull()
-                        when (entry.key) {
-                            "type_logits", "narr_logits" -> typeArr = row
-                            "start_logits" -> startArr = row
-                            "end_logits" -> endArr = row
-                            else -> when (idx) {
-                                0 -> if (typeArr == null) typeArr = row
-                                1 -> if (startArr == null) startArr = row
-                                2 -> if (endArr == null) endArr = row
-                            }
-                        }
-                        idx++
-                    }
-                    val narr = typeArr ?: return@runCatching null
-                    val start = startArr ?: return@runCatching null
-                    val end = endArr ?: return@runCatching null
-                    if (narr.size < 2 || start.size != inputIds.size || end.size != inputIds.size) {
-                        return@runCatching null
-                    }
-                    val maxVal = maxOf(narr[0], narr[1])
-                    val eDialog = exp((narr[0] - maxVal).toDouble())
-                    val eNarr = exp((narr[1] - maxVal).toDouble())
-                    val narrProb = (eNarr / (eDialog + eNarr)).toFloat()
-                    SpanOutput(
-                        narrationProb = narrProb,
-                        startLogits = start.copyOf(),
-                        endLogits = end.copyOf(),
+        // 全程持锁与 close() 互斥：杜绝推理中途被另一线程释放 native OrtSession* 引发 SIGSEGV
+        synchronized(lock) {
+            val s = ensureSessionLocked() ?: return null
+            return runCatching {
+                val env = OrtEnvironment.getEnvironment()
+                val tIds = OnnxTensor.createTensor(env, arrayOf(inputIds))
+                val tMask = OnnxTensor.createTensor(env, arrayOf(attentionMask))
+                val tType = OnnxTensor.createTensor(env, arrayOf(tokenTypeIds))
+                val tSpanMask = OnnxTensor.createTensor(env, arrayOf(spanMask))
+                try {
+                    val inputs = mapOf(
+                        "input_ids" to tIds,
+                        "attention_mask" to tMask,
+                        "token_type_ids" to tType,
+                        "span_mask" to tSpanMask,
                     )
+                    s.run(inputs).use { res ->
+                        var typeArr: FloatArray? = null
+                        var startArr: FloatArray? = null
+                        var endArr: FloatArray? = null
+                        var idx = 0
+                        for (entry in res) {
+                            @Suppress("UNCHECKED_CAST")
+                            val row = (entry.value.value as? Array<FloatArray>)?.firstOrNull()
+                            when (entry.key) {
+                                "type_logits", "narr_logits" -> typeArr = row
+                                "start_logits" -> startArr = row
+                                "end_logits" -> endArr = row
+                                else -> when (idx) {
+                                    0 -> if (typeArr == null) typeArr = row
+                                    1 -> if (startArr == null) startArr = row
+                                    2 -> if (endArr == null) endArr = row
+                                }
+                            }
+                            idx++
+                        }
+                        val narr = typeArr ?: return@runCatching null
+                        val start = startArr ?: return@runCatching null
+                        val end = endArr ?: return@runCatching null
+                        if (narr.size < 2 || start.size != inputIds.size || end.size != inputIds.size) {
+                            return@runCatching null
+                        }
+                        val maxVal = maxOf(narr[0], narr[1])
+                        val eDialog = exp((narr[0] - maxVal).toDouble())
+                        val eNarr = exp((narr[1] - maxVal).toDouble())
+                        val narrProb = (eNarr / (eDialog + eNarr)).toFloat()
+                        SpanOutput(
+                            narrationProb = narrProb,
+                            startLogits = start.copyOf(),
+                            endLogits = end.copyOf(),
+                        )
+                    }
+                } finally {
+                    runCatching { tIds.close() }
+                    runCatching { tMask.close() }
+                    runCatching { tType.close() }
+                    runCatching { tSpanMask.close() }
                 }
-            } finally {
-                runCatching { tIds.close() }
-                runCatching { tMask.close() }
-                runCatching { tType.close() }
-                runCatching { tSpanMask.close() }
-            }
-        }.onFailure { e ->
-            reportError("predictSpan", e)
-        }.getOrNull()
+            }.onFailure { e ->
+                reportError("predictSpan", e)
+            }.getOrNull()
+        }
     }
 
     fun close() {

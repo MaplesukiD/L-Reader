@@ -569,6 +569,15 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             _status.value = "朗读选项已更新，旧音频会按新规则重新生成"
         }
     }
+
+    /** 端侧 ONNX 对白分类小模型下载或删除后：先停止在途任务，立即刷新剧本引擎并释放旧 native 会话 */
+    fun onDialogClassifierChanged() {
+        scope.launch {
+            scheduler.quiesce()
+            tts?.refreshScriptEngine()
+            HearBookLog.info("对白", "已同步刷新对白剧本引擎状态")
+        }
+    }
     /** 让在途合成任务全部作废：清空音频、改朗读选项时用 */
     override fun invalidateWorkers() = scheduler.invalidate()
 
@@ -867,14 +876,33 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             stopAll()
             _status.value = "纯阅读模式"
         } else {
-            // 仅切入听书模式并把待播起点对齐到当前阅读视线，不自动合成出声；等用户点播放或选句再发声
+            // 仅切入听书模式并把待播起点对齐到当前阅读视线，不自动合成出声；等用户点播放或选句再发声。
+            // 优先取 curCh：滚动模式无缝滑入相邻章后 curCh 已更新，而 reader.chapter 仍是初始打开章。
             val r = _reader.value
-            val ch = r?.chapter ?: curCh
-            if (ch >= 0 && r != null) {
+            val ch = if (curCh >= 0) curCh else (r?.chapter ?: -1)
+            if (ch >= 0) {
                 curCh = ch
                 val sent = reading.anchorFor(bookId, ch) ?: 0
-                val g = if (r.groups.isNotEmpty()) TxtParser.groupIndexOf(r.groups, sent) else 0
-                playback.syncStandbyPosition(ch, g, r.groups.size)
+                if (r != null && r.chapter == ch && r.groups.isNotEmpty()) {
+                    val g = TxtParser.groupIndexOf(r.groups, sent)
+                    playback.syncStandbyPosition(ch, g, r.groups.size)
+                } else {
+                    playback.syncStandbyPosition(ch, 0, 0)
+                    val bid = bookId
+                    val repoNow = repo
+                    if (bid.isNotEmpty() && repoNow != null) {
+                        scope.launch {
+                            val chData = repoNow.readChapter(bid, ch) ?: return@launch
+                            val parsed = ChapterLoader.parse(
+                                chData.title, chData.content, firstGroupSize, groupSize, replaceRules(),
+                            )
+                            if (bookId == bid && curCh == ch && hearOn && !playback.state.value.playing) {
+                                val g = if (parsed.ranges.isNotEmpty()) TxtParser.groupIndexOf(parsed.ranges, sent) else 0
+                                playback.syncStandbyPosition(ch, g, parsed.ranges.size)
+                            }
+                        }
+                    }
+                }
             }
             _status.value = "听书模式已开"
         }

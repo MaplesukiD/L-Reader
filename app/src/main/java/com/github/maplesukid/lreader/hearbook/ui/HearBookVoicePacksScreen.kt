@@ -359,9 +359,15 @@ fun HearBookVoicePacksScreen() {
                             OutlinedButton(onClick = {}, enabled = false) { Text("已就绪") }
                             TextButton(
                                 onClick = {
-                                    DialogClassifierStorage.delete(context)
-                                    clfReady = false
-                                    clfError = null
+                                    scope.launch {
+                                        vm.quiesceAudioTasks()
+                                        withContext(Dispatchers.IO) {
+                                            DialogClassifierStorage.delete(context)
+                                        }
+                                        vm.onDialogClassifierChanged()
+                                        clfReady = false
+                                        clfError = null
+                                    }
                                 },
                             ) {
                                 Icon(
@@ -387,6 +393,7 @@ fun HearBookVoicePacksScreen() {
                                         clfDownloading = false
                                         if (res.isSuccess) {
                                             clfReady = DialogClassifierStorage.isReady(context)
+                                            if (clfReady) vm.onDialogClassifierChanged()
                                         } else {
                                             clfError = res.exceptionOrNull()?.message ?: "下载失败"
                                         }

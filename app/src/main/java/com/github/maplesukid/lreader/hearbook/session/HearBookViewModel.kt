@@ -259,6 +259,7 @@ class HearBookViewModel(
     fun setVoice(model: String, voice: Int, dialog: Int, dialogFemale: Int) =
         HearBookSession.setVoice(model, voice, dialog, dialogFemale)
     fun onAudioOptionChanged() = HearBookSession.onAudioOptionChanged()
+    fun onDialogClassifierChanged() = HearBookSession.onDialogClassifierChanged()
     suspend fun quiesceAudioTasks() = HearBookSession.quiesceAudioTasks()
     fun clearAudioState() = HearBookSession.clearAudioState()
     fun batchChapters(indices: List<Int>) = HearBookSession.batchChapters(indices)

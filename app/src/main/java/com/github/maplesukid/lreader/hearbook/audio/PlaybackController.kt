@@ -400,15 +400,20 @@ class PlaybackController(scope: CoroutineScope) {
     fun syncStandbyPosition(chapter: Int, group: Int, totalGroups: Int) {
         val g = group.coerceAtLeast(0)
         base = g
+        loaded = 0
+        generated = 0
         ready = g
         pendingSeek = null
         waitingNext = false
+        resetSentence()
         update {
             it.copy(
                 chapter = chapter,
+                playBase = g,
                 curGroup = g,
-                totalGroups = totalGroups,
-                readyGroups = 0,
+                totalGroups = totalGroups.coerceAtLeast(0),
+                readyGroups = g,
+                generated = 0,
                 phase = HearBookSession.PlaybackPhase.Paused,
             )
         }
@@ -417,13 +422,14 @@ class PlaybackController(scope: CoroutineScope) {
     fun resume(deps: ControlDeps) {
         val ch = deps.curCh
         if (ch < 0) return
-        // 睡眠淡出过程中手动恢复：立刻把音量拉回来，并让淡出循环停手
-        deps.disarmSleep()
         val st = state.value
         // 列表为空（续听点还没生成出来）时别调 play()，否则会无声结束
         if (st.chapter == ch && st.readyGroups > base) {
+            // 睡眠淡出过程中手动恢复：立刻把音量拉回来，并让淡出循环停手
+            deps.disarmSleep()
             deps.player?.play()
         } else {
+            // playFromGroup 内部已 disarmSleep，避免重复取消淡出计时
             playFromGroup(st.curGroup.coerceAtLeast(base), 0, deps)
         }
         deps.ensureService()
