@@ -109,7 +109,7 @@ class HearBookTts(context: Context) {
         const val DIALOG_VOICE_MALE = 2
         const val DIALOG_VOICE_MALE_EMOTION = 3
 
-        /** 对白音色 ID 映射到离线模型 ID；-1 表示关闭（同旁白） */
+        /** 对白音色 ID 映射到离线模型 ID；未单独配置时为 null（回退旁白模型，绝不跨性别借用） */
         fun dialogModelFor(dialogVoiceId: Int): String? = when (dialogVoiceId) {
             DIALOG_VOICE_FEMALE -> TtsModels.FEMALE_YOUNG
             DIALOG_VOICE_MALE -> TtsModels.MALE_YOUNG
@@ -121,7 +121,46 @@ class HearBookTts(context: Context) {
             DIALOG_VOICE_FEMALE -> "标贝女声"
             DIALOG_VOICE_MALE -> "超文男声"
             DIALOG_VOICE_MALE_EMOTION -> "凡尘男声"
-            else -> "同旁白"
+            else -> TtsModels.byId(modelId).name.substringBefore(" ·")
+        }
+
+        /**
+         * 角色音色路由快照：
+         * - 旁白固定走 [narrationModel]；
+         * - 男对白只走 [maleModel]（未选或与旁白同模型时明确走旁白模型，绝不借用女声模型）；
+         * - 女对白只走 [femaleModel]（未选或与旁白同模型时明确走旁白模型，绝不借用男声模型）。
+         */
+        internal data class RoleVoiceRouting(
+            val narrationModel: String,
+            val maleModel: String,
+            val femaleModel: String,
+        ) {
+            val extraMaleModel: String? get() = maleModel.takeIf { it != narrationModel }
+            val extraFemaleModel: String? get() = femaleModel.takeIf { it != narrationModel }
+            val multiRoleEnabled: Boolean get() = maleModel != narrationModel || femaleModel != narrationModel
+            val dualGender: Boolean get() = maleModel != femaleModel
+
+            fun modelFor(role: DialogRole): String = when (role) {
+                DialogRole.NARRATION -> narrationModel
+                DialogRole.MALE -> maleModel
+                DialogRole.FEMALE -> femaleModel
+            }
+        }
+
+        internal fun resolveVoiceRouting(
+            narrationModel: String,
+            dialogMaleId: Int,
+            dialogFemaleId: Int,
+            isModelReady: (String) -> Boolean,
+        ): RoleVoiceRouting {
+            val normNarr = TtsModels.normalizeId(narrationModel)
+            val maleResolved = dialogModelFor(dialogMaleId)?.takeIf(isModelReady) ?: normNarr
+            val femaleResolved = dialogModelFor(dialogFemaleId)?.takeIf(isModelReady) ?: normNarr
+            return RoleVoiceRouting(
+                narrationModel = normNarr,
+                maleModel = maleResolved,
+                femaleModel = femaleResolved,
+            )
         }
 
         /** 兼容已有调用与单测的轻量转发 */
@@ -440,16 +479,15 @@ class HearBookTts(context: Context) {
         }
         val speakText = cleanForTts(stripped).ifEmpty { stripped }
         val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
-        val maleDlgModel = dialogModelFor(dialogVoiceId)
-            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
-        val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
-            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
+            TtsModelStorage.isModelReady(appContext, it)
+        }
         val pieces = scriptEngine.parseGroup(
             chapterKey = chapterKey,
             cleanedSentences = listOf(speakText),
             maxSegChars = maxSeg,
-            multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
-            dualGender = maleDlgModel != null && femaleDlgModel != null && maleDlgModel != femaleDlgModel,
+            multiRoleEnabled = routing.multiRoleEnabled,
+            dualGender = routing.dualGender,
             splitFn = ::splitSegments,
         )
         return synthesizePieces(pieces, outFile, previewFile, onPreviewReady)
@@ -466,17 +504,16 @@ class HearBookTts(context: Context) {
         val model = modelId
         val skip = skipBrackets
         val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
-        val maleDlgModel = dialogModelFor(dialogVoiceId)
-            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
-        val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
-            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
+            TtsModelStorage.isModelReady(appContext, it)
+        }
         val cleanedList = groupSentences.map { cleanSentence(it, skip) }
         return scriptEngine.parseGroup(
             chapterKey = chapterKey,
             cleanedSentences = cleanedList,
             maxSegChars = maxSeg,
-            multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
-            dualGender = maleDlgModel != null && femaleDlgModel != null && maleDlgModel != femaleDlgModel,
+            multiRoleEnabled = routing.multiRoleEnabled,
+            dualGender = routing.dualGender,
             splitFn = ::splitSegments,
         )
     }
@@ -512,17 +549,16 @@ class HearBookTts(context: Context) {
         val model = modelId
         val skip = skipBrackets
         val maxSeg = if (model == TtsModels.SYSTEM) MAX_SYSTEM_SEGMENT_CHARS else MAX_SEGMENT_CHARS
-        val maleDlgModel = dialogModelFor(dialogVoiceId)
-            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
-        val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
-            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
+        val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
+            TtsModelStorage.isModelReady(appContext, it)
+        }
         val cleanedList = groupSentences.map { cleanSentence(it, skip) }
         val pieces = scriptEngine.parseGroup(
             chapterKey = chapterKey.ifEmpty { outFile.parentFile?.name.orEmpty() },
             cleanedSentences = cleanedList,
             maxSegChars = maxSeg,
-            multiRoleEnabled = maleDlgModel != null || femaleDlgModel != null,
-            dualGender = maleDlgModel != null && femaleDlgModel != null && maleDlgModel != femaleDlgModel,
+            multiRoleEnabled = routing.multiRoleEnabled,
+            dualGender = routing.dualGender,
             splitFn = ::splitSegments,
         )
         var capturedStarts: IntArray? = null
@@ -549,11 +585,12 @@ class HearBookTts(context: Context) {
         val tStart = SystemClock.elapsedRealtime()
         val model = modelId
         val voice = voiceId
-        val maleDlgModel = dialogModelFor(dialogVoiceId)
-            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
-        val femaleDlgModel = dialogModelFor(dialogFemaleVoiceId)
-            ?.takeIf { it != model && TtsModelStorage.isModelReady(appContext, it) }
-        val hasMultiRole = maleDlgModel != null || femaleDlgModel != null
+        val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
+            TtsModelStorage.isModelReady(appContext, it)
+        }
+        val extraMaleModel = routing.extraMaleModel
+        val extraFemaleModel = routing.extraFemaleModel
+        val hasMultiRole = routing.multiRoleEnabled
         val e = if (model == TtsModels.SYSTEM) system else sherpa
 
         if (pieces.isEmpty()) {
@@ -563,11 +600,14 @@ class HearBookTts(context: Context) {
             if (sentenceCount > 0) onSentenceStarts?.invoke(IntArray(sentenceCount))
             return 250
         }
-        if (maleDlgModel != null) {
-            dialogSherpa.prepare(maleDlgModel)
+        val nNarr = pieces.count { it.role == DialogRole.NARRATION }
+        val nMale = pieces.count { it.role == DialogRole.MALE }
+        val nFem = pieces.count { it.role == DialogRole.FEMALE }
+        if (extraMaleModel != null && (nMale > 0 || (nFem > 0 && extraFemaleModel == extraMaleModel))) {
+            dialogSherpa.prepare(extraMaleModel)
         }
-        if (femaleDlgModel != null && femaleDlgModel != maleDlgModel) {
-            femaleDialogSherpa.prepare(femaleDlgModel)
+        if (extraFemaleModel != null && extraFemaleModel != extraMaleModel && nFem > 0) {
+            femaleDialogSherpa.prepare(extraFemaleModel)
         }
         val chunks = ArrayList<FloatArray>(pieces.size * 2)
         var samples = 0
@@ -575,12 +615,9 @@ class HearBookTts(context: Context) {
         val rateHint = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
         val sentStartSamples = if (sentenceCount > 0) IntArray(sentenceCount) { -1 } else null
         var lastRole: DialogRole? = null
-        val nNarr = pieces.count { it.role == DialogRole.NARRATION }
-        val nMale = pieces.count { it.role == DialogRole.MALE }
-        val nFem = pieces.count { it.role == DialogRole.FEMALE }
         HearBookLog.info(
             "合成",
-            "开始 ${pieces.size} 段（旁白$nNarr/男$nMale/女$nFem），model=$model male=${maleDlgModel ?: "same"} female=${femaleDlgModel ?: "same"}",
+            "开始 ${pieces.size} 段（旁白$nNarr/男$nMale/女$nFem），narr=$model male=${routing.maleModel} female=${routing.femaleModel}",
         )
         for ((idx, piece) in pieces.withIndex()) {
             val seg = piece.text
@@ -591,37 +628,23 @@ class HearBookTts(context: Context) {
             val segChunks = ArrayList<FloatArray>(2)
             try {
                 val rNow = e.sampleRate.takeIf { it > 0 } ?: rateHint
+                val desiredModel = routing.modelFor(piece.role)
                 val targetEngine: LocalTts
                 val targetRef: VoiceRef
-                when (piece.role) {
-                    DialogRole.FEMALE -> {
-                        val chosenModel = femaleDlgModel ?: maleDlgModel
-                        if (chosenModel != null && chosenModel == femaleDlgModel && chosenModel != maleDlgModel && femaleDialogSherpa.state.value == EngineState.Ready) {
-                            targetEngine = femaleDialogSherpa
-                            targetRef = VoiceRef(chosenModel, 0)
-                        } else if (chosenModel != null && chosenModel == maleDlgModel && dialogSherpa.state.value == EngineState.Ready) {
-                            targetEngine = dialogSherpa
-                            targetRef = VoiceRef(chosenModel, 0)
-                        } else {
-                            targetEngine = e
-                            targetRef = VoiceRef(model, voice)
-                        }
+                when {
+                    desiredModel == routing.narrationModel -> {
+                        targetEngine = e
+                        targetRef = VoiceRef(model, voice)
                     }
-                    DialogRole.MALE -> {
-                        // 只要启用了任一对白音色，真对话不轻易掉回旁白
-                        val chosenModel = maleDlgModel ?: femaleDlgModel
-                        if (chosenModel != null && chosenModel == maleDlgModel && dialogSherpa.state.value == EngineState.Ready) {
-                            targetEngine = dialogSherpa
-                            targetRef = VoiceRef(chosenModel, 0)
-                        } else if (chosenModel != null && chosenModel == femaleDlgModel && femaleDialogSherpa.state.value == EngineState.Ready) {
-                            targetEngine = femaleDialogSherpa
-                            targetRef = VoiceRef(chosenModel, 0)
-                        } else {
-                            targetEngine = e
-                            targetRef = VoiceRef(model, voice)
-                        }
+                    desiredModel == extraMaleModel && dialogSherpa.state.value == EngineState.Ready -> {
+                        targetEngine = dialogSherpa
+                        targetRef = VoiceRef(desiredModel, 0)
                     }
-                    DialogRole.NARRATION -> {
+                    desiredModel == extraFemaleModel && femaleDialogSherpa.state.value == EngineState.Ready -> {
+                        targetEngine = femaleDialogSherpa
+                        targetRef = VoiceRef(desiredModel, 0)
+                    }
+                    else -> {
                         targetEngine = e
                         targetRef = VoiceRef(model, voice)
                     }

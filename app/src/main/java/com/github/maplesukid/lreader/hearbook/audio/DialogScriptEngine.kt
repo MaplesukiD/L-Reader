@@ -173,6 +173,8 @@ internal class OnnxDialogScriptEngine(
     companion object {
         /** 跨书验证集甜点档（margin=-16.0：FEMALE P ~0.935，召回最高） */
         const val DEFAULT_MARGIN_THRESHOLD = -16.0f
+        /** ONNX 实时收录候选说话人的严格高置信门槛：拦截低分误框（如 长寿村 m=-13.32） */
+        const val ONNX_RECORD_MARGIN_THRESHOLD = 0.0f
         const val DEFAULT_NARRATION_THRESHOLD = 0.50f
         const val MAX_SPAN_TOKENS = 6
         const val MAX_SPAN_CHARS = 6
@@ -371,6 +373,15 @@ internal class OnnxDialogScriptEngine(
         val (role, via) = when {
             pred.narrationProb >= narrationThreshold -> DialogRole.NARRATION to "onnx_narr"
             !pred.speakerSpan.isNullOrBlank() && pred.spanMargin >= marginThreshold -> {
+                // 仅当非旁白且 margin 达高置信门槛时收录候选说话人（不注入任何性别票）
+                if (pred.spanMargin >= ONNX_RECORD_MARGIN_THRESHOLD) {
+                    bookGenderStore.recordOnnxSpeaker(
+                        bookId = bookId,
+                        rawSpan = pred.speakerSpan,
+                        contextText = pred.spanContextText,
+                        spanCharStart = pred.spanCharStart,
+                    )
+                }
                 val res = bookGenderStore.resolveSpeakerWithTrace(
                     bookId = bookId,
                     rawSpan = pred.speakerSpan,

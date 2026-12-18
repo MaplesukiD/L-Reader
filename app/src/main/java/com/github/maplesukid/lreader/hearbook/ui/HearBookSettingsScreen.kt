@@ -504,7 +504,7 @@ fun HearBookSettingsPane(
                                     repo.clearAllAudio()
                                     TtsModelStorage.deleteAllModels(context)
                                 }
-                                vm.setVoice(TtsModels.SYSTEM, 0, -1)
+                                vm.setVoice(TtsModels.SYSTEM, 0, -1, -1)
                                 vm.clearAudioState()
                                 refreshSize()
                                 tip = "已清理音频与语音包，当前切回系统语音"

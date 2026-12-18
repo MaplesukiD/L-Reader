@@ -1825,7 +1825,7 @@ internal fun ReaderPane(
                 onPlaySentence = { sentIdx -> vm.playFromChapterSentence(focusChapter, sentIdx) },
                 onSpeedChange = { vm.setSpeed(it) },
                 onCycleSleep = { cycleSleepTimer(vm, sleepModeVal, sleepNow.value, play.curGroup) },
-                onSelectVoice = { mid, vid -> vm.setVoice(mid, vid, -1) },
+                onSelectVoice = { mid, vid -> vm.setVoice(mid, vid) },
             )
         }
 

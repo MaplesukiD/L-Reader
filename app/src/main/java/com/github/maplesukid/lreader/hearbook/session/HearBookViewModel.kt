@@ -257,6 +257,7 @@ class HearBookViewModel(
     fun setSleepTimer(minutes: Int) = HearBookSession.setSleepTimer(minutes)
     fun sleepAtChapterEnd() = HearBookSession.sleepAtChapterEnd()
     fun sleepAtGroupEnd(fromGroup: Int) = HearBookSession.sleepAtGroupEnd(fromGroup)
+    fun setVoice(model: String, voice: Int) = HearBookSession.setVoice(model, voice)
     fun setVoice(model: String, voice: Int, dialog: Int) = HearBookSession.setVoice(model, voice, dialog)
     fun setVoice(model: String, voice: Int, dialog: Int, dialogFemale: Int) =
         HearBookSession.setVoice(model, voice, dialog, dialogFemale)

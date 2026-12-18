@@ -344,11 +344,15 @@ private fun CharacterGenderRow(
             )
             Spacer(Modifier.height(2.dp))
             val femaleVotes = entry.strongFemale + entry.weakFemale
-            val subtitle = if (entry.isManual) {
-                if (entry.hasAutoVotes) "已手动更正 · 票数 女$femaleVotes/男${entry.strongMale}"
-                else "已手动添加"
-            } else {
-                "自动识别 · 女$femaleVotes / 男${entry.strongMale}"
+            val subtitle = when {
+                entry.isManual && entry.hasAutoVotes ->
+                    "已手动更正 · 票数 女$femaleVotes/男${entry.strongMale}"
+                entry.isManual -> "已手动添加"
+                femaleVotes == 0 && entry.strongMale == 0 && entry.speakerCount > 0 ->
+                    "自动识别 · 发言${entry.speakerCount}次"
+                entry.speakerCount > 0 ->
+                    "自动识别 · 发言${entry.speakerCount}次 · 女$femaleVotes/男${entry.strongMale}"
+                else -> "自动识别 · 女$femaleVotes / 男${entry.strongMale}"
             }
             Text(
                 subtitle,

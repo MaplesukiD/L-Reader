@@ -572,6 +572,75 @@ class DialogScriptEngineTest {
     }
 
     @Test
+    fun speakerAnchoredV4CapturesPreAndPostQuoteExcludesObjectsAndGatesOnnxRecording() {
+        val store = BookCharacterGenderStore()
+        val chapterText = """
+            陈野对阿宝叔说道：“之前我们车队里一共有124人。”
+            “阿澈！”
+            阿宝叔的声音在耳边响起。
+            “亏的他上次还说是你的粉丝。”
+            周晓晓一边开着车一边抱怨道。
+            周晓晓微微一笑，她轻轻点头。
+            高声在山谷回荡，她转身离去。
+            许久，她才缓缓开口。
+            陈野说道：“走吧，别掉队。”
+        """.trimIndent()
+        store.ingestChapter("book-v4", "book-v4#0", chapterText)
+
+        val listed = store.listCharacters("book-v4").associateBy { it.name }
+        // 前置归属 + 排除宾语：陈野在“陈野对阿宝叔说道”被计为说话人（共 2 次），阿宝叔通过后置“阿宝叔的声音”被计为说话人（1 次 + title=MALE）
+        assertTrue("前置说话人 陈野 应进入角色表", "陈野" in listed)
+        assertEquals(2, listed["陈野"]?.speakerCount)
+        assertTrue("后置说话人 阿宝叔 应进入角色表", "阿宝叔" in listed)
+        assertEquals(1, listed["阿宝叔"]?.speakerCount)
+        assertEquals(DialogRole.MALE, listed["阿宝叔"]?.role)
+        // 后置抱怨道归属：周晓晓 应进入角色表并结合她票判女
+        assertTrue("后置说话人 周晓晓 应进入角色表", "周晓晓" in listed)
+        assertEquals(DialogRole.FEMALE, listed["周晓晓"]?.role)
+        // 仅在叙述句出现、从未开口的非说话人/常用词绝不进入角色页
+        assertFalse("高声 绝不能进入角色表", "高声" in listed)
+        assertFalse("许久 绝不能进入角色表", "许久" in listed)
+
+        // 验证 ONNX 实时收录门槛：低分地名（长寿村 m=-13.32）与旁白路径（narr=0.55）绝不注入表，高置信真说话人仅增 speakerCount 不注性别票
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction = when {
+                "长寿村" in quote -> DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.13f,
+                    speakerSpan = "长寿村",
+                    spanMargin = -13.32f,
+                )
+                "咳咳" in quote -> DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.55f,
+                    speakerSpan = "李明",
+                    spanMargin = 4.2f,
+                )
+                else -> DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.04f,
+                    speakerSpan = "孙茜茜",
+                    spanMargin = 6.8f,
+                )
+            }
+        }
+        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+        val qSents = listOf(
+            "“长寿村里到底发生了什么？”",
+            "“咳咳，等等我。”",
+            "“第一句高置信对白。”",
+            "“第二句高置信对白。”",
+        )
+        engine.prepareChapter("book-v4#1", qSents)
+        engine.parseGroup("book-v4#1", qSents, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+
+        val afterNames = store.listCharacters("book-v4").map { it.name }.toSet()
+        assertFalse("低分地名 长寿村 绝不能被 ONNX 收录进角色表", "长寿村" in afterNames)
+        assertFalse("旁白路径(narr>=0.50)的 李明 绝不能被收录进角色表", "李明" in afterNames)
+        assertTrue("高置信度对话 2 次以上的 孙茜茜 应被收录进角色表", "孙茜茜" in afterNames)
+        // ONNX 收录绝不注入虚假性别票：孙茜茜未出现性别线索时票数保持 0/0
+        val sun = store.listCharacters("book-v4").first { it.name == "孙茜茜" }
+        assertEquals(0, sun.strongFemale + sun.weakFemale + sun.strongMale)
+    }
+
+    @Test
     fun bookRuleEngineAppliesBookTableAndManualOverridesWithoutOnnx() {
         val store = BookCharacterGenderStore()
         val ruleEngine = BookRuleDialogScriptEngine(store)
@@ -584,6 +653,8 @@ class DialogScriptEngineTest {
             "林清寒道：“今日便到此为止吧。”",
             "洛青舟轻声道：“我也正有此意。”",
         )
+        // 与生产链路一致：本轮正文先计入说话人，性别仍需从整书表（第 0 章）取得
+        ruleEngine.prepareChapter("book-r#5", sents, "")
         val pieces = ruleEngine.parseGroup(
             chapterKey = "book-r#5",
             cleanedSentences = sents,

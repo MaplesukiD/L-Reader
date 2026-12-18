@@ -94,7 +94,7 @@ fun HearBookVoicePacksScreen() {
         scope.launch {
             job.join()
             if (!job.isCancelled && TtsModelStorage.isModelReady(context, modelId)) {
-                vm.setVoice(modelId, TtsModels.defaultVoiceId(modelId), -1)
+                vm.setVoice(modelId, TtsModels.defaultVoiceId(modelId))
             }
             jobs.remove(modelId)
         }
@@ -252,7 +252,7 @@ fun HearBookVoicePacksScreen() {
                                 if (!isCurrent) {
                                     Button(
                                         onClick = {
-                                            vm.setVoice(m.id, TtsModels.defaultVoiceId(m.id), -1)
+                                            vm.setVoice(m.id, TtsModels.defaultVoiceId(m.id))
                                         },
                                     ) { Text("设为当前") }
                                 } else {
@@ -436,8 +436,12 @@ fun HearBookVoicePacksScreen() {
                         TtsModelStorage.deleteModel(context, delId)
                         repo.clearModelAudio(delId)
                     }
-                    if (currentModelId == delId) {
-                        vm.setVoice(TtsModels.SYSTEM, 0, -1)
+                    val nextModel = if (currentModelId == delId) TtsModels.SYSTEM else currentModelId
+                    val nextVoice = if (currentModelId == delId) 0 else voice.voiceId
+                    val nextMale = if (com.github.maplesukid.lreader.hearbook.audio.HearBookTts.dialogModelFor(voice.dialogVoiceId) == delId) -1 else voice.dialogVoiceId
+                    val nextFemale = if (com.github.maplesukid.lreader.hearbook.audio.HearBookTts.dialogModelFor(voice.dialogFemaleVoiceId) == delId) -1 else voice.dialogFemaleVoiceId
+                    if (nextModel != currentModelId || nextMale != voice.dialogVoiceId || nextFemale != voice.dialogFemaleVoiceId) {
+                        vm.setVoice(nextModel, nextVoice, nextMale, nextFemale)
                     }
                     vm.clearAudioState()
                     refreshAudioBytes()

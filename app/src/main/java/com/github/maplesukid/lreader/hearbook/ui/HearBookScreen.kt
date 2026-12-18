@@ -779,7 +779,7 @@ fun HearBookScreen(
                                         } else {
                                             val firstVoice = if (m.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM) 0
                                             else m.voices.firstOrNull()?.id ?: 0
-                                            vm.setVoice(m.id, firstVoice, -1)
+                                            vm.setVoice(m.id, firstVoice)
                                             vs = vm.voiceState()
                                         }
                                     }
@@ -817,7 +817,7 @@ fun HearBookScreen(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable {
-                                        vm.setVoice(vs.first, vid, -1)
+                                        vm.setVoice(vs.first, vid)
                                         vs = vm.voiceState()
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)

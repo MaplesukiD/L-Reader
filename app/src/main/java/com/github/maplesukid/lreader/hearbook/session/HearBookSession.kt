@@ -534,11 +534,11 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         return hearOn && (ph == PlaybackPhase.Preparing || ph == PlaybackPhase.WaitingAudio)
     }
 
-    /** 换音色：先停掉在途合成避免新音色写进旧签名桶，再写设置重算签名 */
+    /** 换音色：先停掉在途合成避免新音色写进旧签名桶，再写设置重算签名；仅切旁白时默认保留已选男/女对白 */
     fun setVoice(
         model: String,
         voice: Int,
-        dialog: Int,
+        dialog: Int = dialogVoice,
         dialogFemale: Int = dialogFemaleVoice,
     ) {
         if (model == ttsModel && voice == ttsVoice && dialog == dialogVoice && dialogFemale == dialogFemaleVoice) return

@@ -306,7 +306,7 @@ fun MainPager() {
                         onNextChapter = { vm.nextChapter() },
                         onSpeedChange = { vm.setSpeed(it) },
                         onCycleSleep = { cycleSleepTimer(vm, sleepMode, sleepMinutes, playState.curGroup) },
-                        onSelectVoice = { mid, vid -> vm.setVoice(mid, vid, -1) },
+                        onSelectVoice = { mid, vid -> vm.setVoice(mid, vid) },
                         onClose = {
                             vm.pillDocked = false
                             vm.setFocusListenMode(false)

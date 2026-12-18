@@ -14,6 +14,7 @@ internal data class BookCharacterEntry(
     val weakFemale: Int = 0,
     val strongMale: Int = 0,
     val hasAutoVotes: Boolean = false,
+    val speakerCount: Int = 0,
 )
 
 /**
@@ -54,6 +55,8 @@ internal class BookCharacterGenderStore {
 
     private class BookEntry {
         val scannedChapters = HashSet<String>()
+        val speakerCounts = HashMap<String, Int>()
+        val explicitlyNamed = HashSet<String>()
         val votes = HashMap<String, GenderVotes>()
         val manualOverrides = HashMap<String, DialogRole>()
         val ignoredNames = HashSet<String>()
@@ -99,21 +102,37 @@ internal class BookCharacterGenderStore {
             val lines = file.readLines(Charsets.UTF_8)
             if (lines.isEmpty()) return@runCatching false
             val header = lines[0]
-            val isV3 = header == CACHE_HEADER
-            val isLegacyV2 = header == LEGACY_V2_HEADER
-            if (!isV3 && !isLegacyV2) return@runCatching false
+            val isV4 = header == CACHE_HEADER
+            val isLegacy = header == LEGACY_V2_HEADER || header == LEGACY_V3_HEADER
+            if (!isV4 && !isLegacy) return@runCatching false
             var warmed = false
             val scanned = HashSet<String>()
+            val loadedSpeakers = HashMap<String, Int>()
+            val loadedNamed = HashSet<String>()
             val loadedVotes = HashMap<String, GenderVotes>()
             val loadedOverrides = HashMap<String, DialogRole>()
             val loadedIgnored = HashSet<String>()
             for (i in 1 until lines.size) {
                 val line = lines[i]
                 when {
-                    line.startsWith("#warmedUp=") -> if (isV3) warmed = line.removePrefix("#warmedUp=") == "1"
-                    line.startsWith("#scanned=") -> if (isV3) {
+                    line.startsWith("#warmedUp=") -> if (isV4) warmed = line.removePrefix("#warmedUp=") == "1"
+                    line.startsWith("#scanned=") -> if (isV4) {
                         val raw = line.removePrefix("#scanned=")
                         if (raw.isNotEmpty()) raw.split(',').filterTo(scanned) { it.isNotEmpty() }
+                    }
+                    line.startsWith("#speaker=") -> if (isV4) {
+                        val parts = line.removePrefix("#speaker=").split('\t')
+                        if (parts.size == 2) {
+                            val name = sanitizeName(parts[0])
+                            val cnt = parts[1].toIntOrNull() ?: 0
+                            if (name.isNotEmpty() && cnt > 0 && isPlausibleName(name)) {
+                                loadedSpeakers[name] = cnt
+                            }
+                        }
+                    }
+                    line.startsWith("#named=") -> if (isV4) {
+                        val name = sanitizeName(line.removePrefix("#named="))
+                        if (name.isNotEmpty() && isPlausibleName(name)) loadedNamed.add(name)
                     }
                     line.startsWith("#override=") -> {
                         val parts = line.removePrefix("#override=").split('\t')
@@ -133,8 +152,8 @@ internal class BookCharacterGenderStore {
                         val name = sanitizeName(line.removePrefix("#ignored="))
                         if (name.isNotEmpty()) loadedIgnored.add(name)
                     }
-                    // 仅 v3 保留自动票数；旧 v2 缓存丢弃被脏词污染的自动票数并触发重新扫描，但完整保留用户手动更正与屏蔽项
-                    isV3 && line.isNotEmpty() && !line.startsWith("#") -> {
+                    // 仅 v4 保留自动票数；旧 v2/v3 缓存丢弃旧自动票数并触发以“真说话人锚定”重扫，完整保留手动更正与屏蔽项
+                    isV4 && line.isNotEmpty() && !line.startsWith("#") -> {
                         val parts = line.split('\t')
                         if (parts.size == 4) {
                             val name = sanitizeName(parts[0])
@@ -151,6 +170,13 @@ internal class BookCharacterGenderStore {
             synchronized(lock) {
                 val entry = getOrCreateBookLocked(bookId)
                 entry.scannedChapters.addAll(scanned)
+                for ((name, cnt) in loadedSpeakers) {
+                    if (name in entry.ignoredNames) continue
+                    entry.speakerCounts[name] = maxOf(entry.speakerCounts[name] ?: 0, cnt)
+                }
+                for (name in loadedNamed) {
+                    if (name !in entry.ignoredNames) entry.explicitlyNamed.add(name)
+                }
                 for ((name, v) in loadedVotes) {
                     if (name in entry.ignoredNames) continue
                     val cur = entry.votes[name]
@@ -166,6 +192,8 @@ internal class BookCharacterGenderStore {
                     if (name !in entry.manualOverrides) {
                         entry.ignoredNames.add(name)
                         entry.votes.remove(name)
+                        entry.speakerCounts.remove(name)
+                        entry.explicitlyNamed.remove(name)
                     }
                 }
                 for ((name, role) in loadedOverrides) {
@@ -186,7 +214,7 @@ internal class BookCharacterGenderStore {
         if (bookId.isBlank()) return
         val content = synchronized(lock) {
             val entry = books[bookId] ?: return
-            val sb = StringBuilder(entry.votes.size * 24 + entry.manualOverrides.size * 24 + 128)
+            val sb = StringBuilder(entry.votes.size * 24 + entry.speakerCounts.size * 16 + entry.manualOverrides.size * 24 + 128)
             sb.append(CACHE_HEADER).append('\n')
             sb.append("#warmedUp=").append(if (entry.warmedUp) "1" else "0").append('\n')
             sb.append("#scanned=").append(entry.scannedChapters.joinToString(",")).append('\n')
@@ -200,6 +228,20 @@ internal class BookCharacterGenderStore {
                 val clean = sanitizeName(name)
                 if (clean.isNotEmpty()) {
                     sb.append("#ignored=").append(clean).append('\n')
+                }
+            }
+            for ((name, cnt) in entry.speakerCounts.entries.sortedBy { it.key }) {
+                if (name in entry.ignoredNames || cnt <= 0) continue
+                val clean = sanitizeName(name)
+                if (clean.isNotEmpty()) {
+                    sb.append("#speaker=").append(clean).append('\t').append(cnt).append('\n')
+                }
+            }
+            for (name in entry.explicitlyNamed.sorted()) {
+                if (name in entry.ignoredNames) continue
+                val clean = sanitizeName(name)
+                if (clean.isNotEmpty()) {
+                    sb.append("#named=").append(clean).append('\n')
                 }
             }
             for ((k, v) in entry.votes) {
@@ -229,12 +271,67 @@ internal class BookCharacterGenderStore {
         synchronized(lock) {
             val entry = getOrCreateBookLocked(bookId)
             if (chapterKey.isNotEmpty() && !entry.scannedChapters.add(chapterKey)) return
-            scanTextInto(WordPieceTokenizer.normalizeQuotes(WordPieceTokenizer.sanitize(rawText)), entry.votes)
+            scanTextInto(
+                text = WordPieceTokenizer.normalizeQuotes(WordPieceTokenizer.sanitize(rawText)),
+                votes = entry.votes,
+                speakerCounts = entry.speakerCounts,
+                explicitlyNamed = entry.explicitlyNamed,
+            )
             if (entry.ignoredNames.isNotEmpty()) {
-                entry.ignoredNames.forEach { entry.votes.remove(it) }
+                entry.ignoredNames.forEach {
+                    entry.votes.remove(it)
+                    entry.speakerCounts.remove(it)
+                    entry.explicitlyNamed.remove(it)
+                }
             }
             entry.invalidateCache()
         }
+    }
+
+    /**
+     * 仅收录 ONNX 高置信度对白说话人作为候选角色（绝不直接注入性别票）：
+     * - 必须由调用方确认非旁白（narrProb < threshold）且 margin >= 高置信阈值；
+     * - 拒绝代词、纯泛称称谓与非人名脏词（如“长寿村”）；
+     * - 仅累加 speakerCounts，性别判定仍完全依赖手动更正、称谓或全书证据票数。
+     */
+    fun recordOnnxSpeaker(
+        bookId: String,
+        rawSpan: String,
+        contextText: String = "",
+        spanCharStart: Int = -1,
+    ): String? {
+        if (bookId.isBlank()) return null
+        val span = sanitizeName(rawSpan)
+        if (span.isEmpty() || span == "她" || span == "他") return null
+
+        var candidate: String? = null
+        if (span.length in 2..3 && spanCharStart > 0 && spanCharStart <= contextText.length) {
+            val prevCh = contextText[spanCharStart - 1]
+            if (isCjk(prevCh)) {
+                val extended = "$prevCh$span"
+                if (isPlausibleName(extended) && !isPureGenericTitle(extended)) {
+                    candidate = extended
+                }
+            }
+        }
+        if (candidate == null) {
+            if (isPlausibleName(span) && !isPureGenericTitle(span)) {
+                candidate = span
+            } else {
+                val stripped = NEUTRAL_TITLE_SUFFIX_REGEX.replace(span, "")
+                if (stripped.length in 2..4 && stripped != span && isPlausibleName(stripped) && !isPureGenericTitle(stripped)) {
+                    candidate = stripped
+                }
+            }
+        }
+        val finalName = candidate ?: return null
+        synchronized(lock) {
+            val entry = getOrCreateBookLocked(bookId)
+            if (finalName in entry.ignoredNames) return null
+            entry.speakerCounts[finalName] = (entry.speakerCounts[finalName] ?: 0) + 1
+            entry.invalidateCache()
+        }
+        return finalName
     }
 
     /** 手动设置/新增角色性别（最高优先级，不会被后续自动扫章覆盖） */
@@ -273,27 +370,55 @@ internal class BookCharacterGenderStore {
             val entry = getOrCreateBookLocked(bookId)
             entry.manualOverrides.remove(name)
             entry.votes.remove(name)
+            entry.speakerCounts.remove(name)
+            entry.explicitlyNamed.remove(name)
             entry.ignoredNames.add(name)
             entry.invalidateCache()
         }
         return true
     }
 
-    /** 获取当前书维护的角色性别表快照：已更正靠前，其次按证据票数降序 */
+    private fun directTitleRole(name: String): DialogRole? {
+        val isMale = DIRECT_MALE_TITLE_REGEX.containsMatchIn(name)
+        val isFemale = DIRECT_FEMALE_TITLE_REGEX.containsMatchIn(name)
+        return when {
+            isFemale && !isMale -> DialogRole.FEMALE
+            isMale && !isFemale -> DialogRole.MALE
+            else -> null
+        }
+    }
+
+    /** 只有“手动项 / 显式命名 / 真正多次开口说话 / 开口且有强性别证据或称谓”的真角色才进入角色页展示 */
+    private fun isConfirmedCharacter(entry: BookEntry, name: String): Boolean {
+        if (name in entry.manualOverrides) return true
+        if (name in entry.explicitlyNamed) return true
+        val sc = entry.speakerCounts[name] ?: 0
+        if (sc >= 2) return true
+        val v = entry.votes[name]
+        if (sc >= 1 && v != null && (v.strongFemale + v.strongMale >= 1)) return true
+        if (sc >= 1 && directTitleRole(name) != null) return true
+        return false
+    }
+
+    /** 获取当前书维护的角色性别表快照：仅展示确认过的真实说话人与手动项，按手动 > 说话频次+票数排序 */
     fun listCharacters(bookId: String): List<BookCharacterEntry> {
         if (bookId.isBlank()) return emptyList()
         synchronized(lock) {
             val entry = books[bookId] ?: return emptyList()
-            val allNames = LinkedHashSet<String>(entry.manualOverrides.size + entry.votes.size)
+            val allNames = LinkedHashSet<String>(
+                entry.manualOverrides.size + entry.speakerCounts.size + entry.explicitlyNamed.size
+            )
             allNames.addAll(entry.manualOverrides.keys)
-            allNames.addAll(entry.votes.keys)
+            allNames.addAll(entry.speakerCounts.keys)
+            allNames.addAll(entry.explicitlyNamed)
             val result = ArrayList<BookCharacterEntry>(allNames.size)
             for (name in allNames) {
                 if (name in entry.ignoredNames) continue
+                if (!isConfirmedCharacter(entry, name)) continue
                 val manual = entry.manualOverrides[name]
                 val v = entry.votes[name]
-                val autoRole = v?.resolvedRole()
-                val resolved = manual ?: autoRole ?: continue
+                val autoRole = v?.resolvedRole() ?: directTitleRole(name)
+                val resolved = manual ?: autoRole ?: DialogRole.MALE
                 result.add(
                     BookCharacterEntry(
                         name = name,
@@ -303,28 +428,37 @@ internal class BookCharacterGenderStore {
                         weakFemale = v?.weakFemale ?: 0,
                         strongMale = v?.strongMale ?: 0,
                         hasAutoVotes = autoRole != null,
+                        speakerCount = entry.speakerCounts[name] ?: 0,
                     )
                 )
             }
             result.sortWith(
                 compareByDescending<BookCharacterEntry> { it.isManual }
-                    .thenByDescending { it.strongFemale + it.weakFemale + it.strongMale }
+                    .thenByDescending { it.speakerCount * 2 + it.strongFemale + it.weakFemale + it.strongMale }
                     .thenBy { it.name }
             )
             return result
         }
     }
 
-    /** 返回当前书全部生效角色映射（手动更正优先），供规则引擎 O(1) 复用 */
+    /** 返回当前书生效角色映射（仅含手动项、已确认说话人或 >=2 条强证据的纯净角色），供规则引擎安全查表 */
     fun resolvedRolesMap(bookId: String): Map<String, DialogRole> {
         if (bookId.isBlank()) return emptyMap()
         synchronized(lock) {
             val entry = books[bookId] ?: return emptyMap()
             entry.resolvedCache?.let { return it }
             val map = HashMap<String, DialogRole>(entry.votes.size + entry.manualOverrides.size)
-            for ((name, v) in entry.votes) {
+            val candidates = LinkedHashSet<String>(entry.votes.size + entry.speakerCounts.size + entry.explicitlyNamed.size)
+            candidates.addAll(entry.speakerCounts.keys)
+            candidates.addAll(entry.explicitlyNamed)
+            candidates.addAll(entry.votes.keys)
+            for (name in candidates) {
                 if (name in entry.ignoredNames) continue
-                v.resolvedRole()?.let { map[name] = it }
+                val v = entry.votes[name]
+                val strongTotal = (v?.strongFemale ?: 0) + (v?.strongMale ?: 0)
+                if (!isConfirmedCharacter(entry, name) && strongTotal < 2) continue
+                val role = v?.resolvedRole() ?: directTitleRole(name) ?: continue
+                map[name] = role
             }
             for ((name, role) in entry.manualOverrides) {
                 if (name in entry.ignoredNames) continue
@@ -427,7 +561,11 @@ internal class BookCharacterGenderStore {
         private const val MAX_BOOKS = 6
         private const val FEMALE_RATIO_THRESHOLD = 0.85f
         private const val LEGACY_V2_HEADER = "#lreader_char_gender_v2"
-        private const val CACHE_HEADER = "#lreader_char_gender_v3"
+        private const val LEGACY_V3_HEADER = "#lreader_char_gender_v3"
+        private const val CACHE_HEADER = "#lreader_char_gender_v4"
+
+        /** 亲属称谓后缀（用于 阿宝叔 / 小华姐 / 王叔 等真实称呼锚定） */
+        private const val KINSHIP_SUFFIXES = "叔伯爷哥弟姐妹姨婶"
 
         private fun sanitizeName(raw: String): String =
             raw.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').trim()
@@ -476,7 +614,19 @@ internal class BookCharacterGenderStore {
             "窗外", "车里", "车队", "长寿", "回头", "连忙", "立刻", "顿时", "果然", "其实",
             "不过", "可惜", "甚至", "结果", "最后", "难怪", "总之", "而且", "毕竟", "但是",
             "于是", "现在", "刚才", "今天", "昨天", "明天", "晚上", "早上", "中午", "下午",
+            "高声", "高兴", "高大", "白眼", "白天", "白光", "白色", "金光", "金色", "黄昏",
+            "林间", "林子", "马路", "马上", "周围", "周末", "周身", "余光", "叶子", "任务",
+            "任何", "任意", "万一", "完全", "严肃", "严重", "温暖", "温度", "容易", "莫名",
+            "莫非", "管理", "景色", "夏天", "苏醒", "许久", "许多", "陈旧", "陆续", "胡说",
+            "胡乱", "江边", "江湖", "石块", "石头", "田野", "钱财", "毛病", "雷鸣", "大声",
+            "冷声", "低声", "轻声", "沉声", "抱怨",
         )
+
+        private val PURE_GENERIC_TITLE_REGEX = Regex(
+            """^(?:[大二三四五小老]?)(?:少女|姑娘|仙子|小姐|姐姐|妹妹|师姐|师妹|夫人|丫鬟|女修|女侠|女鬼|圣女|魔女|公主|郡主|王妃|皇后|太后|姨娘|师娘|师母|婆婆|老妇|老妪|大姐|大娘|阿姨|女士|太太|娘子|丫头|女子|女孩|女人|美人|少年|男子|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师|大叔|大哥|老弟|男孩|男生|老板|队长|前辈|道友|同学|老太太|小姑娘|小伙子)$"""
+        )
+
+        internal fun isPureGenericTitle(name: String): Boolean = PURE_GENERIC_TITLE_REGEX.matches(name)
 
         private val QUOTE_SPAN_REGEX = Regex("""“[^”]*”""")
         private val SENTENCE_SPLIT_REGEX = Regex("""[。！？!?\n]+""")
@@ -536,6 +686,19 @@ internal class BookCharacterGenderStore {
             """(?:她的|少女的|女子的|姑娘的|女人的|盯着|看着|望着|打量着|落在|捧着|握着|捏着|抚着|摸着|吻着|拉着|揽着|搂着)[^，,。！？\n]{0,4}$"""
         )
 
+        // 说话人锚定（前置归属：句首/分句首主语 + 说话动词 + 开引号；天然排除“陈野对阿宝叔说道”中的宾语阿宝叔）
+        private val PRE_QUOTE_SPEAKER_REGEX = Regex(
+            """(?:^|[。！？!?\n，,])\s*(?:(?:少女|少年|姑娘|仙子|小姐|老者|大汉|公子|少爷|师姐|师妹|师兄|师弟))?($NAME_ATOM)$NAME_BOUNDARY[^。！？!?“”\n]{0,18}?(?:说道|笑道|问道|答道|喊道|叫道|喝道|抱怨道|解释道|提醒道|催促道|叹道|哼道|怒道|骂道|开口|回应|反问|追问|插嘴|补充|嘀咕|喃喃|[道说笑问喊叫喝答叹哼嚷])[：:]?\s*“"""
+        )
+
+        // 说话人锚定（后置归属：闭引号后紧跟主语 + 声音/说话/抱怨等谓语，如 “阿澈！”\n阿宝叔的声音在耳边响起 / 周晓晓一边开着车一边抱怨道）
+        private val POST_QUOTE_SPEAKER_REGEX = Regex(
+            """”[\s\n]{0,4}($NAME_ATOM)$NAME_BOUNDARY([^。！？!?“”\n]{0,24})"""
+        )
+        private val POST_QUOTE_SPEECH_CUE_REGEX = Regex(
+            """的声音|开口|说道|笑道|问道|答道|喊道|叫道|喝道|抱怨道|解释道|提醒道|催促道|叹道|哼道|怒道|骂道|轻声|低声|沉声|冷声|大声|高声|嘀咕|喃喃|回应|反问|追问|插嘴|补充|抱怨|解释|提醒|催促|摆了摆手|点了点头|摇了摇头|[道说笑问喊叫喝答叹哼嚷]"""
+        )
+
         // Rule 4: 引号内性别自称绑定显式说话人
         private val EXPLICIT_SPEAKER_QUOTE_REGEX = Regex(
             """(?:^|[。！？!?\n，,])($NAME_ATOM)$NAME_BOUNDARY[^。！？!?“”\n]{0,14}[道说笑问喊冷轻叹回哼][：:]?“([^”]{1,120})”"""
@@ -571,8 +734,13 @@ internal class BookCharacterGenderStore {
             }
             val first = candidate[0]
             if (first in COMMON_SURNAMES) return true
-            if (allowNickname && len == 2 && first in NICKNAME_PREFIXES && candidate[1] !in NICKNAME_BLOCKED_SECOND) {
-                return true
+            if (allowNickname && first in NICKNAME_PREFIXES) {
+                // 2 字昵称（阿宝/阿澈/小华/老王）
+                if (len == 2 && candidate[1] !in NICKNAME_BLOCKED_SECOND) return true
+                // 3 字亲属称谓昵称（阿宝叔/小华姐/老王叔）
+                if (len == 3 && candidate[1] !in NICKNAME_BLOCKED_SECOND && candidate[2] in KINSHIP_SUFFIXES) {
+                    return true
+                }
             }
             return false
         }
@@ -592,7 +760,34 @@ internal class BookCharacterGenderStore {
         private fun voteOf(map: MutableMap<String, GenderVotes>, name: String): GenderVotes =
             map.getOrPut(name) { GenderVotes() }
 
-        internal fun scanTextInto(text: String, votes: MutableMap<String, GenderVotes>) {
+        internal fun scanTextInto(
+            text: String,
+            votes: MutableMap<String, GenderVotes>,
+            speakerCounts: MutableMap<String, Int> = HashMap(),
+            explicitlyNamed: MutableSet<String> = HashSet(),
+        ) {
+            fun bumpSpeaker(name: String) {
+                if (!isPureGenericTitle(name)) {
+                    speakerCounts[name] = (speakerCounts[name] ?: 0) + 1
+                }
+            }
+
+            // 0. 说话人锚定（前置归属 + 后置归属）：仅认真正开口说过话的角色，排除宾语位
+            for (m in PRE_QUOTE_SPEAKER_REGEX.findAll(text)) {
+                val g = m.groups[1] ?: continue
+                if (hasBlockedSuffix(text, g.range.last + 1)) continue
+                val name = normalizeCandidateName(g.value, allowNickname = true) ?: continue
+                bumpSpeaker(name)
+            }
+            for (m in POST_QUOTE_SPEAKER_REGEX.findAll(text)) {
+                val g = m.groups[1] ?: continue
+                val pred = m.groupValues[2]
+                if (!POST_QUOTE_SPEECH_CUE_REGEX.containsMatchIn(pred)) continue
+                if (hasBlockedSuffix(text, g.range.last + 1)) continue
+                val name = normalizeCandidateName(g.value, allowNickname = true) ?: continue
+                bumpSpeaker(name)
+            }
+
             // 1. 含引号规则（Rule 4 自称 + Rule 5 宾语呼语）
             for (m in EXPLICIT_SPEAKER_QUOTE_REGEX.findAll(text)) {
                 val g = m.groups[1] ?: continue
@@ -617,21 +812,24 @@ internal class BookCharacterGenderStore {
             val narrationOnly = QUOTE_SPAN_REGEX.replace(text, " ")
 
             // Rule 1: 显式称谓与命名（称谓前缀/后缀严格要求姓氏锚定，杜绝“少女手中/老头老太太/邻家小妹妹”误捕）
-            fun applyTitleRegex(regex: Regex, isFemale: Boolean, allowNickname: Boolean) {
+            fun applyTitleRegex(regex: Regex, isFemale: Boolean, allowNickname: Boolean, markNamed: Boolean = false) {
                 for (m in regex.findAll(narrationOnly)) {
                     val g = m.groups[1] ?: m.groups[2] ?: continue
                     if (hasBlockedSuffix(narrationOnly, g.range.last + 1)) continue
                     val name = normalizeCandidateName(g.value, allowNickname = allowNickname) ?: continue
                     val v = voteOf(votes, name)
                     if (isFemale) v.strongFemale++ else v.strongMale++
+                    if (markNamed && !isPureGenericTitle(name)) {
+                        explicitlyNamed.add(name)
+                    }
                 }
             }
             applyTitleRegex(FEMALE_TITLE_PREFIX_REGEX, isFemale = true, allowNickname = false)
             applyTitleRegex(FEMALE_TITLE_SUFFIX_REGEX, isFemale = true, allowNickname = false)
-            applyTitleRegex(FEMALE_NAMED_REGEX, isFemale = true, allowNickname = true)
+            applyTitleRegex(FEMALE_NAMED_REGEX, isFemale = true, allowNickname = true, markNamed = true)
             applyTitleRegex(MALE_TITLE_PREFIX_REGEX, isFemale = false, allowNickname = false)
             applyTitleRegex(MALE_TITLE_SUFFIX_REGEX, isFemale = false, allowNickname = false)
-            applyTitleRegex(MALE_NAMED_REGEX, isFemale = false, allowNickname = true)
+            applyTitleRegex(MALE_NAMED_REGEX, isFemale = false, allowNickname = true, markNamed = true)
 
             // Rule 2 & Rule 3: 按句扫描
             for (rawSent in SENTENCE_SPLIT_REGEX.split(narrationOnly)) {

@@ -3,7 +3,10 @@ package com.github.maplesukid.lreader.hearbook
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 import com.github.maplesukid.lreader.hearbook.audio.HearBookTts
+import com.github.maplesukid.tts.local.TtsModels
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.sqrt
@@ -188,5 +191,58 @@ class DialogSplitTest {
         val rmsLoud = sqrt(loud.map { it * it }.average()).toFloat()
         assertTrue("quiet rms=$rmsQuiet should rise", rmsQuiet > 0.07f)
         assertTrue("loud rms=$rmsLoud should drop", rmsLoud < 0.25f)
+    }
+
+    @Test
+    fun roleVoiceRoutingNeverFallsBackMaleDialogToFemaleVoiceWhenMaleMatchesNarration() {
+        // 复现真机线上场景：旁白=超文男声，男对白=超文男声（同旁白），女对白=标贝女声
+        // 既往 Bug 会因为 maleDlgModel == null 而把 DialogRole.MALE 串路由到 femaleDlgModel（标贝女声）！
+        val r = HearBookTts.resolveVoiceRouting(
+            narrationModel = TtsModels.MALE_YOUNG,
+            dialogMaleId = HearBookTts.DIALOG_VOICE_MALE,
+            dialogFemaleId = HearBookTts.DIALOG_VOICE_FEMALE,
+            isModelReady = { true },
+        )
+        assertEquals(TtsModels.MALE_YOUNG, r.modelFor(DialogRole.NARRATION))
+        assertEquals("男对白与旁白同模型时，MALE 必须走男声旁白模型，绝不能借用标贝女声", TtsModels.MALE_YOUNG, r.modelFor(DialogRole.MALE))
+        assertEquals(TtsModels.FEMALE_YOUNG, r.modelFor(DialogRole.FEMALE))
+        assertNull(r.extraMaleModel)
+        assertEquals(TtsModels.FEMALE_YOUNG, r.extraFemaleModel)
+        assertTrue(r.multiRoleEnabled)
+        assertTrue("男对白=男声、女对白=女声，dualGender 必须为 true", r.dualGender)
+
+        // 对称场景：旁白=标贝女声，女对白=标贝女声（同旁白），男对白=超文男声
+        val rSym = HearBookTts.resolveVoiceRouting(
+            narrationModel = TtsModels.FEMALE_YOUNG,
+            dialogMaleId = HearBookTts.DIALOG_VOICE_MALE,
+            dialogFemaleId = HearBookTts.DIALOG_VOICE_FEMALE,
+            isModelReady = { true },
+        )
+        assertEquals(TtsModels.MALE_YOUNG, rSym.modelFor(DialogRole.MALE))
+        assertEquals("女对白与旁白同模型时，FEMALE 必须走女声旁白模型，绝不能借用男声", TtsModels.FEMALE_YOUNG, rSym.modelFor(DialogRole.FEMALE))
+        assertTrue(rSym.dualGender)
+
+        // 三音色独立场景：旁白=超文男声，男对白=凡尘男声，女对白=标贝女声
+        val rTri = HearBookTts.resolveVoiceRouting(
+            narrationModel = TtsModels.MALE_YOUNG,
+            dialogMaleId = HearBookTts.DIALOG_VOICE_MALE_EMOTION,
+            dialogFemaleId = HearBookTts.DIALOG_VOICE_FEMALE,
+            isModelReady = { true },
+        )
+        assertEquals(TtsModels.MALE_YOUNG, rTri.modelFor(DialogRole.NARRATION))
+        assertEquals(TtsModels.MALE_EMOTION, rTri.modelFor(DialogRole.MALE))
+        assertEquals(TtsModels.FEMALE_YOUNG, rTri.modelFor(DialogRole.FEMALE))
+        assertTrue(rTri.multiRoleEnabled)
+        assertTrue(rTri.dualGender)
+
+        // 单音色（对白全同旁白）
+        val rOff = HearBookTts.resolveVoiceRouting(
+            narrationModel = TtsModels.MALE_YOUNG,
+            dialogMaleId = HearBookTts.DIALOG_VOICE_OFF,
+            dialogFemaleId = HearBookTts.DIALOG_VOICE_OFF,
+            isModelReady = { true },
+        )
+        assertFalse(rOff.multiRoleEnabled)
+        assertFalse(rOff.dualGender)
     }
 }
