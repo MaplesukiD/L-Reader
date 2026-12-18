@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import kotlin.math.exp
 
@@ -17,6 +18,7 @@ import kotlin.math.exp
  */
 class OnnxDialogClassifier(
     private val context: Context,
+    private val onInfo: ((String) -> Unit)? = null,
     private val onError: ((String) -> Unit)? = null,
 ) {
 
@@ -42,8 +44,13 @@ class OnnxDialogClassifier(
 
     private fun ensureSessionLocked(): OrtSession? {
         session?.let { return it }
-        if (!DialogClassifierStorage.isReady(context)) return null
+        if (!DialogClassifierStorage.isReady(context)) {
+            reportError("createSession", IllegalStateException("dialog classifier files not ready"))
+            return null
+        }
         return runCatching {
+            val t0 = SystemClock.elapsedRealtime()
+            val modelFile = DialogClassifierStorage.onnxFile(context)
             val env = OrtEnvironment.getEnvironment()
             OrtSession.SessionOptions().use { opts ->
                 opts.setIntraOpNumThreads(1)
@@ -53,8 +60,11 @@ class OnnxDialogClassifier(
                 opts.addConfigEntry("session.intra_op.allow_spinning", "0")
                 opts.addConfigEntry("session.inter_op.allow_spinning", "0")
                 opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-                env.createSession(DialogClassifierStorage.onnxFile(context).absolutePath, opts)
-                    .also { session = it }
+                env.createSession(modelFile.absolutePath, opts).also {
+                    session = it
+                    val costMs = SystemClock.elapsedRealtime() - t0
+                    onInfo?.invoke("createSession OK (${modelFile.length() / 1024}KB, ${costMs}ms)")
+                }
             }
         }.onFailure { e ->
             reportError("createSession", e)
@@ -104,10 +114,18 @@ class OnnxDialogClassifier(
                             }
                             idx++
                         }
-                        val narr = typeArr ?: return@runCatching null
-                        val start = startArr ?: return@runCatching null
-                        val end = endArr ?: return@runCatching null
-                        if (narr.size < 2 || start.size != inputIds.size || end.size != inputIds.size) {
+                        val narr = typeArr
+                        val start = startArr
+                        val end = endArr
+                        if (narr == null || start == null || end == null ||
+                            narr.size < 2 || start.size != inputIds.size || end.size != inputIds.size
+                        ) {
+                            reportError(
+                                "predictSpanOutput",
+                                IllegalStateException(
+                                    "invalid output shapes: seq=${inputIds.size}, type=${narr?.size}, start=${start?.size}, end=${end?.size}"
+                                ),
+                            )
                             return@runCatching null
                         }
                         val maxVal = maxOf(narr[0], narr[1])

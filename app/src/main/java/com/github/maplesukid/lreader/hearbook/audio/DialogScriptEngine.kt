@@ -1,10 +1,12 @@
 package com.github.maplesukid.lreader.hearbook.audio
 
 import com.github.maplesukid.lreader.core.data.HearBookLog
+import com.github.maplesukid.lreader.core.data.TxtParser
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.ScriptPiece
 import com.github.maplesukid.tts.local.OnnxDialogClassifier
 import java.io.File
+import java.util.Locale
 
 /**
  * 端侧 Stage 1 说话人 Span 预测器接口（供 ONNX 推理或单测 Mock 实现）。
@@ -82,6 +84,7 @@ internal object RuleDialogScriptEngine : DialogScriptEngine {
  */
 internal class BookRuleDialogScriptEngine(
     private val bookGenderStore: BookCharacterGenderStore,
+    private val logDecisions: Boolean = true,
 ) : DialogScriptEngine {
     private fun bookIdFromChapterKey(chapterKey: String): String =
         chapterKey.substringBefore('#').ifEmpty { chapterKey }
@@ -128,7 +131,7 @@ internal class BookRuleDialogScriptEngine(
         } else {
             emptyMap()
         }
-        return DialogScriptParser.parseGroup(
+        val pieces = DialogScriptParser.parseGroup(
             cleanedSentences = cleanedSentences,
             maxSegChars = maxSegChars,
             multiRoleEnabled = multiRoleEnabled,
@@ -136,6 +139,18 @@ internal class BookRuleDialogScriptEngine(
             splitFn = splitFn,
             bookCharacterRoles = roles,
         )
+        if (multiRoleEnabled && logDecisions) {
+            val chTag = if ('#' in chapterKey) "#${chapterKey.substringAfter('#')}" else chapterKey
+            for (p in pieces) {
+                if (p.role != DialogRole.NARRATION) {
+                    val snippet = p.text.trim().take(16)
+                    runCatching {
+                        HearBookLog.info("对白", "规则 $chTag「$snippet」=> ${p.role}")
+                    }
+                }
+            }
+        }
+        return pieces
     }
 }
 
@@ -233,7 +248,9 @@ internal class OnnxDialogScriptEngine(
     }
 
     private class ChapterQuoteSlot(
+        val index: Int,
         val matchKey: String,
+        val strippedMatchKey: String,
         val prevCtx: String,
         val inner: String,
         val nextCtx: String,
@@ -313,9 +330,13 @@ internal class OnnxDialogScriptEngine(
             // prevCtx 含开引号，quote 不含外层引号，nextCtx 含闭引号
             val prevCtx = cleanText.substring((qStart - WordPieceTokenizer.MAX_PREV_CHARS).coerceAtLeast(0), qStart + 1)
             val nextCtx = cleanText.substring(qEnd, (qEnd + 1 + WordPieceTokenizer.MAX_NEXT_CHARS).coerceAtMost(cleanText.length))
+            val rawKey = normalizeMatchKey(inner)
+            val strippedKey = normalizeMatchKey(TxtParser.stripBrackets(inner))
             slots.add(
                 ChapterQuoteSlot(
-                    matchKey = normalizeMatchKey(inner),
+                    index = slots.size,
+                    matchKey = rawKey,
+                    strippedMatchKey = if (strippedKey != rawKey) strippedKey else "",
                     prevCtx = prevCtx,
                     inner = inner,
                     nextCtx = nextCtx,
@@ -331,30 +352,51 @@ internal class OnnxDialogScriptEngine(
         }
     }
 
-    private fun evaluateSlot(bookId: String, slot: ChapterQuoteSlot): DialogRole? {
+    private fun shortChTag(chapterKey: String): String =
+        if ('#' in chapterKey) "#${chapterKey.substringAfter('#')}" else chapterKey
+
+    private fun evaluateSlot(chapterKey: String, bookId: String, slot: ChapterQuoteSlot): DialogRole? {
         if (slot.evaluated) return slot.role
         val pred = predictor.predict(slot.prevCtx, slot.inner, slot.nextCtx)
-        val role = when {
-            pred == null -> null
-            pred.narrationProb >= narrationThreshold -> DialogRole.NARRATION
+        val snippet = slot.inner.take(16)
+        val chTag = shortChTag(chapterKey)
+        if (pred == null) {
+            slot.role = null
+            slot.evaluated = true
+            runCatching {
+                HearBookLog.warn("对白", "ONNX $chTag Q${slot.index}「$snippet」推理返回空，回退规则")
+            }
+            return null
+        }
+        val (role, via) = when {
+            pred.narrationProb >= narrationThreshold -> DialogRole.NARRATION to "onnx_narr"
             !pred.speakerSpan.isNullOrBlank() && pred.spanMargin >= marginThreshold -> {
-                bookGenderStore.resolveSpeakerRole(
+                val res = bookGenderStore.resolveSpeakerWithTrace(
                     bookId = bookId,
                     rawSpan = pred.speakerSpan,
                     contextText = pred.spanContextText,
                     spanCharStart = pred.spanCharStart,
                 )
+                res.role to res.source
             }
-            else -> DialogRole.MALE
+            else -> DialogRole.MALE to "low_margin"
         }
         slot.role = role
         slot.evaluated = true
+        runCatching {
+            val mStr = if (pred.spanMargin.isFinite()) String.format(Locale.US, "%.2f", pred.spanMargin) else "-inf"
+            val nStr = String.format(Locale.US, "%.2f", pred.narrationProb)
+            HearBookLog.info(
+                "对白",
+                "ONNX $chTag Q${slot.index}「$snippet」span=${pred.speakerSpan ?: "-"} m=$mStr narr=$nStr via=$via => $role",
+            )
+        }
         return role
     }
 
     /**
      * 严格分层引号匹配，杜绝短对白（如“好”“嗯”“走吧”）子串误命中长引号：
-     * 1. 精确匹配（`qKey == fragKey`）绝对优先，先在 `[cursor, size)` 顺序查找，再回绕 `[0, cursor)`；
+     * 1. 精确匹配（`qKey == fragKey`，含跳过括号后的键）绝对优先，先在 `[cursor, size)` 顺序查找，再回绕 `[0, cursor)`；
      * 2. 完整包含匹配（切片含整句引号 `fragKey.contains(qKey)` 且 `qKey.length >= 2`）；
      * 3. 片段子串匹配（`qKey.contains(fragKey)`）仅允许长引号被 TTS 切段后的不完整片段（缺开/闭引号），
      *    或长度 >= 6 的较长片段，完整短对白绝不借位匹配长引号。
@@ -365,14 +407,17 @@ internal class OnnxDialogScriptEngine(
         fragKey: String,
         isSplitFragment: Boolean,
     ): Pair<Int, Boolean> {
+        fun slotMatches(slot: ChapterQuoteSlot, predicate: (String) -> Boolean): Boolean {
+            if (slot.matchKey.isNotEmpty() && predicate(slot.matchKey)) return true
+            if (slot.strippedMatchKey.isNotEmpty() && predicate(slot.strippedMatchKey)) return true
+            return false
+        }
         fun search(predicate: (String) -> Boolean): Int {
             for (i in cursor until slots.size) {
-                val qKey = slots[i].matchKey
-                if (qKey.isNotEmpty() && predicate(qKey)) return i
+                if (slotMatches(slots[i], predicate)) return i
             }
             for (i in 0 until cursor) {
-                val qKey = slots[i].matchKey
-                if (qKey.isNotEmpty() && predicate(qKey)) return i
+                if (slotMatches(slots[i], predicate)) return i
             }
             return -1
         }
@@ -441,8 +486,13 @@ internal class OnnxDialogScriptEngine(
                     if (matchedIdx >= qCursor) {
                         qCursor = if (advanceNext) matchedIdx + 1 else matchedIdx
                     }
-                    val resolved = evaluateSlot(chapterIndex.bookId, slots[matchedIdx])
+                    val resolved = evaluateSlot(chapterKey, chapterIndex.bookId, slots[matchedIdx])
                     if (resolved != null) return@map piece.copy(role = resolved)
+                } else if (piece.role != DialogRole.NARRATION) {
+                    val snippet = norm.trim('“', '”').take(16)
+                    runCatching {
+                        HearBookLog.warn("对白", "ONNX ${shortChTag(chapterKey)} 槽位未命中「$snippet」回退规则=${piece.role}")
+                    }
                 }
                 piece
             }

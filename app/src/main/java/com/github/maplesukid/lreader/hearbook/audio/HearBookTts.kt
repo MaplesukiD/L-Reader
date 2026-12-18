@@ -227,7 +227,8 @@ class HearBookTts(context: Context) {
 
     internal val characterStore = BookCharacterGenderStore()
 
-    private val ruleScriptEngine = BookRuleDialogScriptEngine(characterStore)
+    private val ruleScriptEngine = BookRuleDialogScriptEngine(characterStore, logDecisions = true)
+    private val onnxFallbackRuleEngine = BookRuleDialogScriptEngine(characterStore, logDecisions = false)
 
     @Volatile
     private var scriptEngine: DialogScriptEngine = ruleScriptEngine
@@ -251,9 +252,11 @@ class HearBookTts(context: Context) {
                 WordPieceTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext))
             }.getOrNull()
             if (vocab != null) {
-                val clf = OnnxDialogClassifier(appContext) { err ->
-                    HearBookLog.error("ONNX", err)
-                }
+                val clf = OnnxDialogClassifier(
+                    context = appContext,
+                    onInfo = { info -> HearBookLog.info("ONNX", info) },
+                    onError = { err -> HearBookLog.error("ONNX", err) },
+                )
                 onnxClassifier = clf
                 scriptEngine = OnnxDialogScriptEngine(
                     predictor = object : DialogSpeakerPredictor {
@@ -273,7 +276,7 @@ class HearBookTts(context: Context) {
                         }
                     },
                     bookGenderStore = characterStore,
-                    fallback = ruleScriptEngine,
+                    fallback = onnxFallbackRuleEngine,
                 )
                 onnxActive = true
                 lastPreparedChapterKey = ""
@@ -572,7 +575,13 @@ class HearBookTts(context: Context) {
         val rateHint = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
         val sentStartSamples = if (sentenceCount > 0) IntArray(sentenceCount) { -1 } else null
         var lastRole: DialogRole? = null
-        HearBookLog.info("合成", "开始 ${pieces.size} 段，model=$model male=${maleDlgModel ?: "same"} female=${femaleDlgModel ?: "same"}")
+        val nNarr = pieces.count { it.role == DialogRole.NARRATION }
+        val nMale = pieces.count { it.role == DialogRole.MALE }
+        val nFem = pieces.count { it.role == DialogRole.FEMALE }
+        HearBookLog.info(
+            "合成",
+            "开始 ${pieces.size} 段（旁白$nNarr/男$nMale/女$nFem），model=$model male=${maleDlgModel ?: "same"} female=${femaleDlgModel ?: "same"}",
+        )
         for ((idx, piece) in pieces.withIndex()) {
             val seg = piece.text
             val si = piece.sentenceIndex

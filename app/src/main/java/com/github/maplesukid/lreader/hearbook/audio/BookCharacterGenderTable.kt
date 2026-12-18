@@ -83,6 +83,11 @@ internal class BookCharacterGenderStore {
         }
     }
 
+    internal data class Resolution(
+        val role: DialogRole,
+        val source: String,
+    )
+
     /** 从磁盘缓存加载整书角色性别表，命中且已预热返回 true，避免重启后重复扫章 */
     fun loadFromFile(bookId: String, file: File): Boolean {
         if (bookId.isBlank() || !file.isFile) return false
@@ -92,7 +97,11 @@ internal class BookCharacterGenderStore {
         }
         return runCatching {
             val lines = file.readLines(Charsets.UTF_8)
-            if (lines.isEmpty() || lines[0] != CACHE_HEADER) return@runCatching false
+            if (lines.isEmpty()) return@runCatching false
+            val header = lines[0]
+            val isV3 = header == CACHE_HEADER
+            val isLegacyV2 = header == LEGACY_V2_HEADER
+            if (!isV3 && !isLegacyV2) return@runCatching false
             var warmed = false
             val scanned = HashSet<String>()
             val loadedVotes = HashMap<String, GenderVotes>()
@@ -101,8 +110,8 @@ internal class BookCharacterGenderStore {
             for (i in 1 until lines.size) {
                 val line = lines[i]
                 when {
-                    line.startsWith("#warmedUp=") -> warmed = line.removePrefix("#warmedUp=") == "1"
-                    line.startsWith("#scanned=") -> {
+                    line.startsWith("#warmedUp=") -> if (isV3) warmed = line.removePrefix("#warmedUp=") == "1"
+                    line.startsWith("#scanned=") -> if (isV3) {
                         val raw = line.removePrefix("#scanned=")
                         if (raw.isNotEmpty()) raw.split(',').filterTo(scanned) { it.isNotEmpty() }
                     }
@@ -124,14 +133,15 @@ internal class BookCharacterGenderStore {
                         val name = sanitizeName(line.removePrefix("#ignored="))
                         if (name.isNotEmpty()) loadedIgnored.add(name)
                     }
-                    line.isNotEmpty() && !line.startsWith("#") -> {
+                    // 仅 v3 保留自动票数；旧 v2 缓存丢弃被脏词污染的自动票数并触发重新扫描，但完整保留用户手动更正与屏蔽项
+                    isV3 && line.isNotEmpty() && !line.startsWith("#") -> {
                         val parts = line.split('\t')
                         if (parts.size == 4) {
                             val name = sanitizeName(parts[0])
                             val sf = parts[1].toIntOrNull() ?: continue
                             val wf = parts[2].toIntOrNull() ?: continue
                             val sm = parts[3].toIntOrNull() ?: continue
-                            if (name.isNotEmpty()) {
+                            if (name.isNotEmpty() && isPlausibleName(name)) {
                                 loadedVotes[name] = GenderVotes(sf, wf, sm)
                             }
                         }
@@ -345,30 +355,30 @@ internal class BookCharacterGenderStore {
     }
 
     /**
-     * 安全解析 Stage 1 抽出的说话人 Span：
+     * 安全解析 Stage 1 抽出的说话人 Span，并返回判定来源供诊断日志精确追踪：
      * - 严禁 `span in key` 子串查表（杜绝 `青舟` 误命中 `青舟大姐`）；
-     * - 仅允许直接代词/称谓判定、精确查表、以及向原文前补 1 汉字后的精确查表（如 `青舟` -> `洛青舟`）。
+     * - 仅允许直接代词/手动更正/显式称谓判定、精确查表、以及向原文前补 1 汉字后的精确查表（如 `青舟` -> `洛青舟`）。
      */
-    fun resolveSpeakerRole(
+    fun resolveSpeakerWithTrace(
         bookId: String,
         rawSpan: String,
         contextText: String = "",
         spanCharStart: Int = -1,
-    ): DialogRole {
+    ): Resolution {
         val span = rawSpan.trim()
-        if (span.isEmpty()) return DialogRole.MALE
+        if (span.isEmpty()) return Resolution(DialogRole.MALE, "empty_default")
 
-        if (span == "她") return DialogRole.FEMALE
-        if (span == "他") return DialogRole.MALE
+        if (span == "她") return Resolution(DialogRole.FEMALE, "pronoun")
+        if (span == "他") return Resolution(DialogRole.MALE, "pronoun")
 
         // 手动更正最高优先（即使角色名含称谓字样，用户手动指定也绝对生效）
-        lookupManualOverride(bookId, span)?.let { return it }
+        lookupManualOverride(bookId, span)?.let { return Resolution(it, "manual") }
 
-        // 显式性别称谓优先（如 少女 / 二小姐 / 紫霞仙子 / 少年 / 老者）
+        // 显式性别称谓优先（如 少女 / 二小姐 / 紫霞仙子 / 少年 / 老者 / 阿宝叔）
         val isMaleTitle = DIRECT_MALE_TITLE_REGEX.containsMatchIn(span)
         val isFemaleTitle = DIRECT_FEMALE_TITLE_REGEX.containsMatchIn(span)
-        if (isFemaleTitle && !isMaleTitle) return DialogRole.FEMALE
-        if (isMaleTitle && !isFemaleTitle) return DialogRole.MALE
+        if (isFemaleTitle && !isMaleTitle) return Resolution(DialogRole.FEMALE, "title")
+        if (isMaleTitle && !isFemaleTitle) return Resolution(DialogRole.MALE, "title")
 
         // 1. 原文前补 1 汉字精确查表（修复 3 字名少框首字，如 "青舟" -> "洛青舟"）
         if (span.length in 2..3 && spanCharStart > 0 && spanCharStart <= contextText.length) {
@@ -376,22 +386,31 @@ internal class BookCharacterGenderStore {
             if (isCjk(prevCh)) {
                 val extended = "$prevCh$span"
                 if (isPlausibleName(extended)) {
-                    lookupRole(bookId, extended)?.let { return it }
+                    lookupManualOverride(bookId, extended)?.let { return Resolution(it, "manual_ext") }
+                    lookupRole(bookId, extended)?.let { return Resolution(it, "table_ext") }
                 }
             }
         }
 
         // 2. 精确查表
-        lookupRole(bookId, span)?.let { return it }
+        lookupRole(bookId, span)?.let { return Resolution(it, "table") }
 
         // 3. 安全称谓后缀剥离后再精确查表（不含性别词的一般后缀，如 峰主/长老/大人）
         val stripped = NEUTRAL_TITLE_SUFFIX_REGEX.replace(span, "")
         if (stripped.length in 2..4 && stripped != span) {
-            lookupRole(bookId, stripped)?.let { return it }
+            lookupManualOverride(bookId, stripped)?.let { return Resolution(it, "manual_strip") }
+            lookupRole(bookId, stripped)?.let { return Resolution(it, "table_strip") }
         }
 
-        return DialogRole.MALE
+        return Resolution(DialogRole.MALE, "default_male")
     }
+
+    fun resolveSpeakerRole(
+        bookId: String,
+        rawSpan: String,
+        contextText: String = "",
+        spanCharStart: Int = -1,
+    ): DialogRole = resolveSpeakerWithTrace(bookId, rawSpan, contextText, spanCharStart).role
 
     private fun getOrCreateBookLocked(bookId: String): BookEntry {
         val existing = books[bookId]
@@ -407,13 +426,34 @@ internal class BookCharacterGenderStore {
         internal const val CACHE_FILE_NAME = "character_gender_table_v2.tsv"
         private const val MAX_BOOKS = 6
         private const val FEMALE_RATIO_THRESHOLD = 0.85f
-        private const val CACHE_HEADER = "#lreader_char_gender_v2"
+        private const val LEGACY_V2_HEADER = "#lreader_char_gender_v2"
+        private const val CACHE_HEADER = "#lreader_char_gender_v3"
 
         private fun sanitizeName(raw: String): String =
             raw.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').trim()
 
         /** 颜色/服饰/物品后缀保护（对齐 table_rules.md MODIFIER_AFTER）：紧跟这些字时不视为角色名 */
         internal const val COLOR_OR_ITEM_SUFFIXES = "色布衣裙袍衫服帽鞋袜巾帕带簪钗佩牌纸笔书扇杯碗盘盒袋包被帘帐光"
+
+        /** 高精度常见中文单姓（剔除“时/能/空/相/经/连/冷/家/车/步/关/和/平/明/安/方/成”等高频常用词冲突字，杜绝普通词误判为人名） */
+        private const val COMMON_SURNAMES =
+            "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏窦章苏潘葛奚范彭郎鲁韦昌马苗凤俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬卞齐康伍余卜顾孟黄穆萧尹姚邵湛汪祁毛禹狄米贝臧戴宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻贾娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯昝管卢莫裘缪宗丁宣贲邓郁杭洪诸崔吉钮龚程嵇邢滑裴陆荣翁荀羊惠甄曲封芮羿储靳汲邴糜松井段巫乌焦巴弓牧隗侯宓蓬郗班仰仲伊宫宁仇栾甘钭厉戎祖武符刘景詹束龙叶幸韶郜黎蓟薄宿白怀蒲邰鄂索咸籍赖卓蔺屠蒙池乔胥苍莘党翟谭贡逄姬申扶堵冉宰郦雍郤璩桑桂濮牛寿扈燕冀郏浦农温庄晏柴瞿阎充慕茹习宦艾容古易慎戈廖庾暨寇欧蔚巩厍聂晁勾敖融訾辛阚简饶毋沙乜鞠巢蒯荆竺权逯盖益桓洛楚肖傅石"
+
+        /** 2 字昵称前缀（阿/小/老 + 合法名尾字，如 阿宝/阿澈/小华/老王） */
+        private const val NICKNAME_PREFIXES = "阿小老"
+
+        /** 昵称第 2 字禁词：阻断 小手/小心/小声/小跑/老头/老太/老大/老汉/阿姨/小妹/小姐 等非人名 */
+        private const val NICKNAME_BLOCKED_SECOND =
+            "手身脸头心声步事姐妹妹哥弟女男孩人姑太婆爷叔伯姨娘猫狗车屋路门窗吃喝睡跑笑哭说道看听来去大小老新一二三四五六七八九十个下上前左右里外中边旁会点块片气子儿伙鬼家区镇村城店馆院学校队组班号米斤元钱时分秒天年月日汉妇翁妪家伙东西玩意玩儿伙计伙子"
+
+        /** 几乎不会出现在真实中文人名中的结构字（阻断 手中/身上/身子/老头老/邻家小/一个老/一甩手 等脏词） */
+        private const val NON_NAME_CHARS =
+            "的了是在有和与也都就不很太又再把被让给向从到对为以着过之乎者也" +
+                "一二三四五六七八九十两半几多每各个位名些这那哪谁啥什怎" +
+                "手身脚腿腰胸背脖头脸眼眉嘴唇耳鼻牙骨皮肉" +
+                "甩拍推拉抱抓捏拿举放扔丢踢踩跑跳站坐躺跪趴蹲靠冲扑钻爬滚滑摔倒吃喝睡醒盯瞧喊骂怕急忙" +
+                "辆艘架座栋层间室厅厨厕卫袋箱盒瓶杯碗盘锅勺筷菜饭汤药钱币票卡证" +
+                "邻尾底顶侧角堆批伙帮里外上下前后左右中旁边内面"
 
         private val COMPOUND_SURNAMES = setOf(
             "令狐", "南宫", "欧阳", "慕容", "上官", "司徒", "皇甫", "诸葛",
@@ -432,9 +472,11 @@ internal class BookCharacterGenderStore {
             "公子", "少爷", "小姐", "夫人", "仙子", "师姐", "师妹", "师兄", "师弟", "丫鬟",
             "长老", "皇帝", "皇子", "王爷", "公主", "郡主", "将军", "系统", "提示", "他们",
             "她们", "我们", "你们", "这个", "那个", "一个", "几个", "所有", "知道", "听见",
+            "手中", "身上", "身子", "手里", "老头", "太太", "邻家", "此刻", "眼前", "门外",
+            "窗外", "车里", "车队", "长寿", "回头", "连忙", "立刻", "顿时", "果然", "其实",
+            "不过", "可惜", "甚至", "结果", "最后", "难怪", "总之", "而且", "毕竟", "但是",
+            "于是", "现在", "刚才", "今天", "昨天", "明天", "晚上", "早上", "中午", "下午",
         )
-
-        private const val FUNC_CHARS = "的了是在有和与也都就不很太又再把被让给向从到对为以着过之乎者也"
 
         private val QUOTE_SPAN_REGEX = Regex("""“[^”]*”""")
         private val SENTENCE_SPLIT_REGEX = Regex("""[。！？!?\n]+""")
@@ -444,23 +486,25 @@ internal class BookCharacterGenderStore {
             """(?:少女|姑娘|仙子|小姐|姐姐|妹妹|师姐|师妹|夫人|丫鬟|女修|女侠|女鬼|圣女|魔女|公主|郡主|王妃|皇后|太后|姨娘|师娘|师母|婆婆|老妇|老妪|大姐|大娘|阿姨|女士|太太|岳母|娘子|丫头|女子|女孩|女人|美人)$"""
         )
         private val DIRECT_MALE_TITLE_REGEX = Regex(
-            """(?:少年|男子|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师|大叔|大哥|老弟|男孩|男生)$"""
+            """(?:少年|男子|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师|大叔|大哥|老弟|男孩|男生|[\u4e00-\u9fff](?:叔|伯|爷|哥))$"""
         )
         private val NEUTRAL_TITLE_SUFFIX_REGEX = Regex("""(?:等人|身影|本人|峰主|宗主|掌门|阁主|城主|殿主|大人|前辈|道友|同学|队长|老板)$""")
 
-        // Rule 1: 显式称谓与命名（不跨逗号，姓名止于常见动词/助词边界）
+        // Rule 1: 显式称谓与命名（不跨逗号，姓名止于常见动词/助词边界，且严格要求姓氏锚定）
         private const val NAME_ATOM =
             """(?:(?:令狐|南宫|欧阳|慕容|上官|司徒|皇甫|诸葛|端木|独孤|东方|西门|轩辕|公孙|夏侯|百里|司马|长孙|宇文|尉迟|澹台|闻人|赫连|纳兰)[\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{2,3}?)"""
         private const val NAME_BOUNDARY =
             """(?=[微轻冷淡沉声突忽连缓静默看望转起走坐点摇笑道说问叹哼抬低皱盯松递拉抱搂冲朝向对听见闻觉想正已便就却也又还只刚才一不没被把从在于这那频的了着过，,。！？!?；;：:“”\s]|$)"""
+        private const val LEFT_BOUNDARY =
+            """(?:^|[，,。！？!?；;：:“”\s的了是在有和与也都就不很太又再把被让给向从到对为以着过看望见找问叫称])"""
         private const val CLEAN_NAME_CHAR =
-            """(?:(?![的了是在有和与也都就不很太又再把被让给向从到对为以着过看望见找问叫称])[\u4e00-\u9fff])"""
+            """(?:(?![的了是在有和与也都就不很太又再把被让给向从到对为以着过看望见找问叫称一二三四五六七八九十个这那老小大手身头邻家])[\u4e00-\u9fff])"""
 
         private val FEMALE_TITLE_PREFIX_REGEX = Regex(
             """(?:少女|姑娘|仙子|小姐|姐姐|妹妹|师姐|师妹|夫人|丫鬟|女修|女侠|女鬼|圣女|魔女|公主|郡主|王妃|皇后|太后|女士|太太)($NAME_ATOM)$NAME_BOUNDARY"""
         )
         private val FEMALE_TITLE_SUFFIX_REGEX = Regex(
-            """($CLEAN_NAME_CHAR{2,3})(?:姑娘|仙子|小姐|姐姐|妹妹|师姐|师妹|夫人|丫鬟|女侠|女修|圣女|魔女|公主|郡主|王妃|大姐|阿姨|女士|太太)"""
+            """$LEFT_BOUNDARY($CLEAN_NAME_CHAR{2,3})(?:姑娘|仙子|小姐|师姐|师妹|夫人|女侠|女修|圣女|魔女|公主|郡主|王妃)"""
         )
         private val FEMALE_NAMED_REGEX = Regex(
             """(?:(?:名叫|叫作|叫做|名为)($NAME_ATOM)的(?:丫鬟|少女|女子|女孩|女人|姑娘|美人|仙子|女修|女玩家)|她(?:叫|名叫|名为|唤作)($NAME_ATOM)$NAME_BOUNDARY)"""
@@ -469,7 +513,7 @@ internal class BookCharacterGenderStore {
             """(?:少年|男子|大汉|老者|老头|师兄|师弟|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师)($NAME_ATOM)$NAME_BOUNDARY"""
         )
         private val MALE_TITLE_SUFFIX_REGEX = Regex(
-            """($CLEAN_NAME_CHAR{2,3})(?:公子|少爷|师兄|师弟|老爷|长老|将军|王爷|皇子|大侠|先生|师叔|师伯|道长|大师|大叔|大哥|老弟)"""
+            """$LEFT_BOUNDARY($CLEAN_NAME_CHAR{2,3})(?:公子|少爷|师兄|师弟|老爷|长老|将军|王爷|皇子|大侠|先生|师叔|师伯|道长|大师)"""
         )
         private val MALE_NAMED_REGEX = Regex(
             """(?:(?:名叫|叫作|叫做|名为)($NAME_ATOM)的(?:少年|男子|男人|男孩|青年|大汉|老者|男修)|他(?:叫|名叫|名为|唤作)($NAME_ATOM)$NAME_BOUNDARY)"""
@@ -514,25 +558,35 @@ internal class BookCharacterGenderStore {
             return text[endExclusive] in COLOR_OR_ITEM_SUFFIXES
         }
 
-        internal fun isPlausibleName(candidate: String): Boolean {
+        internal fun isPlausibleName(candidate: String, allowNickname: Boolean = true): Boolean {
             val len = candidate.length
             if (len !in 2..4) return false
-            if (len == 4 && candidate.substring(0, 2) !in COMPOUND_SURNAMES) return false
             if (candidate in NAME_STOP_WORDS) return false
-            if (candidate.any { it in FUNC_CHARS || !isCjk(it) }) return false
-            return true
+            if (candidate.any { it in NON_NAME_CHARS || !isCjk(it) }) return false
+            if (len == 4) {
+                return candidate.substring(0, 2) in COMPOUND_SURNAMES
+            }
+            if (len == 3 && candidate.substring(0, 2) in COMPOUND_SURNAMES) {
+                return true
+            }
+            val first = candidate[0]
+            if (first in COMMON_SURNAMES) return true
+            if (allowNickname && len == 2 && first in NICKNAME_PREFIXES && candidate[1] !in NICKNAME_BLOCKED_SECOND) {
+                return true
+            }
+            return false
         }
 
-        internal fun normalizeCandidateName(raw: String): String? {
+        internal fun normalizeCandidateName(raw: String, allowNickname: Boolean = true): String? {
             val s = raw.trim()
             if (s.length == 4 && s.substring(0, 2) !in COMPOUND_SURNAMES) {
                 val tail3 = s.substring(1)
-                if (isPlausibleName(tail3)) return tail3
+                if (isPlausibleName(tail3, allowNickname = false)) return tail3
                 val head3 = s.substring(0, 3)
-                if (isPlausibleName(head3)) return head3
+                if (isPlausibleName(head3, allowNickname = false)) return head3
                 return null
             }
-            return s.takeIf { isPlausibleName(it) }
+            return s.takeIf { isPlausibleName(it, allowNickname = allowNickname) }
         }
 
         private fun voteOf(map: MutableMap<String, GenderVotes>, name: String): GenderVotes =
@@ -562,22 +616,22 @@ internal class BookCharacterGenderStore {
             // 2. 剥离引号内部文本，仅在叙述句上运行 Rule 1 / Rule 2 / Rule 3
             val narrationOnly = QUOTE_SPAN_REGEX.replace(text, " ")
 
-            // Rule 1: 显式称谓与命名
-            fun applyTitleRegex(regex: Regex, isFemale: Boolean) {
+            // Rule 1: 显式称谓与命名（称谓前缀/后缀严格要求姓氏锚定，杜绝“少女手中/老头老太太/邻家小妹妹”误捕）
+            fun applyTitleRegex(regex: Regex, isFemale: Boolean, allowNickname: Boolean) {
                 for (m in regex.findAll(narrationOnly)) {
                     val g = m.groups[1] ?: m.groups[2] ?: continue
                     if (hasBlockedSuffix(narrationOnly, g.range.last + 1)) continue
-                    val name = normalizeCandidateName(g.value) ?: continue
+                    val name = normalizeCandidateName(g.value, allowNickname = allowNickname) ?: continue
                     val v = voteOf(votes, name)
                     if (isFemale) v.strongFemale++ else v.strongMale++
                 }
             }
-            applyTitleRegex(FEMALE_TITLE_PREFIX_REGEX, isFemale = true)
-            applyTitleRegex(FEMALE_TITLE_SUFFIX_REGEX, isFemale = true)
-            applyTitleRegex(FEMALE_NAMED_REGEX, isFemale = true)
-            applyTitleRegex(MALE_TITLE_PREFIX_REGEX, isFemale = false)
-            applyTitleRegex(MALE_TITLE_SUFFIX_REGEX, isFemale = false)
-            applyTitleRegex(MALE_NAMED_REGEX, isFemale = false)
+            applyTitleRegex(FEMALE_TITLE_PREFIX_REGEX, isFemale = true, allowNickname = false)
+            applyTitleRegex(FEMALE_TITLE_SUFFIX_REGEX, isFemale = true, allowNickname = false)
+            applyTitleRegex(FEMALE_NAMED_REGEX, isFemale = true, allowNickname = true)
+            applyTitleRegex(MALE_TITLE_PREFIX_REGEX, isFemale = false, allowNickname = false)
+            applyTitleRegex(MALE_TITLE_SUFFIX_REGEX, isFemale = false, allowNickname = false)
+            applyTitleRegex(MALE_NAMED_REGEX, isFemale = false, allowNickname = true)
 
             // Rule 2 & Rule 3: 按句扫描
             for (rawSent in SENTENCE_SPLIT_REGEX.split(narrationOnly)) {

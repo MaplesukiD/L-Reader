@@ -122,7 +122,12 @@ fun HearBookLogScreen() {
             TextButton(
                 onClick = {
                     val snapshot = shown.reversed()
-                    val levelTag = if (onlyError) "error" else "info"
+                    val levelTag = if (onlyError) "error" else "all"
+                    val headerTitle = if (onlyError) {
+                        "===== L-Reader 错误日志（共 ${snapshot.size} 行）=====\n"
+                    } else {
+                        "===== L-Reader 全部日志（共 ${snapshot.size} 行 · $errorCount 条错误）=====\n"
+                    }
                     scope.launch {
                         val exported = withContext(Dispatchers.IO) {
                             runCatching {
@@ -131,8 +136,7 @@ fun HearBookLogScreen() {
                                 dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(10)?.forEach { it.delete() }
                                 val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                                 val file = File(dir, "lreader_log_${levelTag}_$ts.txt")
-                                val header = "===== L-Reader ${levelTag.uppercase(Locale.US)} 日志（共 ${snapshot.size} 行）=====\n"
-                                file.writeText(header + snapshot.joinToString("\n") + "\n", Charsets.UTF_8)
+                                file.writeText(headerTitle + snapshot.joinToString("\n") + "\n", Charsets.UTF_8)
                                 file
                             }.getOrNull()
                         }

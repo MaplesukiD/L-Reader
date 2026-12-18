@@ -488,7 +488,14 @@ class GenerationScheduler(
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
             if (t.needsBookCharacterWarmup(bid)) {
                 val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
-                if (!t.loadBookCharacterCache(bid, cacheFile) && warmupLaunchedBooks.add(bid)) {
+                val cacheHit = t.loadBookCharacterCache(bid, cacheFile)
+                if (cacheHit) {
+                    val chars = t.listBookCharacters(bid)
+                    val femCnt = chars.count { it.role == DialogScriptParser.DialogRole.FEMALE }
+                    val manCnt = chars.count { it.role == DialogScriptParser.DialogRole.MALE }
+                    val manualCnt = chars.count { it.isManual }
+                    HearBookLog.info("角色", "载入角色表缓存：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 手动 $manualCnt）")
+                } else if (warmupLaunchedBooks.add(bid)) {
                     val count = deps.chapterCount
                     val curContent = chapter.content
                     if (count > 0) {
@@ -510,6 +517,11 @@ class GenerationScheduler(
                             runCatching {
                                 t.warmupBookCharacters(bid, warmupChapters)
                                 t.saveBookCharacterCache(bid, cacheFile)
+                                val chars = t.listBookCharacters(bid)
+                                val femCnt = chars.count { it.role == DialogScriptParser.DialogRole.FEMALE }
+                                val manCnt = chars.count { it.role == DialogScriptParser.DialogRole.MALE }
+                                val manualCnt = chars.count { it.isManual }
+                                HearBookLog.info("角色", "预热完成：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 手动 $manualCnt）")
                             }
                         }
                     }
@@ -640,6 +652,9 @@ class GenerationScheduler(
                 val t0 = SystemClock.elapsedRealtime()
                 val text = if (!exists) TxtParser.joinForSpeech(sentences, range) else ""
                 val durMs: Int = if (exists) {
+                    if (ch == deps.curCh) {
+                        HearBookLog.info("合成", "第${ch + 1}章 片段 ${i + 1}/$total 命中磁盘缓存（未重合成）")
+                    }
                     saved?.getOrNull(i)?.durMs?.takeIf { it > 0 }
                         ?: AudioCodec.durationMsOf(resolved).also {
                             if (it <= 0) HearBookLog.warn("合成", "第${ch + 1}章 第${i + 1}段 音频头异常，已按缺失处理")

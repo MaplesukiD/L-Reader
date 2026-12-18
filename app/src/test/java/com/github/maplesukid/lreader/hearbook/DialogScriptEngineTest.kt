@@ -449,21 +449,21 @@ class DialogScriptEngineTest {
     @Test
     fun bookGenderStoreManualOverrideAndIgnoreSurviveScansAndPersistence() {
         val store = BookCharacterGenderStore()
-        store.ingestChapter("book-m", "book-m#0", "少年林青道：“老子才不怕！”少女脏词轻笑。")
+        store.ingestChapter("book-m", "book-m#0", "少年林青道：“老子才不怕！”少女王芳轻笑。")
         assertEquals(DialogRole.MALE, store.lookupRole("book-m", "林青"))
-        assertEquals(DialogRole.FEMALE, store.lookupRole("book-m", "脏词"))
+        assertEquals(DialogRole.FEMALE, store.lookupRole("book-m", "王芳"))
 
-        // 手动把林青改为女声，删除屏蔽“脏词”
+        // 手动把林青改为女声，删除屏蔽“王芳”
         assertTrue(store.setManualRole("book-m", "林青", DialogRole.FEMALE))
-        assertTrue(store.removeCharacter("book-m", "脏词"))
+        assertTrue(store.removeCharacter("book-m", "王芳"))
         assertEquals(DialogRole.FEMALE, store.lookupRole("book-m", "林青"))
-        assertNull(store.lookupRole("book-m", "脏词"))
+        assertNull(store.lookupRole("book-m", "王芳"))
 
-        // 后续扫章再出现更多男票和脏词，均不得覆盖手动更正或复活已删除词
-        store.ingestChapter("book-m", "book-m#1", "公子林青冷哼，他转身离去。少女脏词又笑道：“哼。”")
+        // 后续扫章再出现更多男票和已删除词，均不得覆盖手动更正或复活已删除词
+        store.ingestChapter("book-m", "book-m#1", "公子林青冷哼，他转身离去。少女王芳又笑道：“哼。”")
         assertEquals(DialogRole.FEMALE, store.lookupRole("book-m", "林青"))
-        assertNull(store.lookupRole("book-m", "脏词"))
-        assertTrue(store.listCharacters("book-m").none { it.name == "脏词" })
+        assertNull(store.lookupRole("book-m", "王芳"))
+        assertTrue(store.listCharacters("book-m").none { it.name == "王芳" })
 
         // 落盘并重新加载到全新 Store 实例，验证手动更正与屏蔽项完整保留
         val tmp = File.createTempFile("char_gender_test_", ".tsv")
@@ -474,7 +474,7 @@ class DialogScriptEngineTest {
             val reloaded = BookCharacterGenderStore()
             assertTrue(reloaded.loadFromFile("book-m", tmp))
             assertEquals(DialogRole.FEMALE, reloaded.lookupRole("book-m", "林青"))
-            assertNull(reloaded.lookupRole("book-m", "脏词"))
+            assertNull(reloaded.lookupRole("book-m", "王芳"))
             val linEntry = reloaded.listCharacters("book-m").first { it.name == "林青" }
             assertTrue(linEntry.isManual)
             assertTrue(linEntry.hasAutoVotes)
@@ -485,6 +485,90 @@ class DialogScriptEngineTest {
         } finally {
             tmp.delete()
         }
+    }
+
+    @Test
+    fun bookGenderStoreRejectsCommonNounDirtyWordsAndMigratesV2Cache() {
+        val store = BookCharacterGenderStore()
+        val noisyChapter = """
+            少女手中握着一把手电筒，微微发抖。
+            路边站着一对老头老太太，正盯着车队看。
+            少女身上满是灰尘，少女身子一颤。
+            这声音像极了邻家小妹妹，门口还站着一个老太太。
+            粉毛少女一甩手，冷哼一声。
+            阿宝叔沉声道：“之前我们车队里一共有124人。”
+            少女周岚微微一笑，她轻声道：“本姑娘自有安排。”
+            孙茜茜笑道：“本小姐先走一步。”
+            小华轻声道：“本姑娘来帮你。”
+            褚澈沉声道：“老子才不信！”
+        """.trimIndent()
+        store.ingestChapter("book-clean", "book-clean#0", noisyChapter)
+
+        val names = store.listCharacters("book-clean").map { it.name }.toSet()
+        for (dirty in listOf("手中", "老头老", "身上", "身子", "邻家小", "一个老", "一甩手", "冷哼")) {
+            assertFalse("脏词 $dirty 绝不能进入角色性别表，实际=$names", dirty in names)
+        }
+        assertEquals(DialogRole.FEMALE, store.lookupRole("book-clean", "周岚"))
+        assertEquals(DialogRole.FEMALE, store.lookupRole("book-clean", "孙茜茜"))
+        assertEquals(DialogRole.FEMALE, store.lookupRole("book-clean", "小华"))
+        assertEquals(DialogRole.MALE, store.lookupRole("book-clean", "褚澈"))
+        // 阿宝叔含男性亲属称谓后缀“叔”，无论是否在表中都必须稳判 MALE
+        val abaoRes = store.resolveSpeakerWithTrace("book-clean", "阿宝叔")
+        assertEquals(DialogRole.MALE, abaoRes.role)
+        assertEquals("title", abaoRes.source)
+
+        // 验证旧 v2 缓存自动迁移到 v3：丢弃被脏词污染的自动票数并要求重新预热，但完整保留手动更正与屏蔽项
+        val legacyFile = File.createTempFile("char_gender_v2_", ".tsv")
+        try {
+            legacyFile.writeText(
+                """
+                #lreader_char_gender_v2
+                #warmedUp=1
+                #scanned=book-mig#0
+                #override=林青	F
+                #ignored=王芳
+                手中	2	0	0
+                老头老	2	0	0
+                身上	2	0	0
+                """.trimIndent() + "\n",
+                Charsets.UTF_8,
+            )
+            val migrated = BookCharacterGenderStore()
+            assertFalse("旧 v2 缓存应触发重新扫章（返回 false）", migrated.loadFromFile("book-mig", legacyFile))
+            assertNull("旧 v2 脏词自动票数必须被丢弃", migrated.lookupRole("book-mig", "手中"))
+            assertNull("旧 v2 脏词自动票数必须被丢弃", migrated.lookupRole("book-mig", "老头老"))
+            assertEquals("旧 v2 里的手动更正必须完整保留", DialogRole.FEMALE, migrated.lookupRole("book-mig", "林青"))
+            // 已屏蔽项在后续扫章中仍不得复活
+            migrated.ingestChapter("book-mig", "book-mig#1", "少女王芳轻笑。")
+            assertNull("旧 v2 里的屏蔽项必须完整保留", migrated.lookupRole("book-mig", "王芳"))
+        } finally {
+            legacyFile.delete()
+        }
+    }
+
+    @Test
+    fun onnxEngineMatchesQuoteSlotAfterBracketStripping() {
+        val store = BookCharacterGenderStore()
+        var calls = 0
+        val predictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String): DialogSpeakerPredictor.Prediction {
+                calls++
+                return DialogSpeakerPredictor.Prediction(
+                    narrationProb = 0.02f,
+                    speakerSpan = "阿宝叔",
+                    spanMargin = 3.5f,
+                )
+            }
+        }
+        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+        val rawChapter = "阿宝叔看着众人道：“车队里（压低声音）现在只剩下四十四人。”"
+        engine.prepareChapter("bookBr#1", listOf(rawChapter), rawChapterText = rawChapter)
+
+        // 模拟 skipBrackets=true 清洗掉括号内容后送入 parseGroup：仍必须命中 ONNX 槽位而非槽位未命中回退规则
+        val cleaned = listOf("阿宝叔看着众人道：“车队里现在只剩下四十四人。”")
+        val pieces = engine.parseGroup("bookBr#1", cleaned, 110, multiRoleEnabled = true, dualGender = true) { s, _ -> listOf(s) }
+        assertEquals("跳过括号后仍应命中整章 ONNX 槽位", 1, calls)
+        assertEquals(DialogRole.MALE, pieces.last().role)
     }
 
     @Test
