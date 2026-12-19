@@ -6,10 +6,11 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import java.io.File
 import kotlin.math.exp
 
 /**
- * 端侧 Stage 1 ONNX 说话人 Span 指针 + 旁白二分类推理器（SQuAD 2.0 统一结构，对应 stage1_span.int8.onnx）：
+ * 端侧 Stage 1 ONNX 说话人 Span 指针 + 旁白二分类推理器（SQuAD 2.0 统一结构，兼容 stage1_span.int8.onnx / stage1_span_v2.int8.onnx）：
  * - 输入（int64，[1, seqLen]）：input_ids / attention_mask / token_type_ids / span_mask
  * - 输出（float32）：
  *   - type_logits（[1, 2]）：[DIALOG, NARRATION]
@@ -20,6 +21,7 @@ class OnnxDialogClassifier(
     private val context: Context,
     private val onInfo: ((String) -> Unit)? = null,
     private val onError: ((String) -> Unit)? = null,
+    private val modelFile: File? = null,
 ) {
 
     data class SpanOutput(
@@ -44,13 +46,18 @@ class OnnxDialogClassifier(
 
     private fun ensureSessionLocked(): OrtSession? {
         session?.let { return it }
-        if (!DialogClassifierStorage.isReady(context)) {
-            reportError("createSession", IllegalStateException("dialog classifier files not ready"))
+        val resolvedFile = modelFile ?: DialogClassifierStorage.onnxFile(context)
+        val ready = if (modelFile != null) {
+            resolvedFile.isFile && resolvedFile.length() > 100_000L && DialogClassifierStorage.vocabFile(context).isFile
+        } else {
+            DialogClassifierStorage.isReady(context)
+        }
+        if (!ready) {
+            reportError("createSession", IllegalStateException("dialog classifier files not ready: ${resolvedFile.name}"))
             return null
         }
         return runCatching {
             val t0 = SystemClock.elapsedRealtime()
-            val modelFile = DialogClassifierStorage.onnxFile(context)
             val env = OrtEnvironment.getEnvironment()
             OrtSession.SessionOptions().use { opts ->
                 opts.setIntraOpNumThreads(1)
@@ -60,10 +67,10 @@ class OnnxDialogClassifier(
                 opts.addConfigEntry("session.intra_op.allow_spinning", "0")
                 opts.addConfigEntry("session.inter_op.allow_spinning", "0")
                 opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-                env.createSession(modelFile.absolutePath, opts).also {
+                env.createSession(resolvedFile.absolutePath, opts).also {
                     session = it
                     val costMs = SystemClock.elapsedRealtime() - t0
-                    onInfo?.invoke("createSession OK (${modelFile.length() / 1024}KB, ${costMs}ms)")
+                    onInfo?.invoke("createSession OK (${resolvedFile.name}, ${resolvedFile.length() / 1024}KB, ${costMs}ms)")
                 }
             }
         }.onFailure { e ->
