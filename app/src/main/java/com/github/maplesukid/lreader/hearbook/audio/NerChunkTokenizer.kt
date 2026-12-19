@@ -38,11 +38,15 @@ internal class NerChunkTokenizer(
         const val LABEL_B_PER = 1
         const val LABEL_I_PER = 2
 
-        /** 高频档（speakerCount >= 2）与单次候选档（speakerCount == 1）推荐概率门槛 */
+        /**
+         * M1 解码入库硬下限与单次说话人二次门槛：
+         * - [HIGH_FREQ_PROB_THRESHOLD] (0.85f) 同时用作 M1 解码入库下限，低于此值的候选不入 `m1Entities`；
+         * - 当仅命中 1 次真实 Stage 1 ONNX 说话人时，再按 [SINGLE_SHOT_PROB_THRESHOLD] (0.90f) 过滤。
+         */
         const val HIGH_FREQ_PROB_THRESHOLD = 0.85f
         const val SINGLE_SHOT_PROB_THRESHOLD = 0.90f
 
-        private val BALANCED_QUOTE_REGEX = Regex("“[^“”\\n]{0,$MAX_COMPRESS_QUOTE_CHARS}”")
+        private val BALANCED_QUOTE_REGEX = Regex("“[^“”\\n]{1,$MAX_COMPRESS_QUOTE_CHARS}”")
         private val SENTENCE_BOUNDARY_REGEX = Regex("(?<=[。！？!?；;])")
         private val BRACKET_STRIP_REGEX = Regex("[【】\\[\\]]")
 

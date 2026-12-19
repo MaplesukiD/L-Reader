@@ -481,7 +481,7 @@ class HearBookTts(context: Context) {
                     continue
                 }
                 if (isSynthesizing) delay(120L)
-                // 同步采集铁证称谓/自称/主语代词与前置说话人锚点（不含模糊外貌词决策）
+                // 同步采集叙述句称谓/自称/主语代词性别票（正则说话人计数写入独立 regexSpeakerCounts，绝不混入 M1 门槛）
                 characterStore.ingestChapter(bookId, "$bookId#$chIdx", rawText)
                 val chunks = tok.packChapterChunks(rawText)
                 val chEntities = ArrayList<NerChunkTokenizer.BioSpan>()

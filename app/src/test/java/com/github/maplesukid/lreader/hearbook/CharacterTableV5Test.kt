@@ -277,6 +277,80 @@ class CharacterTableV5Test {
     }
 
     @Test
+    fun regexCountsDoNotPolluteM1OrLowerThresholdAndUnknownRoleIsNull() {
+        val store = BookCharacterGenderStore(strictV5Gender = true)
+        store.recordM1ChapterEntities(
+            bookId = "book-sep",
+            chapterIndex = 0,
+            entities = listOf(
+                NerChunkTokenizer.BioSpan("冷星河", "冷星河", 0, 3, 0.87f, 3),
+            ),
+        )
+        // 旧正则误切出 陈野愣 / 松垮，且为 冷星河 凑出 >=2 次正则说话记录
+        store.ingestChapter(
+            bookId = "book-sep",
+            chapterKey = "book-sep#0",
+            rawText = """
+                陈野愣了一下，说道：“走吧。”
+                松垮说道：“嗯。”
+                冷星河说道：“来。”
+                冷星河问道：“去吗？”
+            """.trimIndent(),
+        )
+        val afterRegexOnly = store.listCharacters("book-sep").associateBy { it.name }
+        assertFalse("M1 启用后正则脏词 陈野愣 不得经后门入表", "陈野愣" in afterRegexOnly)
+        assertFalse("M1 启用后正则脏词 松垮 不得经后门入表", "松垮" in afterRegexOnly)
+        assertFalse("正则说话次数不得让 冷星河 入表", "冷星河" in afterRegexOnly)
+
+        // 仅 1 次真实 ONNX 说话：正则次数不得把门槛从 0.90 降到 0.85
+        store.recordOnnxSpeaker("book-sep", "冷星河")
+        assertFalse("onnxSc==1 且 maxAvgProb=0.87<0.90 时仍不得入表", store.listCharacters("book-sep").any { it.name == "冷星河" })
+
+        // 第 2 次真实 ONNX 说话后才满足 0.85 档；speakerCount 只算 ONNX 2 次，且 UNKNOWN 的 role 必须为 null
+        store.recordOnnxSpeaker("book-sep", "冷星河")
+        store.recordOnnxSpeaker("book-sep", "克里斯")
+        val listed = store.listCharacters("book-sep").associateBy { it.name }
+        val leng = listed["冷星河"]
+        assertTrue(leng != null)
+        assertEquals(2, leng?.speakerCount)
+        assertEquals("m1", leng?.source)
+        assertEquals(CharacterGender.UNKNOWN, leng?.gender)
+        assertNull("UNKNOWN 角色数据层不得被压成 DialogRole.MALE", leng?.role)
+
+        val chris = listed["克里斯"]
+        assertTrue(chris != null)
+        assertEquals("onnx", chris?.source)
+        assertEquals(CharacterGender.UNKNOWN, chris?.gender)
+        assertNull(chris?.role)
+
+        // 播放出口才做 UNKNOWN -> MALE 回退
+        val res = store.resolveSpeakerWithTrace("book-sep", "冷星河")
+        assertEquals(DialogRole.MALE, res.role)
+        assertEquals("unknown_default_male", res.source)
+    }
+
+    @Test
+    fun legacyMixedV5JsonMigrationPreservesManualDataAndDropsMixedCounts() {
+        val dir = createTempDir(prefix = "lreader_v5_to_v6_")
+        try {
+            val file = File(dir, BookCharacterGenderStore.CACHE_FILE_V5_NAME)
+            file.writeText(
+                """
+                {"version":5,"warmedUp":true,"m1ScannedChapters":[0],"speakerCounts":{"陈野愣":3},"m1Entities":{"陈野":{"maxAvgProb":0.95,"mentionCount":10,"chapters":[0]}},"manualOverrides":{"苏曼":"F"},"ignoredNames":["松垮"],"manualAliases":{"蒂娜":"克里斯蒂娜"},"cannotLink":[["林澈","褚澈"]]}
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+            val store = BookCharacterGenderStore(strictV5Gender = true)
+            assertFalse("旧混表 version=5 应返回 false 触发干净重扫", store.loadFromFile("book-v5m", file))
+            assertEquals(DialogRole.FEMALE, store.lookupRole("book-v5m", "苏曼"))
+            assertFalse("旧混表脏自动统计不得保留", store.listCharacters("book-v5m").any { it.name == "陈野愣" })
+            assertEquals(0, store.m1ScannedChapterCount("book-v5m"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun ttsModelNamesUseDashSeparatorWithoutParentheses() {
         assertTrue(TtsModels.all.isNotEmpty())
         for (m in TtsModels.all) {

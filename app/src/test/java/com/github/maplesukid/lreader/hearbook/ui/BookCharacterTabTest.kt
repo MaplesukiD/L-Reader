@@ -117,14 +117,14 @@ class BookCharacterTabTest {
         val chars = listOf(
             BookCharacterEntry(
                 name = "路人甲",
-                role = DialogRole.MALE,
+                role = null,
                 isManual = false,
                 speakerCount = 2,
                 gender = CharacterGender.UNKNOWN,
             ),
             BookCharacterEntry(
                 name = "褚澈",
-                role = DialogRole.MALE,
+                role = null,
                 isManual = false,
                 speakerCount = 12,
                 gender = CharacterGender.UNKNOWN,
