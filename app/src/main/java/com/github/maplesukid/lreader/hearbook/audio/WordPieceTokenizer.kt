@@ -36,7 +36,7 @@ internal class WordPieceTokenizer(
         val charEnd: Int,
     )
 
-    private data class TokenPiece(
+    internal data class TokenPiece(
         val id: Int,
         val charStart: Int,
         val charEnd: Int,
@@ -280,7 +280,9 @@ internal class WordPieceTokenizer(
     internal fun tokenizeSegment(text: String): List<Int> =
         tokenizeWithOffsets(text).map { it.id }
 
-    private fun tokenizeWithOffsets(text: String): List<TokenPiece> {
+    internal fun specialTokenId(token: String, fallback: Int): Int = vocab[token] ?: fallback
+
+    internal fun tokenizeWithOffsets(text: String): List<TokenPiece> {
         if (text.isBlank()) return emptyList()
         val out = ArrayList<TokenPiece>(text.length)
         val asciiBuf = StringBuilder()

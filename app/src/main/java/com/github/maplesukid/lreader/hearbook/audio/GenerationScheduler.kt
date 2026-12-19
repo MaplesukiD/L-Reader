@@ -486,42 +486,62 @@ class GenerationScheduler(
             }
 
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
-            if (t.needsBookCharacterWarmup(bid)) {
-                val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
+            if (t.needsBookCharacterWarmup(bid) || (t.isM1NerReady() && !t.isM1ChapterScanned(bid, ch))) {
+                val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_V5_NAME)
                 val cacheHit = t.loadBookCharacterCache(bid, cacheFile)
-                if (cacheHit) {
+                if (cacheHit && !(t.isM1NerReady() && !t.isM1ChapterScanned(bid, ch))) {
                     val chars = t.listBookCharacters(bid)
-                    val femCnt = chars.count { it.role == DialogScriptParser.DialogRole.FEMALE }
-                    val manCnt = chars.count { it.role == DialogScriptParser.DialogRole.MALE }
+                    val femCnt = chars.count { it.gender == CharacterGender.FEMALE }
+                    val manCnt = chars.count { it.gender == CharacterGender.MALE }
+                    val unkCnt = chars.count { it.gender == CharacterGender.UNKNOWN }
                     val manualCnt = chars.count { it.isManual }
-                    HearBookLog.info("角色", "载入角色表缓存：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 手动 $manualCnt）")
-                } else if (warmupLaunchedBooks.add(bid)) {
+                    HearBookLog.info("角色", "载入角色表 v5：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 待确认 $unkCnt / 手动 $manualCnt，M1已扫 ${t.m1ScannedChapterCount(bid)} 章）")
+                } else if (warmupLaunchedBooks.add("$bid#$ch")) {
                     val count = deps.chapterCount
                     val curContent = chapter.content
                     if (count > 0) {
                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val indices = LinkedHashSet<Int>(24)
-                            for (idx in 0 until minOf(count, 15)) indices.add(idx)
-                            for (idx in (ch - 4).coerceAtLeast(0)..minOf(ch + 4, count - 1)) indices.add(idx)
-                            val warmupChapters = ArrayList<Pair<String, String>>(indices.size)
-                            for (idx in indices) {
-                                val content = if (idx == ch) {
-                                    curContent
-                                } else {
-                                    runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
+                            // 自动后台滑窗仅扫 P0（前 10 章）+ P1（当前章 ±15 章），跳过已扫章，绝不阻塞首包起播
+                            val indices = LinkedHashSet<Int>(42)
+                            for (idx in 0 until minOf(count, 10)) indices.add(idx)
+                            for (idx in (ch - 15).coerceAtLeast(0)..minOf(ch + 15, count - 1)) indices.add(idx)
+                            if (t.isM1NerReady()) {
+                                val todo = ArrayList<Pair<Int, String>>(indices.size)
+                                for (idx in indices) {
+                                    if (t.isM1ChapterScanned(bid, idx)) continue
+                                    val content = if (idx == ch) {
+                                        curContent
+                                    } else {
+                                        runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
+                                    }
+                                    if (!content.isNullOrBlank()) todo.add(idx to content)
                                 }
-                                if (!content.isNullOrBlank()) {
-                                    warmupChapters.add("$bid#$idx" to content)
+                                if (todo.isNotEmpty()) {
+                                    runCatching {
+                                        t.scanChaptersWithM1(bid, todo)
+                                        t.saveBookCharacterCache(bid, cacheFile)
+                                    }
                                 }
-                            }
-                            runCatching {
-                                t.warmupBookCharacters(bid, warmupChapters)
-                                t.saveBookCharacterCache(bid, cacheFile)
-                                val chars = t.listBookCharacters(bid)
-                                val femCnt = chars.count { it.role == DialogScriptParser.DialogRole.FEMALE }
-                                val manCnt = chars.count { it.role == DialogScriptParser.DialogRole.MALE }
-                                val manualCnt = chars.count { it.isManual }
-                                HearBookLog.info("角色", "预热完成：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 手动 $manualCnt）")
+                            } else {
+                                val warmupChapters = ArrayList<Pair<String, String>>(indices.size)
+                                for (idx in indices) {
+                                    val content = if (idx == ch) {
+                                        curContent
+                                    } else {
+                                        runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
+                                    }
+                                    if (!content.isNullOrBlank()) warmupChapters.add("$bid#$idx" to content)
+                                }
+                                runCatching {
+                                    t.warmupBookCharacters(bid, warmupChapters)
+                                    t.saveBookCharacterCache(bid, cacheFile)
+                                    val chars = t.listBookCharacters(bid)
+                                    val femCnt = chars.count { it.gender == CharacterGender.FEMALE }
+                                    val manCnt = chars.count { it.gender == CharacterGender.MALE }
+                                    val unkCnt = chars.count { it.gender == CharacterGender.UNKNOWN }
+                                    val manualCnt = chars.count { it.isManual }
+                                    HearBookLog.info("角色", "滑窗预热完成（规则）：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 待确认 $unkCnt / 手动 $manualCnt）")
+                                }
                             }
                         }
                     }

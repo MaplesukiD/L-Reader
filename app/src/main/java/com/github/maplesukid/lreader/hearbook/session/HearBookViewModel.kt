@@ -263,16 +263,51 @@ class HearBookViewModel(
         HearBookSession.setVoice(model, voice, dialog, dialogFemale)
     fun onAudioOptionChanged() = HearBookSession.onAudioOptionChanged()
     fun onDialogClassifierChanged() = HearBookSession.onDialogClassifierChanged()
-    internal suspend fun loadBookCharacters(bookId: String): List<BookCharacterEntry> =
-        HearBookSession.loadBookCharacters(bookId)
-    internal suspend fun scanBookCharacters(bookId: String, focusChapter: Int = -1): List<BookCharacterEntry> =
-        HearBookSession.scanBookCharacters(bookId, focusChapter)
-    internal suspend fun setBookCharacterRole(bookId: String, name: String, role: DialogRole): List<BookCharacterEntry> =
-        HearBookSession.setBookCharacterRole(bookId, name, role)
-    internal suspend fun clearBookCharacterOverride(bookId: String, name: String): List<BookCharacterEntry> =
-        HearBookSession.clearBookCharacterOverride(bookId, name)
-    internal suspend fun removeBookCharacter(bookId: String, name: String): List<BookCharacterEntry> =
-        HearBookSession.removeBookCharacter(bookId, name)
+    internal val charScanProgress = HearBookSession.charScanProgress
+    internal fun isM1NerReady(): Boolean = HearBookSession.isM1NerReady()
+    internal fun isStage1V2Ready(): Boolean = HearBookSession.isStage1V2Ready()
+    internal fun isStage1V2Enabled(): Boolean = HearBookSession.isStage1V2Enabled()
+    internal fun setStage1V2Enabled(enabled: Boolean) = HearBookSession.setStage1V2Enabled(enabled)
+    internal suspend fun loadBookCharacters(bookId: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> =
+        HearBookSession.loadBookCharacters(bookId, includeUnspoken)
+    internal suspend fun scanBookCharacters(
+        bookId: String,
+        focusChapter: Int = -1,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> = HearBookSession.scanBookCharacters(bookId, focusChapter, includeUnspoken)
+    internal fun startFullBookCharacterScan(
+        bookId: String,
+        includeUnspoken: Boolean = false,
+        onUpdated: (List<BookCharacterEntry>) -> Unit = {},
+    ) = HearBookSession.startFullBookCharacterScan(bookId, includeUnspoken, onUpdated)
+    internal fun pauseFullBookCharacterScan() = HearBookSession.pauseFullBookCharacterScan()
+    internal suspend fun setBookCharacterRole(
+        bookId: String,
+        name: String,
+        role: DialogRole,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> = HearBookSession.setBookCharacterRole(bookId, name, role, includeUnspoken)
+    internal suspend fun clearBookCharacterOverride(
+        bookId: String,
+        name: String,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> = HearBookSession.clearBookCharacterOverride(bookId, name, includeUnspoken)
+    internal suspend fun mergeBookCharacterAlias(
+        bookId: String,
+        alias: String,
+        targetCanonical: String,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> = HearBookSession.mergeBookCharacterAlias(bookId, alias, targetCanonical, includeUnspoken)
+    internal suspend fun splitBookCharacterAlias(
+        bookId: String,
+        alias: String,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> = HearBookSession.splitBookCharacterAlias(bookId, alias, includeUnspoken)
+    internal suspend fun removeBookCharacter(
+        bookId: String,
+        name: String,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> = HearBookSession.removeBookCharacter(bookId, name, includeUnspoken)
     suspend fun quiesceAudioTasks() = HearBookSession.quiesceAudioTasks()
     fun clearAudioState() = HearBookSession.clearAudioState()
     fun batchChapters(indices: List<Int>) = HearBookSession.batchChapters(indices)

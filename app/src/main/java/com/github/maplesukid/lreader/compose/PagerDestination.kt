@@ -40,4 +40,5 @@ object SettingsSubPage {
     const val AUDIO = 5
     const val RULES = 6
     const val VOICES = 7
+    const val CHARACTER_MODELS = 8
 }

@@ -10,6 +10,7 @@ import com.github.maplesukid.tts.local.DialogClassifierStorage
 import com.github.maplesukid.tts.local.EngineState
 import com.github.maplesukid.tts.local.LocalTts
 import com.github.maplesukid.tts.local.OnnxDialogClassifier
+import com.github.maplesukid.tts.local.OnnxNerClassifier
 import com.github.maplesukid.tts.local.SherpaTtsEngine
 import com.github.maplesukid.tts.local.SystemTtsEngine
 import com.github.maplesukid.tts.local.TtsError
@@ -18,8 +19,10 @@ import com.github.maplesukid.tts.local.TtsModels
 import com.github.maplesukid.tts.local.VoiceRef
 import com.github.michaelbull.result.onFailure
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 /**
@@ -118,10 +121,10 @@ class HearBookTts(context: Context) {
         }
 
         fun dialogVoiceLabel(dialogVoiceId: Int, modelId: String = ""): String = when (dialogVoiceId) {
-            DIALOG_VOICE_FEMALE -> "标贝女声"
-            DIALOG_VOICE_MALE -> "超文男声"
-            DIALOG_VOICE_MALE_EMOTION -> "凡尘男声"
-            else -> TtsModels.byId(modelId).name.substringBefore(" ·")
+            DIALOG_VOICE_FEMALE -> "清亮女声"
+            DIALOG_VOICE_MALE -> "沉稳男声"
+            DIALOG_VOICE_MALE_EMOTION -> "情绪男声"
+            else -> TtsModels.shortName(modelId)
         }
 
         /**
@@ -264,7 +267,11 @@ class HearBookTts(context: Context) {
     @Volatile
     private var loadFailedLogged = false
 
-    internal val characterStore = BookCharacterGenderStore()
+    private val prefs by lazy {
+        appContext.getSharedPreferences("lreader_hearbook_prefs", Context.MODE_PRIVATE)
+    }
+
+    internal val characterStore = BookCharacterGenderStore(strictV5Gender = true)
 
     private val ruleScriptEngine = BookRuleDialogScriptEngine(characterStore, logDecisions = true)
     private val onnxFallbackRuleEngine = BookRuleDialogScriptEngine(characterStore, logDecisions = false)
@@ -278,23 +285,61 @@ class HearBookTts(context: Context) {
     @Volatile
     private var onnxActive: Boolean = false
 
+    @Volatile
+    private var onnxActiveIsV2: Boolean = false
+
+    @Volatile
+    private var useStage1V2: Boolean = false
+
+    private val activeSynthCount = AtomicInteger(0)
+
+    internal val isSynthesizing: Boolean get() = activeSynthCount.get() > 0
+
     init {
+        useStage1V2 = runCatching { prefs.getBoolean("stage1_v2_enabled", false) }.getOrDefault(false)
         refreshScriptEngine()
     }
 
-    /** 按本地小模型就绪状态自动装配策略：已下载则切 OnnxDialogScriptEngine，否则走接入角色表的规则引擎 */
+    fun isM1NerReady(): Boolean = DialogClassifierStorage.isM1NerReady(appContext)
+
+    fun isStage1V2Ready(): Boolean = DialogClassifierStorage.isStage1V2Ready(appContext)
+
+    fun isStage1V2Enabled(): Boolean = useStage1V2
+
+    fun setStage1V2Enabled(enabled: Boolean) {
+        if (useStage1V2 == enabled) return
+        useStage1V2 = enabled
+        runCatching { prefs.edit().putBoolean("stage1_v2_enabled", enabled).apply() }
+        refreshScriptEngine()
+    }
+
+    fun activeDialogModelLabel(): String = when {
+        onnxActive && onnxActiveIsV2 -> "实验版"
+        onnxActive -> "标准版"
+        else -> "内置规则"
+    }
+
+    /** 按本地小模型就绪状态与灰度开关自动装配策略：优先尊重 Stage 1 v2 灰度（th=0.40），默认 Stage 1.0（th=0.50） */
     fun refreshScriptEngine() {
-        val ready = DialogClassifierStorage.isReady(appContext)
-        if (ready == onnxActive) return
+        val wantV2 = useStage1V2 && DialogClassifierStorage.isStage1V2Ready(appContext)
+        val readyV1 = DialogClassifierStorage.isReady(appContext)
+        val ready = wantV2 || readyV1
+        if (ready == onnxActive && (!ready || wantV2 == onnxActiveIsV2)) return
+        onnxClassifier?.close()
+        onnxClassifier = null
         if (ready) {
             val vocab = runCatching {
                 WordPieceTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext))
             }.getOrNull()
             if (vocab != null) {
+                val targetFile = if (wantV2) DialogClassifierStorage.stage1V2File(appContext) else null
+                val narrTh = if (wantV2) OnnxDialogScriptEngine.STAGE1_V2_NARRATION_THRESHOLD else OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD
+                val tag = if (wantV2) "Stage1v2" else "Stage1.0"
                 val clf = OnnxDialogClassifier(
                     context = appContext,
                     onInfo = { info -> HearBookLog.info("ONNX", info) },
                     onError = { err -> HearBookLog.error("ONNX", err) },
+                    modelFile = targetFile,
                 )
                 onnxClassifier = clf
                 scriptEngine = OnnxDialogScriptEngine(
@@ -316,17 +361,21 @@ class HearBookTts(context: Context) {
                     },
                     bookGenderStore = characterStore,
                     fallback = onnxFallbackRuleEngine,
+                    narrationThreshold = narrTh,
+                    engineTag = tag,
                 )
                 onnxActive = true
+                onnxActiveIsV2 = wantV2
                 lastPreparedChapterKey = ""
+                HearBookLog.info("对白", "已切换对白模型：${activeDialogModelLabel()}")
                 return
             }
         }
-        onnxClassifier?.close()
-        onnxClassifier = null
         scriptEngine = ruleScriptEngine
         onnxActive = false
+        onnxActiveIsV2 = false
         lastPreparedChapterKey = ""
+        HearBookLog.info("对白", "已切换对白模型：规则引擎")
     }
 
     /** 切换剧本解析策略（默认规则引擎；下载 ONNX 小模型后可热切换为 OnnxDialogScriptEngine） */
@@ -377,9 +426,110 @@ class HearBookTts(context: Context) {
         characterStore.saveToFile(bookId, file)
     }
 
-    /** 获取当前书的角色性别表快照 */
-    internal fun listBookCharacters(bookId: String): List<BookCharacterEntry> =
-        characterStore.listCharacters(bookId)
+    /** 获取当前书的角色性别表快照（默认仅展示已确认说话人/手动项，[includeUnspoken]=true 包含 M1 未发言池） */
+    internal fun listBookCharacters(bookId: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> =
+        characterStore.listCharacters(bookId, includeUnspoken = includeUnspoken)
+
+    internal fun m1ScannedChapterCount(bookId: String): Int =
+        characterStore.m1ScannedChapterCount(bookId)
+
+    internal fun isM1ChapterScanned(bookId: String, chapterIndex: Int): Boolean =
+        characterStore.isM1ChapterScanned(bookId, chapterIndex)
+
+    /** 手动合并别名，并仅清空内存中的剧本解析缓存（不动已缓存音频） */
+    internal fun mergeBookCharacterAlias(bookId: String, alias: String, targetCanonical: String): Boolean {
+        val ok = characterStore.mergeAlias(bookId, alias, targetCanonical)
+        if (ok) invalidateBookScriptCache(bookId)
+        return ok
+    }
+
+    /** 手动拆分别名（同时写入禁并集防再误并），并清空内存中的剧本解析缓存 */
+    internal fun splitBookCharacterAlias(bookId: String, alias: String): Boolean {
+        val ok = characterStore.splitAlias(bookId, alias)
+        if (ok) invalidateBookScriptCache(bookId)
+        return ok
+    }
+
+    /**
+     * 批量使用单个 M1 6L ONNX 会话扫描多章叙述段（避免反复 createSession 抖动），
+     * 同时运行高精度称谓/自称/主语代词证据采集与同句禁并实体对记录；
+     * 在 TTS 合成繁忙或收到暂停信号时主动让路，扫完立即释放会话。
+     */
+    internal suspend fun scanChaptersWithM1(
+        bookId: String,
+        chapters: List<Pair<Int, String>>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        shouldPause: () -> Boolean = { false },
+    ): Int {
+        if (bookId.isBlank() || chapters.isEmpty() || !DialogClassifierStorage.isM1NerReady(appContext)) return 0
+        val tok = runCatching { NerChunkTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext)) }.getOrNull()
+            ?: return 0
+        val ner = OnnxNerClassifier(
+            context = appContext,
+            onInfo = { info -> HearBookLog.info("M1", info) },
+            onError = { err -> HearBookLog.error("M1", err) },
+        )
+        var scanned = 0
+        var totalMentions = 0
+        try {
+            val total = chapters.size
+            for ((idx, pair) in chapters.withIndex()) {
+                val (chIdx, rawText) = pair
+                if (shouldPause()) break
+                if (rawText.isBlank()) {
+                    onProgress(idx + 1, total)
+                    continue
+                }
+                if (isSynthesizing) delay(120L)
+                // 同步采集铁证称谓/自称/主语代词与前置说话人锚点（不含模糊外貌词决策）
+                characterStore.ingestChapter(bookId, "$bookId#$chIdx", rawText)
+                val chunks = tok.packChapterChunks(rawText)
+                val chEntities = ArrayList<NerChunkTokenizer.BioSpan>()
+                val cannotLinkPairs = ArrayList<Pair<String, String>>()
+                for (chunk in chunks) {
+                    if (shouldPause()) break
+                    if (isSynthesizing) delay(80L)
+                    val logits = ner.predictBio(chunk.inputIds, chunk.attentionMask) ?: continue
+                    val spans = NerChunkTokenizer.decodeBioEntities(
+                        chunk = chunk,
+                        bioLogits = logits,
+                        minAvgProb = NerChunkTokenizer.HIGH_FREQ_PROB_THRESHOLD,
+                        applyMinimalFilter = true,
+                    )
+                    chEntities.addAll(spans)
+                    // 同句共现的不同实体记入禁并集，杜绝自动别名误并
+                    if (spans.size >= 2) {
+                        for (i in spans.indices) {
+                            val a = spans[i]
+                            for (j in i + 1 until spans.size) {
+                                val b = spans[j]
+                                if (a.text == b.text) continue
+                                if (b.charStart - a.charEnd > 32) break
+                                val between = chunk.text.substring(a.charEnd.coerceAtMost(chunk.text.length), b.charStart.coerceAtLeast(a.charEnd).coerceAtMost(chunk.text.length))
+                                if (!between.contains('\n') && !between.contains('。') && !between.contains('！') && !between.contains('？')) {
+                                    cannotLinkPairs.add(a.text to b.text)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!shouldPause()) {
+                    characterStore.recordM1ChapterEntities(bookId, chIdx, chEntities, cannotLinkPairs)
+                    scanned++
+                    totalMentions += chEntities.size
+                }
+                onProgress(idx + 1, total)
+            }
+            if (scanned > 0) {
+                characterStore.markWarmedUp(bookId)
+                invalidateBookScriptCache(bookId)
+                HearBookLog.info("M1", "批量扫描完成：+$scanned 章，累计抽取实体 $totalMentions 次，已扫总计 ${characterStore.m1ScannedChapterCount(bookId)} 章")
+            }
+        } finally {
+            ner.close()
+        }
+        return scanned
+    }
 
     /** 手动更正/新增角色性别，并仅清空内存中的剧本解析缓存（不动已缓存音频） */
     internal fun setBookCharacterRole(bookId: String, name: String, role: DialogRole): Boolean {
@@ -582,7 +732,9 @@ class HearBookTts(context: Context) {
         sentenceCount: Int = 0,
         onSentenceStarts: ((IntArray) -> Unit)? = null,
     ): Int {
-        val tStart = SystemClock.elapsedRealtime()
+        activeSynthCount.incrementAndGet()
+        try {
+            val tStart = SystemClock.elapsedRealtime()
         val model = modelId
         val voice = voiceId
         val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
@@ -736,6 +888,9 @@ class HearBookTts(context: Context) {
         val tEnc = SystemClock.elapsedRealtime()
         HearBookLog.info("合成", "完成 ${pieces.size} 段，推理 ${tInfer - tStart}ms，落盘 ${tEnc - tInfer}ms")
         return durMs
+        } finally {
+            activeSynthCount.decrementAndGet()
+        }
     }
 
     fun cancel() {

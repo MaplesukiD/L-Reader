@@ -483,7 +483,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     ) {
         val label: String
             get() {
-                val base = "${TtsModels.byId(modelId).name.substringBefore(" ·")}"
+                val base = TtsModels.shortName(modelId)
                 if (dialogVoiceId >= 0 || dialogFemaleVoiceId >= 0) {
                     val parts = buildList {
                         if (dialogVoiceId >= 0) add("男:${HearBookTts.dialogVoiceLabel(dialogVoiceId, modelId)}")
@@ -584,101 +584,299 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         }
     }
 
+    data class CharacterScanProgress(
+        val bookId: String = "",
+        val active: Boolean = false,
+        val paused: Boolean = false,
+        val done: Int = 0,
+        val total: Int = 0,
+        val scannedChapters: Int = 0,
+        val usingM1: Boolean = false,
+    )
+
+    private val _charScanProgress = MutableStateFlow(CharacterScanProgress())
+    internal val charScanProgress: StateFlow<CharacterScanProgress> = _charScanProgress
+    @Volatile
+    private var fullScanPauseRequested: Boolean = false
+    private var fullScanJob: kotlinx.coroutines.Job? = null
+
     private fun characterTableFile(bid: String): File? {
         val r = repo ?: return null
         if (bid.isBlank()) return null
-        return File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
+        return File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_V5_NAME)
     }
 
-    /** 读取指定书维护的角色性别表（优先从磁盘缓存恢复，不触发写盘与音频清理） */
-    internal suspend fun loadBookCharacters(bid: String): List<BookCharacterEntry> = withContext(Dispatchers.IO) {
-        val t = tts ?: return@withContext emptyList()
-        if (bid.isBlank()) return@withContext emptyList()
-        characterTableFile(bid)?.let { f ->
-            if (f.isFile) t.loadBookCharacterCache(bid, f)
+    internal fun isM1NerReady(): Boolean = tts?.isM1NerReady() == true
+
+    internal fun isStage1V2Ready(): Boolean = tts?.isStage1V2Ready() == true
+
+    internal fun isStage1V2Enabled(): Boolean = tts?.isStage1V2Enabled() == true
+
+    internal fun setStage1V2Enabled(enabled: Boolean) {
+        scope.launch {
+            scheduler.quiesce()
+            tts?.setStage1V2Enabled(enabled)
         }
-        t.listBookCharacters(bid)
     }
 
-    /** 扫描本书章节提取角色性别表并落盘（保留用户已手动更正/屏蔽项，不删旧音频） */
-    internal suspend fun scanBookCharacters(bid: String, focusChapter: Int = -1): List<BookCharacterEntry> =
+    /** 读取指定书维护的角色性别表（优先从 v5 JSON 恢复；无则自动无损迁移旧 v4 TSV 手动项与屏蔽项） */
+    internal suspend fun loadBookCharacters(bid: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            if (bid.isBlank()) return@withContext emptyList()
+            characterTableFile(bid)?.let { f -> t.loadBookCharacterCache(bid, f) }
+            _charScanProgress.update {
+                if (it.bookId == bid && it.active) it
+                else CharacterScanProgress(
+                    bookId = bid,
+                    scannedChapters = t.m1ScannedChapterCount(bid),
+                    usingM1 = t.isM1NerReady(),
+                )
+            }
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+        }
+
+    /** 快速滑窗扫描本书（前 10 章 + 当前章 ±15 章；有 M1 用 M1，无则退回规则引擎），保留手动项与别名 */
+    internal suspend fun scanBookCharacters(
+        bid: String,
+        focusChapter: Int = -1,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
             val r = repo ?: return@withContext emptyList()
             if (bid.isBlank()) return@withContext emptyList()
             val file = characterTableFile(bid)
-            if (file != null && file.isFile) t.loadBookCharacterCache(bid, file)
+            if (file != null) t.loadBookCharacterCache(bid, file)
             val meta = _book.value?.takeIf { it.id == bid } ?: r.readMeta(bid)
             val count = meta?.chapters?.size ?: 0
             if (count > 0) {
                 val indices = LinkedHashSet<Int>()
-                if (count <= 120) {
-                    for (idx in 0 until count) indices.add(idx)
-                } else {
-                    for (idx in 0 until minOf(count, 40)) indices.add(idx)
-                    if (focusChapter in 0 until count) {
-                        for (idx in (focusChapter - 15).coerceAtLeast(0)..minOf(focusChapter + 15, count - 1)) {
-                            indices.add(idx)
-                        }
+                for (idx in 0 until minOf(count, 10)) indices.add(idx)
+                if (focusChapter in 0 until count) {
+                    for (idx in (focusChapter - 15).coerceAtLeast(0)..minOf(focusChapter + 15, count - 1)) {
+                        indices.add(idx)
                     }
+                }
+                if (t.isM1NerReady()) {
+                    val todo = ArrayList<Pair<Int, String>>(indices.size)
+                    for (ci in indices) {
+                        val content = runCatching { r.readChapter(bid, ci)?.content }.getOrNull()
+                        if (!content.isNullOrBlank()) todo.add(ci to content)
+                    }
+                    _charScanProgress.value = CharacterScanProgress(
+                        bookId = bid,
+                        active = true,
+                        done = 0,
+                        total = todo.size,
+                        scannedChapters = t.m1ScannedChapterCount(bid),
+                        usingM1 = true,
+                    )
+                    try {
+                        t.scanChaptersWithM1(
+                            bookId = bid,
+                            chapters = todo,
+                            onProgress = { d, tot ->
+                                _charScanProgress.update {
+                                    it.copy(done = d, total = tot, scannedChapters = t.m1ScannedChapterCount(bid))
+                                }
+                            },
+                        )
+                    } finally {
+                        if (file != null) t.saveBookCharacterCache(bid, file)
+                        _charScanProgress.value = CharacterScanProgress(
+                            bookId = bid,
+                            active = false,
+                            done = todo.size,
+                            total = count,
+                            scannedChapters = t.m1ScannedChapterCount(bid),
+                            usingM1 = true,
+                        )
+                    }
+                } else {
                     val step = (count / 50).coerceAtLeast(1)
                     var idx = 0
                     while (idx < count) {
                         indices.add(idx)
                         idx += step
                     }
-                }
-                val chapters = ArrayList<Pair<String, String>>(indices.size)
-                for (ci in indices) {
-                    val content = runCatching { r.readChapter(bid, ci)?.content }.getOrNull()
-                    if (!content.isNullOrBlank()) {
-                        chapters.add("$bid#$ci" to content)
+                    val chapters = ArrayList<Pair<String, String>>(indices.size)
+                    for (ci in indices) {
+                        val content = runCatching { r.readChapter(bid, ci)?.content }.getOrNull()
+                        if (!content.isNullOrBlank()) chapters.add("$bid#$ci" to content)
                     }
+                    t.warmupBookCharacters(bid, chapters)
+                    if (file != null) t.saveBookCharacterCache(bid, file)
+                    t.invalidateBookScriptCache(bid)
                 }
-                t.warmupBookCharacters(bid, chapters)
-                if (file != null) t.saveBookCharacterCache(bid, file)
-                t.invalidateBookScriptCache(bid)
             }
-            t.listBookCharacters(bid)
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
         }
 
+    /** 手动触发全书断点续扫（每 50 章一个大 Batch，减少 createSession 抖动，TTS 合成繁忙时主动让路） */
+    internal fun startFullBookCharacterScan(
+        bid: String,
+        includeUnspoken: Boolean = false,
+        onUpdated: (List<BookCharacterEntry>) -> Unit = {},
+    ) {
+        val t = tts ?: return
+        val r = repo ?: return
+        if (bid.isBlank() || fullScanJob?.isActive == true) return
+        fullScanPauseRequested = false
+        fullScanJob = scope.launch(Dispatchers.IO) {
+            val file = characterTableFile(bid)
+            if (file != null) t.loadBookCharacterCache(bid, file)
+            val meta = _book.value?.takeIf { it.id == bid } ?: r.readMeta(bid)
+            val count = meta?.chapters?.size ?: 0
+            if (count <= 0) return@launch
+            val usingM1 = t.isM1NerReady()
+            val pending = (0 until count).filter { !usingM1 || !t.isM1ChapterScanned(bid, it) }
+            val alreadyDone = count - pending.size
+            _charScanProgress.value = CharacterScanProgress(
+                bookId = bid,
+                active = true,
+                paused = false,
+                done = alreadyDone,
+                total = count,
+                scannedChapters = t.m1ScannedChapterCount(bid),
+                usingM1 = usingM1,
+            )
+            var processed = alreadyDone
+            val batchSize = 50
+            for (batch in pending.chunked(batchSize)) {
+                if (fullScanPauseRequested) break
+                val pairs = ArrayList<Pair<Int, String>>(batch.size)
+                for (ci in batch) {
+                    val content = runCatching { r.readChapter(bid, ci)?.content }.getOrNull()
+                    if (!content.isNullOrBlank()) pairs.add(ci to content)
+                }
+                if (usingM1) {
+                    val batchStart = processed
+                    t.scanChaptersWithM1(
+                        bookId = bid,
+                        chapters = pairs,
+                        onProgress = { d, _ ->
+                            _charScanProgress.update {
+                                it.copy(
+                                    done = (batchStart + d).coerceAtMost(count),
+                                    total = count,
+                                    scannedChapters = t.m1ScannedChapterCount(bid),
+                                )
+                            }
+                        },
+                        shouldPause = { fullScanPauseRequested },
+                    )
+                } else {
+                    t.warmupBookCharacters(bid, pairs.map { (ci, txt) -> "$bid#$ci" to txt })
+                    t.invalidateBookScriptCache(bid)
+                }
+                processed = (processed + batch.size).coerceAtMost(count)
+                if (file != null) t.saveBookCharacterCache(bid, file)
+                val updated = t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+                withContext(Dispatchers.Main) { onUpdated(updated) }
+            }
+            _charScanProgress.value = CharacterScanProgress(
+                bookId = bid,
+                active = false,
+                paused = fullScanPauseRequested,
+                done = processed,
+                total = count,
+                scannedChapters = t.m1ScannedChapterCount(bid),
+                usingM1 = usingM1,
+            )
+        }
+    }
+
+    internal fun pauseFullBookCharacterScan() {
+        fullScanPauseRequested = true
+        _charScanProgress.update { if (it.active) it.copy(paused = true) else it }
+    }
+
     /** 手动设置/新增角色性别并落盘（仅影响后续新生成音频，不动已缓存旧音频） */
-    internal suspend fun setBookCharacterRole(bid: String, name: String, role: DialogRole): List<BookCharacterEntry> =
+    internal suspend fun setBookCharacterRole(
+        bid: String,
+        name: String,
+        role: DialogRole,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
             if (bid.isBlank()) return@withContext emptyList()
             val file = characterTableFile(bid)
-            if (file != null && file.isFile) t.loadBookCharacterCache(bid, file)
+            if (file != null) t.loadBookCharacterCache(bid, file)
             if (t.setBookCharacterRole(bid, name, role) && file != null) {
                 t.saveBookCharacterCache(bid, file)
             }
-            t.listBookCharacters(bid)
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
         }
 
     /** 撤销某角色的手动更正（恢复自动识别结果） */
-    internal suspend fun clearBookCharacterOverride(bid: String, name: String): List<BookCharacterEntry> =
+    internal suspend fun clearBookCharacterOverride(
+        bid: String,
+        name: String,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
             if (bid.isBlank()) return@withContext emptyList()
             val file = characterTableFile(bid)
-            if (file != null && file.isFile) t.loadBookCharacterCache(bid, file)
+            if (file != null) t.loadBookCharacterCache(bid, file)
             if (t.clearBookCharacterOverride(bid, name) && file != null) {
                 t.saveBookCharacterCache(bid, file)
             }
-            t.listBookCharacters(bid)
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
         }
 
-    /** 删除并屏蔽某条角色记录（防止脏词后续重新被扫出） */
-    internal suspend fun removeBookCharacter(bid: String, name: String): List<BookCharacterEntry> =
+    /** 手动合并别名并落盘 */
+    internal suspend fun mergeBookCharacterAlias(
+        bid: String,
+        alias: String,
+        targetCanonical: String,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
             if (bid.isBlank()) return@withContext emptyList()
             val file = characterTableFile(bid)
-            if (file != null && file.isFile) t.loadBookCharacterCache(bid, file)
+            if (file != null) t.loadBookCharacterCache(bid, file)
+            if (t.mergeBookCharacterAlias(bid, alias, targetCanonical) && file != null) {
+                t.saveBookCharacterCache(bid, file)
+            }
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+        }
+
+    /** 手动拆分别名并落盘（写入禁并集） */
+    internal suspend fun splitBookCharacterAlias(
+        bid: String,
+        alias: String,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            if (bid.isBlank()) return@withContext emptyList()
+            val file = characterTableFile(bid)
+            if (file != null) t.loadBookCharacterCache(bid, file)
+            if (t.splitBookCharacterAlias(bid, alias) && file != null) {
+                t.saveBookCharacterCache(bid, file)
+            }
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+        }
+
+    /** 删除并屏蔽某条角色记录（防止脏词后续重新被扫出） */
+    internal suspend fun removeBookCharacter(
+        bid: String,
+        name: String,
+        includeUnspoken: Boolean = false,
+    ): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            if (bid.isBlank()) return@withContext emptyList()
+            val file = characterTableFile(bid)
+            if (file != null) t.loadBookCharacterCache(bid, file)
             if (t.removeBookCharacter(bid, name) && file != null) {
                 t.saveBookCharacterCache(bid, file)
             }
-            t.listBookCharacters(bid)
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
         }
     /** 让在途合成任务全部作废：清空音频、改朗读选项时用 */
     override fun invalidateWorkers() = scheduler.invalidate()

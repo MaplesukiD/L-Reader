@@ -760,7 +760,8 @@ fun HearBookScreen(
                             val on = m.id == curModel.id
                             val ready = m.id == com.github.maplesukid.tts.local.TtsModels.SYSTEM ||
                                 com.github.maplesukid.tts.local.TtsModelStorage.isModelReady(context, m.id)
-                            val label = if (ready) m.name.substringBefore(" ·") else "${m.name.substringBefore(" ·")}（未下）"
+                            val base = com.github.maplesukid.tts.local.TtsModels.shortName(m.id)
+                            val label = if (ready) base else "$base · 未下载"
                             Text(
                                 label,
                                 style = MaterialTheme.typography.labelMedium,

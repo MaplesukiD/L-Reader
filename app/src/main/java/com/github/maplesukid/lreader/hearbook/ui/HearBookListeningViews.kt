@@ -156,9 +156,9 @@ internal fun VoiceQuickMenu(
                 text = {
                     Text(
                         when {
-                            cur -> "✓ ${m.name.substringBefore(" ·")}"
-                            ready -> m.name.substringBefore(" ·")
-                            else -> "${m.name.substringBefore(" ·")}（未下载引擎）"
+                            cur -> "✓ ${TtsModels.shortName(m.id)}"
+                            ready -> TtsModels.shortName(m.id)
+                            else -> "${TtsModels.shortName(m.id)} · 未下载"
                         }
                     )
                 },

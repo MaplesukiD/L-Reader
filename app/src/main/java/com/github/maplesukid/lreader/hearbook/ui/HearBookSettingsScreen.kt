@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.github.maplesukid.tts.local.DialogClassifierStorage
 import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
 import androidx.compose.runtime.mutableStateOf
@@ -193,20 +194,34 @@ fun HearBookSettingsPane(
         // ================= 一级分组：听书与音频 =================
         SettingsSectionHeader("听书与音频")
         SettingsGroupCard {
-            val engineLabel = vm.voice.collectAsState().value.label.substringBefore(" ·")
+            val voiceState by vm.voice.collectAsState()
+            val engineLabel = TtsModels.shortName(voiceState.modelId)
+            val dlgActive = when {
+                vm.isStage1V2Enabled() && DialogClassifierStorage.isStage1V2Ready(context) -> "实验版"
+                DialogClassifierStorage.isReady(context) -> "标准版"
+                else -> "内置规则"
+            }
+            val enhSuffix = if (DialogClassifierStorage.isM1NerReady(context)) " · 角色名增强" else ""
             NavRow(
                 title = "当前朗读语音",
-                subtitle = "$engineLabel（点击切换已就绪语音）",
+                subtitle = "$engineLabel · 点击切换已就绪语音",
                 icon = Icons.Rounded.RecordVoiceOver,
                 chevron = false,
             ) { showEngine = true }
             GroupDivider()
             NavRow(
-                title = "离线语音包下载管理",
-                subtitle = if (modelBytes > 0) "已占用 ${fmtBytes(modelBytes)} · 女青/男青/多角色自选下载" else "从国内镜像按需下载女青 / 男青 / 多角色模型",
+                title = "离线语音包",
+                subtitle = if (modelBytes > 0) "已占用 ${fmtBytes(modelBytes)} · 独立管理离线音色" else "按需下载与清理离线音色",
                 icon = Icons.Rounded.Download,
                 chevron = true,
             ) { onOpenSub(SettingsSubPage.VOICES) }
+            GroupDivider()
+            NavRow(
+                title = "角色识别模型",
+                subtitle = "$dlgActive$enhSuffix",
+                icon = Icons.Rounded.Tune,
+                chevron = true,
+            ) { onOpenSub(SettingsSubPage.CHARACTER_MODELS) }
             GroupDivider()
             SettingsSwitch(
                 title = "后台播放",

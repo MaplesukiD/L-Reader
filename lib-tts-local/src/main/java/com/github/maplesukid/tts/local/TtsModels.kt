@@ -32,32 +32,39 @@ object TtsModels {
     val all: List<TtsModelInfo> = listOf(
         TtsModelInfo(
             id = MALE_YOUNG,
-            name = "超文男声 · 沉稳旁白",
+            name = "沉稳男声 - 超文",
             sampleRate = 22050,
             version = "piper-chaowen-v3",
-            voices = listOf(TtsVoice(0, "超文男声")),
+            voices = listOf(TtsVoice(0, "沉稳男声")),
             sizeMb = 65,
-            summary = "Piper 22kHz 清朗沉稳男声（语调平稳耐听、速度快，适合全文旁白）",
+            summary = "清朗平稳、久听不累，适合全文旁白",
         ),
         TtsModelInfo(
             id = MALE_EMOTION,
-            name = "凡尘男声 · 情绪角色",
+            name = "情绪男声 - 凡尘",
             sampleRate = 16000,
             version = "vits-fanchen-wnj-v1",
-            voices = listOf(TtsVoice(0, "凡尘男声")),
+            voices = listOf(TtsVoice(0, "情绪男声")),
             sizeMb = 125,
-            summary = "16kHz 中文有声书情绪男声（语调起伏丰富有戏感，适合男声对白与角色朗读）",
+            summary = "语气起伏丰富、表现力强，适合男角色对话",
         ),
         TtsModelInfo(
             id = FEMALE_YOUNG,
-            name = "标贝女声 · 清亮角色",
+            name = "清亮女声 - 标贝",
             sampleRate = 22050,
             version = "matcha-baker-22k-v2",
-            voices = listOf(TtsVoice(0, "标贝女声")),
+            voices = listOf(TtsVoice(0, "清亮女声")),
             sizeMb = 140,
-            summary = "22kHz 标贝录音棚纯中文女声（Matcha + Vocos 声码器，底噪干净、带结巴分词词典）",
+            summary = "干净自然、清晰耐听，适合女角色对话或全书女声",
         ),
     )
+
+    /** 音色短名（统一按 " - " 拆分，兼容历史 " ·" / "（"，全仓单一事实源） */
+    fun shortName(modelId: String): String =
+        byId(modelId).name
+            .substringBefore(" - ")
+            .substringBefore(" ·")
+            .substringBefore("（")
 
     fun normalizeId(id: String): String = when (id) {
         "melo", "xiaoya_female", "matcha_female", "kokoro_female" -> FEMALE_YOUNG

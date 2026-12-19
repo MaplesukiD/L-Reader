@@ -69,6 +69,7 @@ import com.github.maplesukid.lreader.hearbook.ui.HearBookAudioScreen
 import com.github.maplesukid.lreader.hearbook.ui.HearBookLogScreen
 import com.github.maplesukid.lreader.hearbook.ui.HearBookQueueScreen
 import com.github.maplesukid.lreader.hearbook.ui.HearBookScreen
+import com.github.maplesukid.lreader.hearbook.ui.HearBookCharacterModelsScreen
 import com.github.maplesukid.lreader.hearbook.ui.HearBookVoicePacksScreen
 import com.github.maplesukid.lreader.hearbook.ui.ReplaceRuleScreen
 import com.github.maplesukid.lreader.hearbook.ui.UnifiedListeningPill
@@ -185,6 +186,7 @@ fun MainPager() {
                                 SettingsSubPage.AUDIO -> "章节音频管理"
                                 SettingsSubPage.APP -> "应用与帮助"
                                 SettingsSubPage.VOICES -> "离线语音包管理"
+                                SettingsSubPage.CHARACTER_MODELS -> "角色识别模型"
                                 else -> ""
                             }
                             Surface(
@@ -225,6 +227,7 @@ fun MainPager() {
                                 SettingsSubPage.QUEUE -> HearBookQueueScreen()
                                 SettingsSubPage.AUDIO -> HearBookAudioScreen()
                                 SettingsSubPage.VOICES -> HearBookVoicePacksScreen()
+                                SettingsSubPage.CHARACTER_MODELS -> HearBookCharacterModelsScreen()
                                 // OtherSettingsScreen 是 ColumnScope 扩展
                                 SettingsSubPage.APP -> Column(Modifier.verticalScroll(rememberScrollState())) { OtherSettingsScreen() }
                                 SettingsSubPage.RULES -> ReplaceRuleScreen(onBack = { subPage = SettingsSubPage.NONE })

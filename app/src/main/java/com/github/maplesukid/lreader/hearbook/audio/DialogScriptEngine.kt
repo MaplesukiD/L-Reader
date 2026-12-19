@@ -168,6 +168,7 @@ internal class OnnxDialogScriptEngine(
     private val fallback: DialogScriptEngine = RuleDialogScriptEngine,
     private val marginThreshold: Float = DEFAULT_MARGIN_THRESHOLD,
     private val narrationThreshold: Float = DEFAULT_NARRATION_THRESHOLD,
+    private val engineTag: String = "Stage1.0",
 ) : DialogScriptEngine {
 
     companion object {
@@ -176,6 +177,8 @@ internal class OnnxDialogScriptEngine(
         /** ONNX 实时收录候选说话人的严格高置信门槛：拦截低分误框（如 长寿村 m=-13.32） */
         const val ONNX_RECORD_MARGIN_THRESHOLD = 0.0f
         const val DEFAULT_NARRATION_THRESHOLD = 0.50f
+        /** Stage 1 v2 灰度模型独立旁白阈值（避免共用 0.50f 引发旧 val 旁白 F1 大跌） */
+        const val STAGE1_V2_NARRATION_THRESHOLD = 0.40f
         const val MAX_SPAN_TOKENS = 6
         const val MAX_SPAN_CHARS = 6
         private const val MAX_CACHED_CHAPTERS = 4
@@ -397,9 +400,10 @@ internal class OnnxDialogScriptEngine(
         runCatching {
             val mStr = if (pred.spanMargin.isFinite()) String.format(Locale.US, "%.2f", pred.spanMargin) else "-inf"
             val nStr = String.format(Locale.US, "%.2f", pred.narrationProb)
+            val thStr = String.format(Locale.US, "%.2f", narrationThreshold)
             HearBookLog.info(
                 "对白",
-                "ONNX $chTag Q${slot.index}「$snippet」span=${pred.speakerSpan ?: "-"} m=$mStr narr=$nStr via=$via => $role",
+                "$engineTag(th=$thStr) $chTag Q${slot.index}「$snippet」span=${pred.speakerSpan ?: "-"} m=$mStr narr=$nStr via=$via => $role",
             )
         }
         return role
@@ -452,6 +456,23 @@ internal class OnnxDialogScriptEngine(
         return -1 to false
     }
 
+    /** 保留结构化切段职责（引号/标点/maxSegChars 与 sentenceIndex），供 ONNX 槽位命中路径复用 */
+    private fun splitQuotePieces(
+        chapterKey: String,
+        cleanedSentences: List<String>,
+        maxSegChars: Int,
+        multiRoleEnabled: Boolean,
+        dualGender: Boolean,
+        splitFn: (String, Int) -> List<String>,
+    ): List<ScriptPiece> = fallback.parseGroup(
+        chapterKey = chapterKey,
+        cleanedSentences = cleanedSentences,
+        maxSegChars = maxSegChars,
+        multiRoleEnabled = multiRoleEnabled,
+        dualGender = dualGender,
+        splitFn = splitFn,
+    )
+
     override fun parseGroup(
         chapterKey: String,
         cleanedSentences: List<String>,
@@ -460,7 +481,7 @@ internal class OnnxDialogScriptEngine(
         dualGender: Boolean,
         splitFn: (String, Int) -> List<String>,
     ): List<ScriptPiece> {
-        val basePieces = fallback.parseGroup(
+        val basePieces = splitQuotePieces(
             chapterKey = chapterKey,
             cleanedSentences = cleanedSentences,
             maxSegChars = maxSegChars,

@@ -20,8 +20,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
-import com.github.maplesukid.tts.local.DialogClassifierStorage
 import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
 import kotlinx.coroutines.Dispatchers
@@ -56,9 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 离线语音包下载与朗读音色选择（二级页面）：
- * - 三大模式各自独立：系统语音（兜底 0 MB）/ 女青全文（标贝 Matcha+Vocos 22kHz）/ 男青全文（Piper 超文男声）；
- * - 离线包各自独立下载、独立进度条、独立移除，不再共享进度。
+ * 离线语音包下载与音色管理（仅负责 TTS 离线音色，与全局角色识别模型彻底分离）。
  */
 @Composable
 fun HearBookVoicePacksScreen() {
@@ -88,7 +83,6 @@ fun HearBookVoicePacksScreen() {
     val currentModelId = TtsModels.normalizeId(voice.modelId)
 
     fun startDownload(modelId: String) {
-        // 下载挂在应用级作用域：离开本页/转屏不会把下载连带取消（进度继续写进 progress 流）
         val job = TtsModelStorage.startDownload(context.applicationContext, modelId, mirrorBase)
         jobs[modelId] = job
         scope.launch {
@@ -125,7 +119,7 @@ fun HearBookVoicePacksScreen() {
                         FilterChip(
                             selected = mirrorBase == TtsModelStorage.MIRROR_MODELSCOPE,
                             onClick = { mirrorBase = TtsModelStorage.MIRROR_MODELSCOPE },
-                            label = { Text("阿里云镜像 (推荐)", maxLines = 1) },
+                            label = { Text("阿里云镜像", maxLines = 1) },
                         )
                         FilterChip(
                             selected = mirrorBase == TtsModelStorage.MIRROR_HF,
@@ -140,7 +134,7 @@ fun HearBookVoicePacksScreen() {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "各语音包彼此独立下载与保存（均在软件私有缓存内，不建手机外部文件夹），可在「清理缓存」中统一清空。",
+                        "各音色独立下载与保存，可在「清理缓存」中统一清空。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -298,122 +292,10 @@ fun HearBookVoicePacksScreen() {
                 }
             }
         }
-
-        // 智能对白性别分类小模型（ONNX，可选按需下载）
-        item(key = "dialog_gender_onnx_card") {
-            var clfReady by remember(gen) { mutableStateOf(DialogClassifierStorage.isReady(context)) }
-            var clfDownloading by remember { mutableStateOf(false) }
-            var clfProgress by remember { mutableStateOf(0f) }
-            var clfError by remember { mutableStateOf<String?>(null) }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ),
-            ) {
-                Column(
-                    Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "智能对白性别分类 · ONNX",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            if (clfReady) "已启用" else "未下载（默认规则）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (clfReady) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        "按需下载端侧蒸馏小模型（ModelScope: ${DialogClassifierStorage.MODEL_REPO}），下载后自动切为整章级上下文 AI 分男女，未下载时保留规则引擎。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (clfDownloading) {
-                        LinearProgressIndicator(
-                            progress = { clfProgress },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (clfError != null) {
-                        Text(
-                            clfError!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (clfReady) {
-                            OutlinedButton(onClick = {}, enabled = false) { Text("已就绪") }
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        vm.quiesceAudioTasks()
-                                        withContext(Dispatchers.IO) {
-                                            DialogClassifierStorage.delete(context)
-                                        }
-                                        vm.onDialogClassifierChanged()
-                                        clfReady = false
-                                        clfError = null
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Delete,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("删除模型", color = MaterialTheme.colorScheme.error)
-                            }
-                        } else {
-                            Button(
-                                enabled = !clfDownloading,
-                                onClick = {
-                                    clfDownloading = true
-                                    clfProgress = 0f
-                                    clfError = null
-                                    scope.launch {
-                                        val res = DialogClassifierStorage.download(context.applicationContext) { p ->
-                                            clfProgress = p
-                                        }
-                                        clfDownloading = false
-                                        if (res.isSuccess) {
-                                            clfReady = DialogClassifierStorage.isReady(context)
-                                            if (clfReady) vm.onDialogClassifierChanged()
-                                        } else {
-                                            clfError = res.exceptionOrNull()?.message ?: "下载失败"
-                                        }
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (clfDownloading) "下载中…" else "下载小模型")
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     val delId = pendingDeleteId
     if (delId != null) {
-        val info = TtsModels.byId(delId)
         val delAudioBytes = modelAudioBytes[delId] ?: 0L
         val msg = if (delAudioBytes > 0L) {
             "将从软件私有缓存删除该音色语音包及已生成的 %.1f MB 章节音频，若当前正在使用则自动切回系统语音兜底。".format(
@@ -423,7 +305,7 @@ fun HearBookVoicePacksScreen() {
             "将从软件私有缓存删除该音色语音包文件（含该音色关联的章节音频），若当前正在使用则自动切回系统语音兜底。"
         }
         HearConfirmDialog(
-            title = "删除「${info.name.substringBefore(" ·")}」？",
+            title = "删除「${TtsModels.shortName(delId)}」？",
             message = msg,
             confirmText = "删除",
             onConfirm = {

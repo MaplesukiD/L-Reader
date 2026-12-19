@@ -29,6 +29,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,13 +51,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.github.maplesukid.lreader.hearbook.audio.BookCharacterEntry
+import com.github.maplesukid.lreader.hearbook.audio.CharacterGender
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 
-private enum class CharacterFilter { ALL, FEMALE, MALE, MANUAL }
+private enum class CharacterFilter { ALL, UNKNOWN, FEMALE, MALE, MANUAL }
 
 /**
- * 目录页「角色」分页：展示本书维护的角色性别表，支持搜索筛选、一键切换男/女、
- * 手动添加角色、恢复自动识别、删除屏蔽误提取脏词，以及按需扫描正文提取角色。
+ * 目录页「角色」分页：展示本书维护的 v5 三态角色表（男 / 女 / 待确认），支持搜索筛选、
+ * 一键切换男/女、手动添加角色、别名合并/拆分、恢复自动识别、删除屏蔽脏词，
+ * 以及滑窗扫描与手动「全书扫描」（带进度与暂停）。
  * 修改仅影响后续新生成的音频，不动已缓存旧音频。
  */
 @Composable
@@ -68,26 +71,49 @@ internal fun BookCharacterTab(
     onClearOverride: (name: String) -> Unit,
     onRemove: (name: String) -> Unit,
     modifier: Modifier = Modifier,
+    m1Ready: Boolean = true,
+    totalChapters: Int = 0,
+    scannedChapters: Int = 0,
+    fullScanActive: Boolean = false,
+    fullScanDone: Int = 0,
+    fullScanTotal: Int = 0,
+    includeUnspoken: Boolean = false,
+    onToggleIncludeUnspoken: (Boolean) -> Unit = {},
+    onFullScan: () -> Unit = {},
+    onPauseFullScan: () -> Unit = {},
+    onMergeAlias: (alias: String, targetCanonical: String) -> Unit = { _, _ -> },
+    onSplitAlias: (alias: String) -> Unit = {},
 ) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(CharacterFilter.ALL) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var mergingEntry by remember { mutableStateOf<BookCharacterEntry?>(null) }
 
-    val femaleCount = remember(characters) { characters.count { it.role == DialogRole.FEMALE } }
-    val maleCount = remember(characters) { characters.count { it.role == DialogRole.MALE } }
+    val unknownCount = remember(characters) { characters.count { it.gender == CharacterGender.UNKNOWN } }
+    val femaleCount = remember(characters) { characters.count { it.gender == CharacterGender.FEMALE } }
+    val maleCount = remember(characters) { characters.count { it.gender == CharacterGender.MALE } }
     val manualCount = remember(characters) { characters.count { it.isManual } }
 
     val trimmed = query.trim()
     val filtered = remember(characters, filter, trimmed) {
-        characters.filter { entry ->
+        val base = characters.filter { entry ->
             val matchFilter = when (filter) {
                 CharacterFilter.ALL -> true
-                CharacterFilter.FEMALE -> entry.role == DialogRole.FEMALE
-                CharacterFilter.MALE -> entry.role == DialogRole.MALE
+                CharacterFilter.UNKNOWN -> entry.gender == CharacterGender.UNKNOWN
+                CharacterFilter.FEMALE -> entry.gender == CharacterGender.FEMALE
+                CharacterFilter.MALE -> entry.gender == CharacterGender.MALE
                 CharacterFilter.MANUAL -> entry.isManual
             }
-            val matchQuery = trimmed.isEmpty() || entry.name.contains(trimmed, ignoreCase = true)
+            val matchQuery = trimmed.isEmpty() ||
+                entry.name.contains(trimmed, ignoreCase = true) ||
+                entry.aliases.any { it.contains(trimmed, ignoreCase = true) }
             matchFilter && matchQuery
+        }
+        // 「待确认」页签按发言频次降序置顶，方便用户花 10–30 秒优先点完高频主角
+        if (filter == CharacterFilter.UNKNOWN) {
+            base.sortedWith(compareByDescending<BookCharacterEntry> { it.speakerCount }.thenBy { it.name })
+        } else {
+            base
         }
     }
 
@@ -168,6 +194,49 @@ internal fun BookCharacterTab(
             }
         }
 
+        if (m1Ready && totalChapters > 0) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val progressText = if (fullScanActive && fullScanTotal > 0) {
+                        "正在分析全书：$fullScanDone / $fullScanTotal 章"
+                    } else {
+                        "已分析 $scannedChapters / $totalChapters 章"
+                    }
+                    Text(
+                        progressText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (fullScanActive) "暂停" else if (scannedChapters < totalChapters) "全书分析" else "补齐缺章",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { if (fullScanActive) onPauseFullScan() else onFullScan() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                if (fullScanActive && fullScanTotal > 0) {
+                    LinearProgressIndicator(
+                        progress = { (fullScanDone.toFloat() / fullScanTotal.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
         if (characters.isEmpty()) {
             Column(
                 Modifier
@@ -215,6 +284,13 @@ internal fun BookCharacterTab(
                     onClick = { filter = CharacterFilter.ALL },
                     label = { Text("全部 ${characters.size}") },
                 )
+                if (unknownCount > 0 || filter == CharacterFilter.UNKNOWN) {
+                    FilterChip(
+                        selected = filter == CharacterFilter.UNKNOWN,
+                        onClick = { filter = CharacterFilter.UNKNOWN },
+                        label = { Text("待确认 $unknownCount") },
+                    )
+                }
                 FilterChip(
                     selected = filter == CharacterFilter.FEMALE,
                     onClick = { filter = CharacterFilter.FEMALE },
@@ -230,6 +306,13 @@ internal fun BookCharacterTab(
                         selected = filter == CharacterFilter.MANUAL,
                         onClick = { filter = CharacterFilter.MANUAL },
                         label = { Text("已更正 $manualCount") },
+                    )
+                }
+                if (m1Ready) {
+                    FilterChip(
+                        selected = includeUnspoken,
+                        onClick = { onToggleIncludeUnspoken(!includeUnspoken) },
+                        label = { Text("显示未开口") },
                     )
                 }
             }
@@ -263,6 +346,7 @@ internal fun BookCharacterTab(
                             onSetRole = { role -> onSetRole(entry.name, role) },
                             onClearOverride = { onClearOverride(entry.name) },
                             onRemove = { onRemove(entry.name) },
+                            onOpenAliasDialog = { mergingEntry = entry },
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     }
@@ -317,6 +401,61 @@ internal fun BookCharacterTab(
             },
         )
     }
+    mergingEntry?.let { cur ->
+        var targetName by remember(cur.name) { mutableStateOf("") }
+        val cleanTarget = targetName.trim()
+        AlertDialog(
+            onDismissRequest = { mergingEntry = null },
+            title = { Text("管理别名 · ${cur.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (cur.aliases.isNotEmpty()) {
+                        Text(
+                            "当前已归并别名（点击拆分）：",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            cur.aliases.forEach { alias ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        onSplitAlias(alias)
+                                        mergingEntry = null
+                                    },
+                                    label = { Text("$alias ×") },
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = targetName,
+                        onValueChange = { targetName = it },
+                        placeholder = { Text("输入目标主名以将「${cur.name}」并入") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = cleanTarget.isNotEmpty() && cleanTarget != cur.name,
+                    onClick = {
+                        onMergeAlias(cur.name, cleanTarget)
+                        mergingEntry = null
+                    },
+                ) { Text("合并") }
+            },
+            dismissButton = {
+                TextButton(onClick = { mergingEntry = null }) { Text("关闭") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -325,46 +464,66 @@ private fun CharacterGenderRow(
     onSetRole: (DialogRole) -> Unit,
     onClearOverride: () -> Unit,
     onRemove: () -> Unit,
+    onOpenAliasDialog: () -> Unit = {},
 ) {
     Row(
         Modifier
             .fillMaxWidth()
+            .clickable(onClick = onOpenAliasDialog)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(
-                entry.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (entry.aliases.isNotEmpty()) {
+                    Text(
+                        entry.aliases.joinToString(" / "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Spacer(Modifier.height(2.dp))
-            val femaleVotes = entry.strongFemale + entry.weakFemale
             val subtitle = when {
-                entry.isManual && entry.hasAutoVotes ->
-                    "已手动更正 · 票数 女$femaleVotes/男${entry.strongMale}"
+                entry.isManual && entry.hasAutoVotes -> "已手动指定"
                 entry.isManual -> "已手动添加"
-                femaleVotes == 0 && entry.strongMale == 0 && entry.speakerCount > 0 ->
-                    "自动识别 · 发言${entry.speakerCount}次"
-                entry.speakerCount > 0 ->
-                    "自动识别 · 发言${entry.speakerCount}次 · 女$femaleVotes/男${entry.strongMale}"
-                else -> "自动识别 · 女$femaleVotes / 男${entry.strongMale}"
+                entry.hasConflict ->
+                    if (entry.speakerCount > 0) "证据冲突 · 待确认 · 发言 ${entry.speakerCount} 次"
+                    else "证据冲突 · 待确认"
+                entry.gender == CharacterGender.UNKNOWN ->
+                    if (entry.speakerCount > 0) "待确认 · 暂用男声 · 发言 ${entry.speakerCount} 次"
+                    else "待确认 · 暂用男声"
+                entry.speakerCount > 0 -> "发言 ${entry.speakerCount} 次"
+                else -> "自动判定"
             }
             Text(
                 subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (entry.isManual) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when {
+                    entry.isManual -> MaterialTheme.colorScheme.primary
+                    entry.hasConflict || entry.gender == CharacterGender.UNKNOWN -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
 
-        // 男 / 女 一键切换
+        // 男 / 女 一键切换（待确认状态两者均未选中）
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
@@ -375,16 +534,16 @@ private fun CharacterGenderRow(
             GenderToggleChip(
                 label = "男",
                 contentDesc = "${entry.name}设为男声",
-                selected = entry.role == DialogRole.MALE,
+                selected = entry.gender == CharacterGender.MALE,
                 isFemale = false,
-                onClick = { if (entry.role != DialogRole.MALE) onSetRole(DialogRole.MALE) },
+                onClick = { if (entry.gender != CharacterGender.MALE) onSetRole(DialogRole.MALE) },
             )
             GenderToggleChip(
                 label = "女",
                 contentDesc = "${entry.name}设为女声",
-                selected = entry.role == DialogRole.FEMALE,
+                selected = entry.gender == CharacterGender.FEMALE,
                 isFemale = true,
-                onClick = { if (entry.role != DialogRole.FEMALE) onSetRole(DialogRole.FEMALE) },
+                onClick = { if (entry.gender != CharacterGender.FEMALE) onSetRole(DialogRole.FEMALE) },
             )
         }
 
