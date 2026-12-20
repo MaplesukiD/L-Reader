@@ -452,27 +452,29 @@ class HearBookTts(context: Context) {
         var scanned = 0
         var totalMentions = 0
         var totalGenderObs = 0
+        val touchedEntities = LinkedHashSet<String>()
         try {
             val total = chapters.size
             for ((idx, pair) in chapters.withIndex()) {
                 val (chIdx, rawText) = pair
                 if (shouldPause()) break
-                if (rawText.isBlank()) {
+                if (rawText.isBlank() || characterStore.isNerChapterScanned(bookId, chIdx)) {
                     onProgress(idx + 1, total)
                     continue
                 }
                 if (isSynthesizing) delay(120L)
                 // 同步采集规则性别证据（正则说话人计数写入独立 regexSpeakerCounts，绝不绕过 NER/Speaker 门槛）
                 characterStore.ingestChapter(bookId, "$bookId#$chIdx", rawText)
-                val chunks = tok.packChapterChunks(rawText)
+                val (normalizedRaw, chunksWithOrigin) = tok.packChapterChunksWithOrigin(rawText)
                 val chEntities = ArrayList<NerChunkTokenizer.BioSpan>()
                 val cannotLinkPairs = ArrayList<Pair<String, String>>()
                 val perEntityGenderCount = HashMap<String, Int>()
                 var chapterGenderCount = 0
 
-                for (chunk in chunks) {
+                for (chunkWithOrigin in chunksWithOrigin) {
                     if (shouldPause()) break
                     if (isSynthesizing) delay(80L)
+                    val chunk = chunkWithOrigin.chunk
                     val logits = ner.predictBio(chunk.inputIds, chunk.attentionMask) ?: continue
                     val spans = NerChunkTokenizer.decodeBioEntities(
                         chunk = chunk,
@@ -498,17 +500,32 @@ class HearBookTts(context: Context) {
                             }
                         }
                     }
-                    // 对每个识别到的实体提及做 marker 条件性别推理（控制单章预算保障手机端响应）
+                    // 对每个识别到的实体提及做 marker 条件性别推理（使用未压缩原文上下文，保留完整引号内容与跨 chunk 上下文）
                     if (chapterGenderCount < MAX_GENDER_MENTIONS_PER_CHAPTER) {
                         val txt = chunk.text
+                        val rawStarts = chunkWithOrigin.rawCharStarts
+                        val rawEnds = chunkWithOrigin.rawCharEnds
                         for (sp in spans) {
                             if (shouldPause() || chapterGenderCount >= MAX_GENDER_MENTIONS_PER_CHAPTER) break
                             val curCnt = perEntityGenderCount[sp.text] ?: 0
                             if (curCnt >= MAX_GENDER_MENTIONS_PER_ENTITY_PER_CHAPTER) continue
-                            val prevStart = (sp.charStart - GENDER_CTX_CHARS).coerceAtLeast(0)
-                            val nextEnd = (sp.charEnd + GENDER_CTX_CHARS).coerceAtMost(txt.length)
-                            val prevCtx = txt.substring(prevStart, sp.charStart.coerceIn(0, txt.length))
-                            val nextCtx = txt.substring(sp.charEnd.coerceIn(0, txt.length), nextEnd)
+                            val firstIdx = sp.charStart
+                            val lastIdx = sp.charEnd - 1
+                            val rStart = if (firstIdx in rawStarts.indices) rawStarts[firstIdx] else -1
+                            val rEnd = if (lastIdx in rawEnds.indices) rawEnds[lastIdx] else -1
+                            val useRaw = rStart >= 0 && rEnd > rStart && rEnd <= normalizedRaw.length &&
+                                normalizedRaw.substring(rStart, rEnd) == sp.rawText
+                            val prevCtx: String
+                            val nextCtx: String
+                            if (useRaw) {
+                                prevCtx = normalizedRaw.substring((rStart - GENDER_CTX_CHARS).coerceAtLeast(0), rStart)
+                                nextCtx = normalizedRaw.substring(rEnd, (rEnd + GENDER_CTX_CHARS).coerceAtMost(normalizedRaw.length))
+                            } else {
+                                val prevStart = (sp.charStart - GENDER_CTX_CHARS).coerceAtLeast(0)
+                                val nextEnd = (sp.charEnd + GENDER_CTX_CHARS).coerceAtMost(txt.length)
+                                prevCtx = txt.substring(prevStart, sp.charStart.coerceIn(0, txt.length))
+                                nextCtx = txt.substring(sp.charEnd.coerceIn(0, txt.length), nextEnd)
+                            }
                             val gEnc = GenderScorer.encodeMention(wp, prevCtx, sp.rawText, nextCtx)
                             val gLogits = genderClf.predictGenderLogits(
                                 inputIds = gEnc.inputIds,
@@ -518,6 +535,7 @@ class HearBookTts(context: Context) {
                             val delta = GenderScorer.scoreLogits(gLogits)
                             val prior = GenderScorer.priorScoreText(sp.rawText)
                             characterStore.recordGenderEvidence(bookId, sp.text, delta, prior)
+                            touchedEntities.add(sp.text)
                             perEntityGenderCount[sp.text] = curCnt + 1
                             chapterGenderCount++
                             if (!delta.skipped) totalGenderObs++
@@ -535,6 +553,10 @@ class HearBookTts(context: Context) {
                 characterStore.markWarmedUp(bookId)
                 invalidateBookScriptCache(bookId)
                 HearBookLog.info("角色", "批量分析完成：+$scanned 章，实体提及 $totalMentions 次，有效性别证据 $totalGenderObs 条，已分析 ${characterStore.nerScannedChapterCount(bookId)} 章")
+                val summary = characterStore.formatEvidenceSummary(bookId, touchedEntities)
+                if (summary.isNotEmpty()) {
+                    HearBookLog.info("角色", "证据明细：$summary")
+                }
             }
         } finally {
             ner.close()

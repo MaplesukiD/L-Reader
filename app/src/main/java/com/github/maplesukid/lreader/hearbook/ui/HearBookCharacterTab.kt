@@ -21,10 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,8 +62,6 @@ private enum class CharacterFilter { ALL, UNKNOWN, FEMALE, MALE, MANUAL }
 @Composable
 internal fun BookCharacterTab(
     characters: List<BookCharacterEntry>,
-    scanning: Boolean,
-    onScan: () -> Unit,
     onSetRole: (name: String, role: DialogRole) -> Unit,
     onClearOverride: (name: String) -> Unit,
     onRemove: (name: String) -> Unit,
@@ -118,7 +113,7 @@ internal fun BookCharacterTab(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // 顶部说明 + 扫描/添加操作条
+        // 顶部说明 + 添加操作条
         Row(
             Modifier
                 .fillMaxWidth()
@@ -134,38 +129,6 @@ internal fun BookCharacterTab(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(enabled = !scanning, onClick = onScan),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (scanning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 1.8.dp,
-                        )
-                    } else {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = "扫描提取角色",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    Text(
-                        if (scanning) "扫描中" else "扫描",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -248,17 +211,12 @@ internal fun BookCharacterTab(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    "还没有本书的角色性别表。\n点击「扫描提取」可自动从正文提取角色，或点「手动添加」直接指定男/女声。",
+                    "还没有本书的角色性别表。\n播放章节时会自动分析角色，也可点「手动添加」直接指定男/女声。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FilledTonalButton(onClick = onScan, enabled = !scanning) {
-                        Text(if (scanning) "正在扫描…" else "扫描提取角色")
-                    }
-                    OutlinedButton(onClick = { showAddDialog = true }) {
-                        Text("手动添加")
-                    }
+                OutlinedButton(onClick = { showAddDialog = true }) {
+                    Text("手动添加")
                 }
             }
         } else {

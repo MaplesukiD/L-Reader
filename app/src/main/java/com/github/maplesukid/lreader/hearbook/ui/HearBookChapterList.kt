@@ -164,7 +164,6 @@ internal fun ChapterPane(
     val playingChapter by vm.playingChapter.collectAsState()
     // 角色性别表：目录隔壁的分页签，支持查看与手动更正（仅对后续新生成音频生效）
     var characters by remember(book.id) { mutableStateOf(emptyList<BookCharacterEntry>()) }
-    var scanningCharacters by remember(book.id) { mutableStateOf(false) }
     // 划线列表：和目录同级的一个 tab。进页面/切章后异步读库，保证刚画的线也在
     var annotations by remember(book.id) { mutableStateOf(emptyList<HearAnnotation>()) }
     // 书签列表：和目录同级的 tab
@@ -317,22 +316,6 @@ internal fun ChapterPane(
             val scanForBook = charScanProgress.takeIf { it.bookId == book.id }
             BookCharacterTab(
                 characters = characters,
-                scanning = scanningCharacters,
-                onScan = {
-                    if (!scanningCharacters) {
-                        scanningCharacters = true
-                        paneScope.launch {
-                            try {
-                                val focusCh = textProgress?.first
-                                    ?: playingChapter.takeIf { it >= 0 }
-                                    ?: -1
-                                characters = vm.scanBookCharacters(book.id, focusCh, includeUnspoken = includeUnspoken)
-                            } finally {
-                                scanningCharacters = false
-                            }
-                        }
-                    }
-                },
                 onSetRole = { name, role ->
                     paneScope.launch {
                         characters = vm.setBookCharacterRole(book.id, name, role, includeUnspoken = includeUnspoken)

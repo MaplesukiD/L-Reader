@@ -466,6 +466,35 @@ internal class BookCharacterGenderStore {
         }
     }
 
+    /** 输出指定实体的性别证据明细摘要，便于运行日志直接核对误判原因 */
+    fun formatEvidenceSummary(bookId: String, names: Collection<String>, limit: Int = 12): String {
+        if (bookId.isBlank() || names.isEmpty()) return ""
+        synchronized(lock) {
+            val entry = books[bookId] ?: return ""
+            return names.asSequence()
+                .distinct()
+                .filter { it !in entry.ignoredNames }
+                .sortedByDescending {
+                    (entry.genderEvidence[it]?.count ?: 0) * 10 + (entry.nerEntities[it]?.mentionCount ?: 0)
+                }
+                .take(limit)
+                .joinToString("；") { name ->
+                    val ev = entry.genderEvidence[name]
+                    val v = entry.votes[name]
+                    val g = resolvedGenderForRawLocked(entry, name)
+                    val gTag = when (g) {
+                        CharacterGender.FEMALE -> "F"
+                        CharacterGender.MALE -> "M"
+                        CharacterGender.UNKNOWN -> "U"
+                    }
+                    val scoreStr = String.format(java.util.Locale.US, "%.2f", ev?.scoreSum ?: 0f)
+                    val effStr = String.format(java.util.Locale.US, "%.2f", ev?.effSum ?: 0f)
+                    val priorStr = String.format(java.util.Locale.US, "%.1f", ev?.priorDeltaSum ?: 0f)
+                    "$name($gTag,s=$scoreStr,n=${ev?.count ?: 0},e=$effStr,p=$priorStr,tf=${v?.titleFemale ?: 0}/tm=${v?.titleMale ?: 0}/pf=${v?.pronounFemale ?: 0}/pm=${v?.pronounMale ?: 0})"
+                }
+        }
+    }
+
     /** 累积单条 `gender.int8.onnx` 校准证据与保守先验增量 */
     fun recordGenderEvidence(
         bookId: String,

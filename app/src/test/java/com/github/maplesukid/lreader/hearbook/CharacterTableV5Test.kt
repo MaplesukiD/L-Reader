@@ -102,6 +102,10 @@ class CharacterTableV5Test {
         assertEquals(CharacterGender.MALE, afterModel["陈野"]?.gender)
         assertEquals(CharacterGender.FEMALE, afterModel["周晓晓"]?.gender)
 
+        val summary = store.formatEvidenceSummary("book-p", listOf("陈野", "周晓晓"))
+        assertTrue("证据摘要应包含角色名与判定结果：$summary", summary.contains("陈野(M,") && summary.contains("周晓晓(F,"))
+        assertTrue("证据摘要应包含先验与代词票数：$summary", summary.contains("p=1.0") && summary.contains("pf=1/pm=0"))
+
         // 手动更正最高优先（覆盖模型和冲突）
         store.setManualRole("book-p", "陈野", DialogRole.FEMALE)
         store.setManualRole("book-p", "林冷", DialogRole.MALE)

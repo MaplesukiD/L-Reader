@@ -317,4 +317,32 @@ class M1NerAndStorageTest {
         assertEquals(2f, fPrior, 1e-6f)
         assertEquals(-2f, mPrior, 1e-6f)
     }
+
+    @Test
+    fun packChapterChunksWithOriginMapsBackToUncompressedQuoteContext() {
+        val tok = NerChunkTokenizer(testWordPiece())
+        val raw = "苏曼看着她，说道：“她看着苏曼笑。”\n  李明笑道：“她看着苏曼。”苏曼点头。"
+        val (normalized, chunks) = tok.packChapterChunksWithOrigin(raw)
+        assertEquals(1, chunks.size)
+        val c = chunks[0]
+        assertTrue("NER 块内引号必须保持压缩", "“”" in c.chunk.text)
+
+        // 1. 首行开头实体（紧跟压缩引号前）
+        val firstStart = c.chunk.text.indexOf("苏曼")
+        val firstEnd = firstStart + 2
+        val rFirstStart = c.rawCharStarts[firstStart]
+        val rFirstEnd = c.rawCharEnds[firstEnd - 1]
+        assertEquals("苏曼", normalized.substring(rFirstStart, rFirstEnd))
+        val firstNext = normalized.substring(rFirstEnd, minOf(normalized.length, rFirstEnd + 20))
+        assertTrue("原文 nextCtx 必须保留完整未压缩引号内容", firstNext.contains("她看着苏曼笑"))
+
+        // 2. 第二行引号后实体（紧跟压缩引号及前导空格之后）
+        val lastStart = c.chunk.text.lastIndexOf("苏曼")
+        val lastEnd = lastStart + 2
+        val rLastStart = c.rawCharStarts[lastStart]
+        val rLastEnd = c.rawCharEnds[lastEnd - 1]
+        assertEquals("苏曼", normalized.substring(rLastStart, rLastEnd))
+        val lastPrev = normalized.substring(maxOf(0, rLastStart - 20), rLastStart)
+        assertTrue("原文 prevCtx 必须保留前句完整未压缩引号内容", lastPrev.contains("她看着苏曼"))
+    }
 }

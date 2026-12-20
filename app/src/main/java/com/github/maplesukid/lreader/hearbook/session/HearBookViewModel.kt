@@ -267,11 +267,6 @@ class HearBookViewModel(
     internal fun isRoleModelsReady(): Boolean = HearBookSession.isRoleModelsReady()
     internal suspend fun loadBookCharacters(bookId: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> =
         HearBookSession.loadBookCharacters(bookId, includeUnspoken)
-    internal suspend fun scanBookCharacters(
-        bookId: String,
-        focusChapter: Int = -1,
-        includeUnspoken: Boolean = false,
-    ): List<BookCharacterEntry> = HearBookSession.scanBookCharacters(bookId, focusChapter, includeUnspoken)
     internal fun startFullBookCharacterScan(
         bookId: String,
         includeUnspoken: Boolean = false,

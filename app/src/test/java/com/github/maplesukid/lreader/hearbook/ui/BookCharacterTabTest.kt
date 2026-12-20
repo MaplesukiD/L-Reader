@@ -58,8 +58,6 @@ class BookCharacterTabTest {
             MaterialTheme {
                 BookCharacterTab(
                     characters = characters,
-                    scanning = false,
-                    onScan = {},
                     onSetRole = { n, r -> setRoleCalls.add(n to r) },
                     onClearOverride = { n -> clearCalls.add(n) },
                     onRemove = { n -> removeCalls.add(n) },
@@ -83,14 +81,11 @@ class BookCharacterTabTest {
     @Test
     fun addCharacterDialogSavesNewCharacterWithSelectedGender() {
         val added = mutableListOf<Pair<String, DialogRole>>()
-        var scanClicked = false
 
         composeRule.setContent {
             MaterialTheme {
                 BookCharacterTab(
                     characters = emptyList(),
-                    scanning = false,
-                    onScan = { scanClicked = true },
                     onSetRole = { n, r -> added.add(n to r) },
                     onClearOverride = {},
                     onRemove = {},
@@ -98,8 +93,7 @@ class BookCharacterTabTest {
             }
         }
 
-        composeRule.onNodeWithText("扫描提取角色").performClick()
-        assertTrue(scanClicked)
+        assertEquals(0, composeRule.onAllNodesWithText("扫描提取角色").fetchSemanticsNodes().size)
 
         composeRule.onNodeWithText("手动添加").performClick()
         composeRule.onNodeWithContentDescription("角色名输入框").performTextInput("苏晚")
@@ -142,8 +136,6 @@ class BookCharacterTabTest {
             MaterialTheme {
                 BookCharacterTab(
                     characters = chars,
-                    scanning = false,
-                    onScan = {},
                     onSetRole = { _, _ -> },
                     onClearOverride = {},
                     onRemove = {},

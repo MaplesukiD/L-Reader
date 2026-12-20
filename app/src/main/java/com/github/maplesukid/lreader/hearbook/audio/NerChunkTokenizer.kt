@@ -23,6 +23,14 @@ internal class NerChunkTokenizer(
         val text: String,
     )
 
+    data class EncodedChunkWithOrigin(
+        val chunk: EncodedChunk,
+        /** chunk.text 每个字符对应未压缩归一化原文的起始索引；合成换行分隔符为 -1 */
+        val rawCharStarts: IntArray,
+        /** chunk.text 每个字符对应未压缩归一化原文的结束索引（不含）；合成换行分隔符为 -1 */
+        val rawCharEnds: IntArray,
+    )
+
     data class BioSpan(
         val text: String,
         val rawText: String,
@@ -71,11 +79,35 @@ internal class NerChunkTokenizer(
         fun fromFile(vocabFile: File): NerChunkTokenizer =
             NerChunkTokenizer(WordPieceTokenizer.fromFile(vocabFile))
 
-        /** 清洗并归一化引号，将合理长度的成对引号压缩为占位符 `“”`（异常未闭合引号不跨行吞并） */
-        fun compressQuotes(rawText: String): String {
+        /** 清洗并归一化引号，返回（归一化原文、压缩引号后文本、压缩字符到原文索引映射） */
+        private fun compressQuotesWithMap(rawText: String): Triple<String, String, IntArray> {
             val normalized = WordPieceTokenizer.normalizeQuotes(WordPieceTokenizer.sanitize(rawText))
-            return BALANCED_QUOTE_REGEX.replace(normalized, "“”")
+            val sb = StringBuilder(normalized.length)
+            val rawStarts = ArrayList<Int>(normalized.length)
+            var cursor = 0
+            for (m in BALANCED_QUOTE_REGEX.findAll(normalized)) {
+                val start = m.range.first
+                val endExcl = m.range.last + 1
+                for (i in cursor until start) {
+                    sb.append(normalized[i])
+                    rawStarts.add(i)
+                }
+                sb.append('“')
+                rawStarts.add(start)
+                sb.append('”')
+                rawStarts.add(m.range.last)
+                cursor = endExcl
+            }
+            for (i in cursor until normalized.length) {
+                sb.append(normalized[i])
+                rawStarts.add(i)
+            }
+            return Triple(normalized, sb.toString(), rawStarts.toIntArray())
         }
+
+        /** 清洗并归一化引号，将合理长度的成对引号压缩为占位符 `“”`（异常未闭合引号不跨行吞并） */
+        fun compressQuotes(rawText: String): String =
+            compressQuotesWithMap(rawText).second
 
         /** 最小实体清洗：去括号与首尾空白，过滤单字、纯代词、含标点/引号/空白脏切；保留外文名/罕见姓/昵称 */
         fun cleanEntityName(raw: String, kind: EntityKind = EntityKind.PER): String? {
@@ -279,74 +311,121 @@ internal class NerChunkTokenizer(
      * 将整章原文压缩成对引号后，按连续叙述行打包为 <= 224 token 的 chunk 列表。
      * 超长无标点单行严格按 **token 边界** 切分，确保极端非纯中文场景也不丢失尾部 token。
      */
-    fun packChapterChunks(rawChapterText: String): List<EncodedChunk> {
-        val compressed = compressQuotes(rawChapterText)
-        if (compressed.isBlank()) return emptyList()
-        val rawLines = compressed.split('\n')
-        val segments = ArrayList<String>(rawLines.size)
-        for (line in rawLines) {
-            val trimmed = line.trim()
-            if (trimmed.isEmpty()) continue
-            val tokCount = wordPiece.tokenizeWithOffsets(trimmed).size
-            if (tokCount <= MAX_BODY_TOKENS) {
-                segments.add(trimmed)
-            } else {
-                val parts = SENTENCE_BOUNDARY_REGEX.split(trimmed)
-                val buf = StringBuilder()
-                var bufTokens = 0
-                for (part in parts) {
-                    if (part.isEmpty()) continue
-                    val partTokens = wordPiece.tokenizeWithOffsets(part)
-                    val pTokens = partTokens.size
-                    if (pTokens > MAX_BODY_TOKENS) {
-                        if (buf.isNotEmpty()) {
-                            segments.add(buf.toString())
-                            buf.setLength(0)
-                            bufTokens = 0
-                        }
-                        // 按 token 边界切分，严禁拿 MAX_BODY_TOKENS 当字符数切 substring 丢尾
-                        var idx = 0
-                        while (idx < partTokens.size) {
-                            val end = minOf(partTokens.size, idx + MAX_BODY_TOKENS)
-                            val cs = partTokens[idx].charStart
-                            val ce = partTokens[end - 1].charEnd
-                            if (cs >= 0 && ce > cs && ce <= part.length) {
-                                segments.add(part.substring(cs, ce))
+    fun packChapterChunks(rawChapterText: String): List<EncodedChunk> =
+        packChapterChunksWithOrigin(rawChapterText).second.map { it.chunk }
+
+    /**
+     * 与 [packChapterChunks] 完全相同的切分与编码，额外返回未压缩归一化原文及每个 chunk 字符到原文的精确偏移，
+     * 供 `gender.int8.onnx` 读取包含完整引号内容与跨 chunk 连续上下文的窗口。
+     */
+    fun packChapterChunksWithOrigin(rawChapterText: String): Pair<String, List<EncodedChunkWithOrigin>> {
+        val (normalized, compressed, compressedToRawStart) = compressQuotesWithMap(rawChapterText)
+        if (compressed.isBlank()) return normalized to emptyList()
+        data class SegWithOffset(val text: String, val compressedStart: Int)
+        val segments = ArrayList<SegWithOffset>()
+        var lineStart = 0
+        while (lineStart <= compressed.length) {
+            val nl = compressed.indexOf('\n', lineStart)
+            val lineEnd = if (nl >= 0) nl else compressed.length
+            var trimStart = lineStart
+            while (trimStart < lineEnd && compressed[trimStart].isWhitespace()) trimStart++
+            var trimEnd = lineEnd
+            while (trimEnd > trimStart && compressed[trimEnd - 1].isWhitespace()) trimEnd--
+            if (trimEnd > trimStart) {
+                val trimmed = compressed.substring(trimStart, trimEnd)
+                val tokCount = wordPiece.tokenizeWithOffsets(trimmed).size
+                if (tokCount <= MAX_BODY_TOKENS) {
+                    segments.add(SegWithOffset(trimmed, trimStart))
+                } else {
+                    val parts = SENTENCE_BOUNDARY_REGEX.split(trimmed)
+                    val buf = StringBuilder()
+                    var bufTokens = 0
+                    var bufCompressedStart = -1
+                    var partOffset = 0
+                    for (part in parts) {
+                        val partCompressedStart = trimStart + partOffset
+                        partOffset += part.length
+                        if (part.isEmpty()) continue
+                        val partTokens = wordPiece.tokenizeWithOffsets(part)
+                        val pTokens = partTokens.size
+                        if (pTokens > MAX_BODY_TOKENS) {
+                            if (buf.isNotEmpty()) {
+                                segments.add(SegWithOffset(buf.toString(), bufCompressedStart))
+                                buf.setLength(0)
+                                bufTokens = 0
+                                bufCompressedStart = -1
                             }
-                            idx = end
+                            // 按 token 边界切分，严禁拿 MAX_BODY_TOKENS 当字符数切 substring 丢尾
+                            var idx = 0
+                            while (idx < partTokens.size) {
+                                val end = minOf(partTokens.size, idx + MAX_BODY_TOKENS)
+                                val cs = partTokens[idx].charStart
+                                val ce = partTokens[end - 1].charEnd
+                                if (cs >= 0 && ce > cs && ce <= part.length) {
+                                    segments.add(SegWithOffset(part.substring(cs, ce), partCompressedStart + cs))
+                                }
+                                idx = end
+                            }
+                        } else if (bufTokens + pTokens > MAX_BODY_TOKENS && buf.isNotEmpty()) {
+                            segments.add(SegWithOffset(buf.toString(), bufCompressedStart))
+                            buf.setLength(0)
+                            buf.append(part)
+                            bufTokens = pTokens
+                            bufCompressedStart = partCompressedStart
+                        } else {
+                            if (buf.isEmpty()) bufCompressedStart = partCompressedStart
+                            buf.append(part)
+                            bufTokens += pTokens
                         }
-                    } else if (bufTokens + pTokens > MAX_BODY_TOKENS && buf.isNotEmpty()) {
-                        segments.add(buf.toString())
-                        buf.setLength(0)
-                        buf.append(part)
-                        bufTokens = pTokens
-                    } else {
-                        buf.append(part)
-                        bufTokens += pTokens
                     }
+                    if (buf.isNotEmpty()) segments.add(SegWithOffset(buf.toString(), bufCompressedStart))
                 }
-                if (buf.isNotEmpty()) segments.add(buf.toString())
             }
+            if (nl < 0) break
+            lineStart = nl + 1
         }
 
-        val chunks = ArrayList<EncodedChunk>()
+        val chunks = ArrayList<EncodedChunkWithOrigin>()
         val curText = StringBuilder()
+        val curRawStarts = ArrayList<Int>()
+        val curRawEnds = ArrayList<Int>()
         var curTokens = 0
+        fun flushChunk() {
+            if (curText.isEmpty()) return
+            val chunk = encodeChunk(curText.toString())
+            chunks.add(
+                EncodedChunkWithOrigin(
+                    chunk = chunk,
+                    rawCharStarts = curRawStarts.toIntArray(),
+                    rawCharEnds = curRawEnds.toIntArray(),
+                )
+            )
+            curText.setLength(0)
+            curRawStarts.clear()
+            curRawEnds.clear()
+            curTokens = 0
+        }
         for (seg in segments) {
-            val segTokens = wordPiece.tokenizeWithOffsets(seg).size
+            val segTokens = wordPiece.tokenizeWithOffsets(seg.text).size
             if (segTokens == 0) continue
             if (curText.isNotEmpty() && curTokens + segTokens > MAX_BODY_TOKENS) {
-                chunks.add(encodeChunk(curText.toString()))
-                curText.setLength(0)
-                curTokens = 0
+                flushChunk()
             }
-            if (curText.isNotEmpty()) curText.append('\n')
-            curText.append(seg)
+            if (curText.isNotEmpty()) {
+                curText.append('\n')
+                curRawStarts.add(-1)
+                curRawEnds.add(-1)
+            }
+            curText.append(seg.text)
+            for (k in seg.text.indices) {
+                val cIdx = seg.compressedStart + k
+                val rStart = compressedToRawStart.getOrElse(cIdx) { -1 }
+                curRawStarts.add(rStart)
+                curRawEnds.add(if (rStart >= 0) rStart + 1 else -1)
+            }
             curTokens += segTokens
         }
-        if (curText.isNotEmpty()) {
-            chunks.add(encodeChunk(curText.toString()))
-        }
-        return chunks
+        flushChunk()
+        return normalized to chunks
     }
 }
