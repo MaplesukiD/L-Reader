@@ -603,23 +603,12 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     private fun characterTableFile(bid: String): File? {
         val r = repo ?: return null
         if (bid.isBlank()) return null
-        return File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_V5_NAME)
+        return File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
     }
 
-    internal fun isM1NerReady(): Boolean = tts?.isM1NerReady() == true
+    internal fun isRoleModelsReady(): Boolean = tts?.isRoleModelsReady() == true
 
-    internal fun isStage1V2Ready(): Boolean = tts?.isStage1V2Ready() == true
-
-    internal fun isStage1V2Enabled(): Boolean = tts?.isStage1V2Enabled() == true
-
-    internal fun setStage1V2Enabled(enabled: Boolean) {
-        scope.launch {
-            scheduler.quiesce()
-            tts?.setStage1V2Enabled(enabled)
-        }
-    }
-
-    /** 读取指定书维护的角色性别表（优先从 v5 JSON 恢复；无则自动无损迁移旧 v4 TSV 手动项与屏蔽项） */
+    /** 读取指定书维护的单一干净角色表 JSON */
     internal suspend fun loadBookCharacters(bid: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
@@ -629,14 +618,14 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                 if (it.bookId == bid && it.active) it
                 else CharacterScanProgress(
                     bookId = bid,
-                    scannedChapters = t.m1ScannedChapterCount(bid),
-                    usingM1 = t.isM1NerReady(),
+                    scannedChapters = t.nerScannedChapterCount(bid),
+                    usingM1 = t.isRoleModelsReady(),
                 )
             }
             t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
         }
 
-    /** 快速滑窗扫描本书（前 10 章 + 当前章 ±15 章；有 M1 用 M1，无则退回规则引擎），保留手动项与别名 */
+    /** 快速滑窗扫描本书（前 10 章 + 当前章 ±15 章；有角色识别模型用三模型，无则退回规则引擎），保留手动项与别名 */
     internal suspend fun scanBookCharacters(
         bid: String,
         focusChapter: Int = -1,
@@ -658,7 +647,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                         indices.add(idx)
                     }
                 }
-                if (t.isM1NerReady()) {
+                if (t.isRoleModelsReady()) {
                     val todo = ArrayList<Pair<Int, String>>(indices.size)
                     for (ci in indices) {
                         val content = runCatching { r.readChapter(bid, ci)?.content }.getOrNull()
@@ -669,16 +658,16 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                         active = true,
                         done = 0,
                         total = todo.size,
-                        scannedChapters = t.m1ScannedChapterCount(bid),
+                        scannedChapters = t.nerScannedChapterCount(bid),
                         usingM1 = true,
                     )
                     try {
-                        t.scanChaptersWithM1(
+                        t.scanChaptersWithModels(
                             bookId = bid,
                             chapters = todo,
                             onProgress = { d, tot ->
                                 _charScanProgress.update {
-                                    it.copy(done = d, total = tot, scannedChapters = t.m1ScannedChapterCount(bid))
+                                    it.copy(done = d, total = tot, scannedChapters = t.nerScannedChapterCount(bid))
                                 }
                             },
                         )
@@ -689,7 +678,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                             active = false,
                             done = todo.size,
                             total = count,
-                            scannedChapters = t.m1ScannedChapterCount(bid),
+                            scannedChapters = t.nerScannedChapterCount(bid),
                             usingM1 = true,
                         )
                     }
@@ -729,8 +718,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             val meta = _book.value?.takeIf { it.id == bid } ?: r.readMeta(bid)
             val count = meta?.chapters?.size ?: 0
             if (count <= 0) return@launch
-            val usingM1 = t.isM1NerReady()
-            val pending = (0 until count).filter { !usingM1 || !t.isM1ChapterScanned(bid, it) }
+            val usingModels = t.isRoleModelsReady()
+            val pending = (0 until count).filter { !usingModels || !t.isNerChapterScanned(bid, it) }
             val alreadyDone = count - pending.size
             _charScanProgress.value = CharacterScanProgress(
                 bookId = bid,
@@ -738,8 +727,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                 paused = false,
                 done = alreadyDone,
                 total = count,
-                scannedChapters = t.m1ScannedChapterCount(bid),
-                usingM1 = usingM1,
+                scannedChapters = t.nerScannedChapterCount(bid),
+                usingM1 = usingModels,
             )
             var processed = alreadyDone
             val batchSize = 50
@@ -750,9 +739,9 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                     val content = runCatching { r.readChapter(bid, ci)?.content }.getOrNull()
                     if (!content.isNullOrBlank()) pairs.add(ci to content)
                 }
-                if (usingM1) {
+                if (usingModels) {
                     val batchStart = processed
-                    t.scanChaptersWithM1(
+                    t.scanChaptersWithModels(
                         bookId = bid,
                         chapters = pairs,
                         onProgress = { d, _ ->
@@ -760,7 +749,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                                 it.copy(
                                     done = (batchStart + d).coerceAtMost(count),
                                     total = count,
-                                    scannedChapters = t.m1ScannedChapterCount(bid),
+                                    scannedChapters = t.nerScannedChapterCount(bid),
                                 )
                             }
                         },
@@ -781,8 +770,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                 paused = fullScanPauseRequested,
                 done = processed,
                 total = count,
-                scannedChapters = t.m1ScannedChapterCount(bid),
-                usingM1 = usingM1,
+                scannedChapters = t.nerScannedChapterCount(bid),
+                usingM1 = usingModels,
             )
         }
     }

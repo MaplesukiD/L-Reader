@@ -264,10 +264,7 @@ class HearBookViewModel(
     fun onAudioOptionChanged() = HearBookSession.onAudioOptionChanged()
     fun onDialogClassifierChanged() = HearBookSession.onDialogClassifierChanged()
     internal val charScanProgress = HearBookSession.charScanProgress
-    internal fun isM1NerReady(): Boolean = HearBookSession.isM1NerReady()
-    internal fun isStage1V2Ready(): Boolean = HearBookSession.isStage1V2Ready()
-    internal fun isStage1V2Enabled(): Boolean = HearBookSession.isStage1V2Enabled()
-    internal fun setStage1V2Enabled(enabled: Boolean) = HearBookSession.setStage1V2Enabled(enabled)
+    internal fun isRoleModelsReady(): Boolean = HearBookSession.isRoleModelsReady()
     internal suspend fun loadBookCharacters(bookId: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> =
         HearBookSession.loadBookCharacters(bookId, includeUnspoken)
     internal suspend fun scanBookCharacters(

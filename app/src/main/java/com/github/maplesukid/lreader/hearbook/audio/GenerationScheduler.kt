@@ -486,16 +486,16 @@ class GenerationScheduler(
             }
 
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
-            if (t.needsBookCharacterWarmup(bid) || (t.isM1NerReady() && !t.isM1ChapterScanned(bid, ch))) {
-                val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_V5_NAME)
+            if (t.needsBookCharacterWarmup(bid) || (t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch))) {
+                val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
                 val cacheHit = t.loadBookCharacterCache(bid, cacheFile)
-                if (cacheHit && !(t.isM1NerReady() && !t.isM1ChapterScanned(bid, ch))) {
+                if (cacheHit && !(t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch))) {
                     val chars = t.listBookCharacters(bid)
                     val femCnt = chars.count { it.gender == CharacterGender.FEMALE }
                     val manCnt = chars.count { it.gender == CharacterGender.MALE }
                     val unkCnt = chars.count { it.gender == CharacterGender.UNKNOWN }
                     val manualCnt = chars.count { it.isManual }
-                    HearBookLog.info("角色", "载入角色表 v5：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 待确认 $unkCnt / 手动 $manualCnt，M1已扫 ${t.m1ScannedChapterCount(bid)} 章）")
+                    HearBookLog.info("角色", "载入角色表：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 待确认 $unkCnt / 手动 $manualCnt，已分析 ${t.nerScannedChapterCount(bid)} 章）")
                 } else if (warmupLaunchedBooks.add("$bid#$ch")) {
                     val count = deps.chapterCount
                     val curContent = chapter.content
@@ -505,10 +505,10 @@ class GenerationScheduler(
                             val indices = LinkedHashSet<Int>(42)
                             for (idx in 0 until minOf(count, 10)) indices.add(idx)
                             for (idx in (ch - 15).coerceAtLeast(0)..minOf(ch + 15, count - 1)) indices.add(idx)
-                            if (t.isM1NerReady()) {
+                            if (t.isRoleModelsReady()) {
                                 val todo = ArrayList<Pair<Int, String>>(indices.size)
                                 for (idx in indices) {
-                                    if (t.isM1ChapterScanned(bid, idx)) continue
+                                    if (t.isNerChapterScanned(bid, idx)) continue
                                     val content = if (idx == ch) {
                                         curContent
                                     } else {
@@ -518,7 +518,7 @@ class GenerationScheduler(
                                 }
                                 if (todo.isNotEmpty()) {
                                     runCatching {
-                                        t.scanChaptersWithM1(bid, todo)
+                                        t.scanChaptersWithModels(bid, todo)
                                         t.saveBookCharacterCache(bid, cacheFile)
                                     }
                                 }

@@ -2,6 +2,7 @@ package com.github.maplesukid.lreader.hearbook.audio
 
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
 import java.io.File
+import kotlin.math.abs
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -39,26 +40,28 @@ internal data class BookCharacterEntry(
     val aliases: List<String> = emptyList(),
     val source: String = "rule",
     val hasConflict: Boolean = false,
+    val kind: String = "PER",
 )
 
 /**
- * 通用无监督整书级角色性别聚合表（表方案 B*，跨书通用，不含任何特定书名/人名先验）：
+ * 整书级三态角色性别表（单一干净 JSON 持久化，无旧版本迁移包袱）：
  *
- * 按书号 (`bookId`) 增量累积各章节的高精确率语法证据：
- * 1. 显式性别称谓/同位语（无跨逗号误捕）；
- * 2. 严格紧邻下一分句主语位 `她/他` 绑定（排除介词/及物动词宾语位）；
- * 3. 主语绑定高纯度女性外貌/服饰描写词（排除所有格与视觉/接触动词前缀）；
- * 4. 引号内强性别自称绑定显式说话人；
- * 5. 宾语呼语线索（`对/向/看着 Y …道：“…姑娘/师姐/仙子，”` 把女性票记给宾语 Y）。
- *
- * 判定优先级：`屏蔽删除 > 手动更正 > 自动票数（方案 B*）`。
- * 方案 B*：仅当 `maleVotes == 0 && strongFemaleVotes >= 1`
- * 或 `totalFemaleVotes >= 2 && femaleRatio >= 0.85` 时才判为 [DialogRole.FEMALE]，
- * 其余安全回退 [DialogRole.MALE]。
+ * 1. 模型就绪时：结合 `ner.int8.onnx`（5 类 `PER`/`ROLE`）、`gender.int8.onnx`（marker 条件校准聚合）
+ *    与 `speaker.int8.onnx`（高置信说话人计数）建表，并辅以保守称谓/自称先验救援 `UNKNOWN`；
+ * 2. 模型未下载时：自动退回内置语法规则证据（显式称谓/自称/呼语/严格主语位代词）；
+ * 3. 判定优先级：`屏蔽删除 > 手动更正 > gender 模型聚合 > 保守先验/无冲突规则证据 > UNKNOWN（播放保守回退男声）`。
  */
-internal class BookCharacterGenderStore(
-    private val strictV5Gender: Boolean = false,
-) {
+internal class BookCharacterGenderStore {
+
+    internal data class GenderEvidence(
+        var scoreSum: Float = 0f,
+        var effSum: Float = 0f,
+        var count: Int = 0,
+        var priorDeltaSum: Float = 0f,
+    ) {
+        fun resolvedModelGender(): CharacterGender =
+            GenderScorer.decideGender(scoreSum = scoreSum, effSum = effSum, minEff = 0f)
+    }
 
     internal data class GenderVotes(
         var strongFemale: Int = 0,
@@ -69,24 +72,11 @@ internal class BookCharacterGenderStore(
         var pronounFemale: Int = 0,
         var pronounMale: Int = 0,
     ) {
-        val totalFemale: Int get() = strongFemale + weakFemale
-
-        fun resolvedRole(): DialogRole? {
-            val f = totalFemale
-            val m = strongMale
-            if (f == 0 && m == 0) return null
-            if (m == 0 && strongFemale >= 1) return DialogRole.FEMALE
-            if (f >= 2 && f.toFloat() / (f + m).toFloat() >= FEMALE_RATIO_THRESHOLD) {
-                return DialogRole.FEMALE
-            }
-            return DialogRole.MALE
-        }
-
         /**
-         * v5 严格防冲突口径（仅认铁证，绝不从模糊外貌描写猜男女）：
+         * 严格三态防冲突口径（仅认铁证，正反证据冲突一律诚实标 UNKNOWN）：
          * - 显式无歧义称谓 / 自称 / 呼语 >= 1 且零反向证据 → FEMALE / MALE；
          * - 严格主语位代词（她/他） >= 2 且零反向证据 → FEMALE / MALE；
-         * - 正反证据同时出现（冲突）→ 一律诚实降回 UNKNOWN。
+         * - 否则 → UNKNOWN。
          */
         fun resolvedGenderStrict(): CharacterGender {
             val f = titleFemale + pronounFemale
@@ -102,7 +92,8 @@ internal class BookCharacterGenderStore(
         fun hasConflict(): Boolean = (titleFemale + pronounFemale) > 0 && (titleMale + pronounMale) > 0
     }
 
-    internal data class M1EntityRecord(
+    internal data class NerEntityRecord(
+        var kind: String = "PER",
         var maxAvgProb: Float = 0f,
         var mentionCount: Int = 0,
         val chapters: MutableSet<Int> = HashSet(),
@@ -110,8 +101,9 @@ internal class BookCharacterGenderStore(
 
     private class BookEntry {
         val scannedChapters = HashSet<String>()
-        val m1ScannedChapters = HashSet<Int>()
-        val m1Entities = HashMap<String, M1EntityRecord>()
+        val nerScannedChapters = HashSet<Int>()
+        val nerEntities = HashMap<String, NerEntityRecord>()
+        val genderEvidence = HashMap<String, GenderEvidence>()
         val regexSpeakerCounts = HashMap<String, Int>()
         val onnxSpeakerCounts = HashMap<String, Int>()
         val explicitlyNamed = HashSet<String>()
@@ -120,7 +112,6 @@ internal class BookCharacterGenderStore(
         val ignoredNames = HashSet<String>()
         val manualAliases = HashMap<String, String>() // alias -> canonical
         val cannotLink = HashSet<String>() // normalized "a\u0000b"
-        var nerModelVersion: String = ""
         var warmedUp: Boolean = false
         var loadedFromDisk: Boolean = false
         var resolvedCache: Map<String, DialogRole>? = null
@@ -154,68 +145,46 @@ internal class BookCharacterGenderStore(
         val source: String,
     )
 
-    fun hasM1Data(bookId: String): Boolean =
-        synchronized(lock) { books[bookId]?.m1ScannedChapters?.isNotEmpty() == true }
+    fun hasNerData(bookId: String): Boolean =
+        synchronized(lock) { books[bookId]?.nerScannedChapters?.isNotEmpty() == true }
 
-    fun m1ScannedChapterCount(bookId: String): Int =
-        synchronized(lock) { books[bookId]?.m1ScannedChapters?.size ?: 0 }
+    fun nerScannedChapterCount(bookId: String): Int =
+        synchronized(lock) { books[bookId]?.nerScannedChapters?.size ?: 0 }
 
-    fun isM1ChapterScanned(bookId: String, chapterIndex: Int): Boolean =
-        synchronized(lock) { books[bookId]?.m1ScannedChapters?.contains(chapterIndex) == true }
+    fun isNerChapterScanned(bookId: String, chapterIndex: Int): Boolean =
+        synchronized(lock) { books[bookId]?.nerScannedChapters?.contains(chapterIndex) == true }
 
-    /** 从磁盘缓存加载整书角色性别表（.json 走 v5 并自动无损迁移同目录旧 v4 .tsv 手动项与屏蔽项） */
+    /** 从磁盘加载单一干净角色表 JSON（无旧版本格式兼容/迁移包袱） */
     fun loadFromFile(bookId: String, file: File): Boolean {
         if (bookId.isBlank()) return false
         synchronized(lock) {
             val existing = books[bookId]
             if (existing != null && existing.loadedFromDisk) return existing.warmedUp
         }
-        if (file.name.endsWith(".json", ignoreCase = true)) {
-            if (file.isFile) {
-                val ok = loadFromJsonV5(bookId, file)
-                if (ok) return true
-                // 即使 json 未 warmedUp，已存在且加载成功就不再重复读旧 tsv
-                synchronized(lock) {
-                    if (books[bookId]?.loadedFromDisk == true) return false
-                }
-            }
-            // 无 v5 json 时尝试单向无损迁移同目录旧 v4 tsv（仅保留手动更正与屏蔽项，丢弃旧脏票数）
-            val legacyTsv = file.parentFile?.let { File(it, CACHE_FILE_NAME) }
-            if (legacyTsv != null && legacyTsv.isFile) {
-                loadLegacyTsv(bookId, legacyTsv, overridesAndIgnoredOnly = true)
-            }
-            return false
-        }
         if (!file.isFile) return false
-        return loadLegacyTsv(bookId, file, overridesAndIgnoredOnly = false)
-    }
-
-    private fun loadFromJsonV5(bookId: String, file: File): Boolean {
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)
             val root = JSON_CODEC.parseToJsonElement(raw).jsonObject
             val version = root["version"]?.jsonPrimitive?.intOrNull ?: return@runCatching false
-            if (version != V5_SCHEMA_VERSION && version != LEGACY_V5_MIXED_SCHEMA_VERSION) return@runCatching false
-            val isLegacyMixedV5 = version == LEGACY_V5_MIXED_SCHEMA_VERSION
-            val warmed = if (isLegacyMixedV5) false else (root["warmedUp"]?.jsonPrimitive?.booleanOrNull ?: false)
-            val nerVer = if (isLegacyMixedV5) "" else root["nerModelVersion"]?.jsonPrimitive?.content.orEmpty()
-            val scanned = if (isLegacyMixedV5) emptyList() else root["scannedChapters"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotEmpty) }.orEmpty()
-            val m1Scanned = if (isLegacyMixedV5) emptyList() else root["m1ScannedChapters"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
+            if (version != SCHEMA_VERSION) return@runCatching false
+            val warmed = root["warmedUp"]?.jsonPrimitive?.booleanOrNull ?: false
+            val scanned = root["scannedChapters"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotEmpty) }.orEmpty()
+            val nerScanned = root["nerScannedChapters"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
             val overridesObj = root["manualOverrides"]?.jsonObject
             val ignoredArr = root["ignoredNames"]?.jsonArray
             val cannotLinkArr = root["cannotLink"]?.jsonArray
             val manualAliasObj = root["manualAliases"]?.jsonObject
-            val m1Obj = if (isLegacyMixedV5) null else root["m1Entities"]?.jsonObject
-            val regexSpeakersObj = if (isLegacyMixedV5) null else root["regexSpeakerCounts"]?.jsonObject
-            val onnxSpeakersObj = if (isLegacyMixedV5) null else root["onnxSpeakerCounts"]?.jsonObject
-            val namedArr = if (isLegacyMixedV5) null else root["explicitlyNamed"]?.jsonArray
-            val votesObj = if (isLegacyMixedV5) null else root["votes"]?.jsonObject
+            val nerObj = root["nerEntities"]?.jsonObject
+            val genderObj = root["genderEvidence"]?.jsonObject
+            val regexSpeakersObj = root["regexSpeakerCounts"]?.jsonObject
+            val onnxSpeakersObj = root["onnxSpeakerCounts"]?.jsonObject
+            val namedArr = root["explicitlyNamed"]?.jsonArray
+            val votesObj = root["votes"]?.jsonObject
 
             synchronized(lock) {
                 val entry = getOrCreateBookLocked(bookId)
                 entry.scannedChapters.addAll(scanned)
-                entry.m1ScannedChapters.addAll(m1Scanned)
-                if (nerVer.isNotEmpty()) entry.nerModelVersion = nerVer
+                entry.nerScannedChapters.addAll(nerScanned)
                 ignoredArr?.forEach { el ->
                     val name = sanitizeName(el.jsonPrimitive.content)
                     if (name.isNotEmpty()) entry.ignoredNames.add(name)
@@ -248,17 +217,29 @@ internal class BookCharacterGenderStore(
                         entry.manualAliases[alias] = canon
                     }
                 }
-                m1Obj?.forEach { (nameRaw, el) ->
+                nerObj?.forEach { (nameRaw, el) ->
                     val name = sanitizeName(nameRaw)
                     if (name.isEmpty() || name in entry.ignoredNames) return@forEach
                     val o = el.jsonObject
+                    val kind = o["kind"]?.jsonPrimitive?.content?.takeIf { it == "PER" || it == "ROLE" } ?: "PER"
                     val maxProb = o["maxAvgProb"]?.jsonPrimitive?.floatOrNull ?: 0f
                     val cnt = o["mentionCount"]?.jsonPrimitive?.intOrNull ?: 1
                     val chs = o["chapters"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
-                    val rec = entry.m1Entities.getOrPut(name) { M1EntityRecord() }
+                    val rec = entry.nerEntities.getOrPut(name) { NerEntityRecord(kind = kind) }
+                    if (rec.kind != "PER" && kind == "PER") rec.kind = "PER"
                     rec.maxAvgProb = maxOf(rec.maxAvgProb, maxProb)
                     rec.mentionCount = maxOf(rec.mentionCount, cnt)
                     rec.chapters.addAll(chs)
+                }
+                genderObj?.forEach { (nameRaw, el) ->
+                    val name = sanitizeName(nameRaw)
+                    if (name.isEmpty() || name in entry.ignoredNames) return@forEach
+                    val o = el.jsonObject
+                    val ev = entry.genderEvidence.getOrPut(name) { GenderEvidence() }
+                    ev.scoreSum = o["score"]?.jsonPrimitive?.floatOrNull ?: 0f
+                    ev.effSum = o["eff"]?.jsonPrimitive?.floatOrNull ?: 0f
+                    ev.count = o["count"]?.jsonPrimitive?.intOrNull ?: 0
+                    ev.priorDeltaSum = o["prior"]?.jsonPrimitive?.floatOrNull ?: 0f
                 }
                 regexSpeakersObj?.forEach { (nameRaw, el) ->
                     val name = sanitizeName(nameRaw)
@@ -299,131 +280,10 @@ internal class BookCharacterGenderStore(
         }.getOrDefault(false)
     }
 
-    private fun loadLegacyTsv(bookId: String, file: File, overridesAndIgnoredOnly: Boolean): Boolean {
-        return runCatching {
-            val lines = file.readLines(Charsets.UTF_8)
-            if (lines.isEmpty()) return@runCatching false
-            val header = lines[0]
-            val isV4 = header == CACHE_HEADER
-            val isLegacy = header == LEGACY_V2_HEADER || header == LEGACY_V3_HEADER
-            if (!isV4 && !isLegacy) return@runCatching false
-            var warmed = false
-            val scanned = HashSet<String>()
-            val loadedSpeakers = HashMap<String, Int>()
-            val loadedNamed = HashSet<String>()
-            val loadedVotes = HashMap<String, GenderVotes>()
-            val loadedOverrides = HashMap<String, DialogRole>()
-            val loadedIgnored = HashSet<String>()
-            for (i in 1 until lines.size) {
-                val line = lines[i]
-                when {
-                    line.startsWith("#warmedUp=") -> if (!overridesAndIgnoredOnly && isV4) {
-                        warmed = line.removePrefix("#warmedUp=") == "1"
-                    }
-                    line.startsWith("#scanned=") -> if (!overridesAndIgnoredOnly && isV4) {
-                        val raw = line.removePrefix("#scanned=")
-                        if (raw.isNotEmpty()) raw.split(',').filterTo(scanned) { it.isNotEmpty() }
-                    }
-                    line.startsWith("#speaker=") -> if (!overridesAndIgnoredOnly && isV4) {
-                        val parts = line.removePrefix("#speaker=").split('\t')
-                        if (parts.size == 2) {
-                            val name = sanitizeName(parts[0])
-                            val cnt = parts[1].toIntOrNull() ?: 0
-                            if (name.isNotEmpty() && cnt > 0 && isPlausibleName(name)) {
-                                loadedSpeakers[name] = cnt
-                            }
-                        }
-                    }
-                    line.startsWith("#named=") -> if (!overridesAndIgnoredOnly && isV4) {
-                        val name = sanitizeName(line.removePrefix("#named="))
-                        if (name.isNotEmpty() && isPlausibleName(name)) loadedNamed.add(name)
-                    }
-                    line.startsWith("#override=") -> {
-                        val parts = line.removePrefix("#override=").split('\t')
-                        if (parts.size == 2) {
-                            val name = sanitizeName(parts[0])
-                            val role = when (parts[1]) {
-                                "F" -> DialogRole.FEMALE
-                                "M" -> DialogRole.MALE
-                                else -> null
-                            }
-                            if (name.isNotEmpty() && role != null) {
-                                loadedOverrides[name] = role
-                            }
-                        }
-                    }
-                    line.startsWith("#ignored=") -> {
-                        val name = sanitizeName(line.removePrefix("#ignored="))
-                        if (name.isNotEmpty()) loadedIgnored.add(name)
-                    }
-                    !overridesAndIgnoredOnly && isV4 && line.isNotEmpty() && !line.startsWith("#") -> {
-                        val parts = line.split('\t')
-                        if (parts.size == 4) {
-                            val name = sanitizeName(parts[0])
-                            val sf = parts[1].toIntOrNull() ?: continue
-                            val wf = parts[2].toIntOrNull() ?: continue
-                            val sm = parts[3].toIntOrNull() ?: continue
-                            if (name.isNotEmpty() && isPlausibleName(name)) {
-                                loadedVotes[name] = GenderVotes(sf, wf, sm, pronounFemale = sf, pronounMale = sm)
-                            }
-                        }
-                    }
-                }
-            }
-            synchronized(lock) {
-                val entry = getOrCreateBookLocked(bookId)
-                entry.scannedChapters.addAll(scanned)
-                for ((name, cnt) in loadedSpeakers) {
-                    if (name in entry.ignoredNames) continue
-                    entry.regexSpeakerCounts[name] = maxOf(entry.regexSpeakerCounts[name] ?: 0, cnt)
-                }
-                for (name in loadedNamed) {
-                    if (name !in entry.ignoredNames) entry.explicitlyNamed.add(name)
-                }
-                for ((name, v) in loadedVotes) {
-                    if (name in entry.ignoredNames) continue
-                    val cur = entry.votes[name]
-                    if (cur == null) {
-                        entry.votes[name] = v
-                    } else {
-                        cur.strongFemale = maxOf(cur.strongFemale, v.strongFemale)
-                        cur.weakFemale = maxOf(cur.weakFemale, v.weakFemale)
-                        cur.strongMale = maxOf(cur.strongMale, v.strongMale)
-                        cur.pronounFemale = maxOf(cur.pronounFemale, v.pronounFemale)
-                        cur.pronounMale = maxOf(cur.pronounMale, v.pronounMale)
-                    }
-                }
-                for (name in loadedIgnored) {
-                    if (name !in entry.manualOverrides) {
-                        entry.ignoredNames.add(name)
-                        entry.votes.remove(name)
-                        entry.regexSpeakerCounts.remove(name)
-                        entry.onnxSpeakerCounts.remove(name)
-                        entry.explicitlyNamed.remove(name)
-                        entry.m1Entities.remove(name)
-                    }
-                }
-                for ((name, role) in loadedOverrides) {
-                    if (name !in entry.manualOverrides && name !in entry.ignoredNames) {
-                        entry.manualOverrides[name] = role
-                    }
-                }
-                if (warmed) entry.warmedUp = true
-                entry.loadedFromDisk = true
-                entry.invalidateCache()
-            }
-            warmed
-        }.getOrDefault(false)
-    }
-
-    /** 将整书角色性别表原子落盘（.json 走 v5 JSON 格式，.tsv 兼容旧单测） */
+    /** 将整书角色表原子落盘为单一干净 JSON */
     fun saveToFile(bookId: String, file: File) {
         if (bookId.isBlank()) return
-        val content = if (file.name.endsWith(".json", ignoreCase = true)) {
-            serializeJsonV5(bookId) ?: return
-        } else {
-            serializeLegacyTsv(bookId) ?: return
-        }
+        val content = serializeJson(bookId) ?: return
         runCatching {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, "${file.name}.tmp")
@@ -435,14 +295,13 @@ internal class BookCharacterGenderStore(
         }
     }
 
-    private fun serializeJsonV5(bookId: String): String? = synchronized(lock) {
+    private fun serializeJson(bookId: String): String? = synchronized(lock) {
         val entry = books[bookId] ?: return null
         val obj = buildJsonObject {
-            put("version", V5_SCHEMA_VERSION)
+            put("version", SCHEMA_VERSION)
             put("warmedUp", entry.warmedUp)
-            put("nerModelVersion", entry.nerModelVersion)
             put("scannedChapters", buildJsonArray { entry.scannedChapters.sorted().forEach { add(JsonPrimitive(it)) } })
-            put("m1ScannedChapters", buildJsonArray { entry.m1ScannedChapters.sorted().forEach { add(JsonPrimitive(it)) } })
+            put("nerScannedChapters", buildJsonArray { entry.nerScannedChapters.sorted().forEach { add(JsonPrimitive(it)) } })
             put(
                 "manualOverrides",
                 buildJsonObject {
@@ -467,22 +326,38 @@ internal class BookCharacterGenderStore(
             put(
                 "manualAliases",
                 buildJsonObject {
-                    entry.manualAliases.entries.sortedBy { it.key }.forEach { (a, c) ->
-                        put(a, c)
-                    }
+                    entry.manualAliases.entries.sortedBy { it.key }.forEach { (a, c) -> put(a, c) }
                 }
             )
             put(
-                "m1Entities",
+                "nerEntities",
                 buildJsonObject {
-                    entry.m1Entities.entries.sortedBy { it.key }.forEach { (name, rec) ->
+                    entry.nerEntities.entries.sortedBy { it.key }.forEach { (name, rec) ->
                         if (name in entry.ignoredNames) return@forEach
                         put(
                             name,
                             buildJsonObject {
+                                put("kind", rec.kind)
                                 put("maxAvgProb", rec.maxAvgProb)
                                 put("mentionCount", rec.mentionCount)
                                 put("chapters", buildJsonArray { rec.chapters.sorted().forEach { add(JsonPrimitive(it)) } })
+                            }
+                        )
+                    }
+                }
+            )
+            put(
+                "genderEvidence",
+                buildJsonObject {
+                    entry.genderEvidence.entries.sortedBy { it.key }.forEach { (name, ev) ->
+                        if (name in entry.ignoredNames) return@forEach
+                        put(
+                            name,
+                            buildJsonObject {
+                                put("score", ev.scoreSum)
+                                put("eff", ev.effSum)
+                                put("count", ev.count)
+                                put("prior", ev.priorDeltaSum)
                             }
                         )
                     }
@@ -534,44 +409,6 @@ internal class BookCharacterGenderStore(
         obj.toString()
     }
 
-    private fun serializeLegacyTsv(bookId: String): String? = synchronized(lock) {
-        val entry = books[bookId] ?: return null
-        val sb = StringBuilder(entry.votes.size * 24 + entry.regexSpeakerCounts.size * 16 + entry.onnxSpeakerCounts.size * 16 + entry.manualOverrides.size * 24 + 128)
-        sb.append(CACHE_HEADER).append('\n')
-        sb.append("#warmedUp=").append(if (entry.warmedUp) "1" else "0").append('\n')
-        sb.append("#scanned=").append(entry.scannedChapters.joinToString(",")).append('\n')
-        for ((name, role) in entry.manualOverrides.entries.sortedBy { it.key }) {
-            val clean = sanitizeName(name)
-            if (clean.isEmpty()) continue
-            val code = if (role == DialogRole.FEMALE) "F" else "M"
-            sb.append("#override=").append(clean).append('\t').append(code).append('\n')
-        }
-        for (name in entry.ignoredNames.sorted()) {
-            val clean = sanitizeName(name)
-            if (clean.isNotEmpty()) sb.append("#ignored=").append(clean).append('\n')
-        }
-        for ((name, cnt) in entry.regexSpeakerCounts.entries.sortedBy { it.key }) {
-            if (name in entry.ignoredNames || cnt <= 0) continue
-            val clean = sanitizeName(name)
-            if (clean.isNotEmpty()) sb.append("#speaker=").append(clean).append('\t').append(cnt).append('\n')
-        }
-        for (name in entry.explicitlyNamed.sorted()) {
-            if (name in entry.ignoredNames) continue
-            val clean = sanitizeName(name)
-            if (clean.isNotEmpty()) sb.append("#named=").append(clean).append('\n')
-        }
-        for ((k, v) in entry.votes) {
-            if (k in entry.ignoredNames) continue
-            val clean = sanitizeName(k)
-            if (clean.isEmpty()) continue
-            sb.append(clean).append('\t')
-                .append(v.strongFemale).append('\t')
-                .append(v.weakFemale).append('\t')
-                .append(v.strongMale).append('\n')
-        }
-        sb.toString()
-    }
-
     fun ingestChapter(bookId: String, chapterKey: String, rawText: String) {
         if (bookId.isBlank() || rawText.isBlank()) return
         synchronized(lock) {
@@ -596,25 +433,24 @@ internal class BookCharacterGenderStore(
     }
 
     /**
-     * 收录单章 M1 BIO NER 抽取的候选人名（彻底不走 COMMON_SURNAMES 姓氏白名单）
-     * 以及同句共现的禁并实体对 [cannotLinkPairs]。
+     * 收录单章 5 类 NER 抽取的实体（`PER` / `ROLE`，不依赖姓氏白名单）及同句共现的禁并实体对 [cannotLinkPairs]。
      */
-    fun recordM1ChapterEntities(
+    fun recordNerChapterEntities(
         bookId: String,
         chapterIndex: Int,
         entities: List<NerChunkTokenizer.BioSpan>,
         cannotLinkPairs: List<Pair<String, String>> = emptyList(),
-        modelVersion: String = M1_MODEL_VERSION,
     ) {
         if (bookId.isBlank()) return
         synchronized(lock) {
             val entry = getOrCreateBookLocked(bookId)
-            entry.nerModelVersion = modelVersion
-            entry.m1ScannedChapters.add(chapterIndex)
+            entry.nerScannedChapters.add(chapterIndex)
             for (span in entities) {
-                val name = NerChunkTokenizer.cleanEntityName(span.text) ?: continue
+                val name = NerChunkTokenizer.cleanEntityName(span.text, span.kind) ?: continue
                 if (name in entry.ignoredNames) continue
-                val rec = entry.m1Entities.getOrPut(name) { M1EntityRecord() }
+                val kindStr = if (span.kind == NerChunkTokenizer.EntityKind.ROLE) "ROLE" else "PER"
+                val rec = entry.nerEntities.getOrPut(name) { NerEntityRecord(kind = kindStr) }
+                if (rec.kind != "PER" && kindStr == "PER") rec.kind = "PER"
                 if (span.avgProb > rec.maxAvgProb) rec.maxAvgProb = span.avgProb
                 rec.mentionCount++
                 rec.chapters.add(chapterIndex)
@@ -626,6 +462,31 @@ internal class BookCharacterGenderStore(
                     entry.cannotLink.add(cannotLinkKey(a, b))
                 }
             }
+            entry.invalidateCache()
+        }
+    }
+
+    /** 累积单条 `gender.int8.onnx` 校准证据与保守先验增量 */
+    fun recordGenderEvidence(
+        bookId: String,
+        rawName: String,
+        delta: GenderScorer.EvidenceDelta,
+        priorDelta: Float = 0f,
+    ) {
+        if (bookId.isBlank()) return
+        val name = sanitizeName(rawName)
+        if (name.isEmpty()) return
+        if (delta.skipped && priorDelta == 0f) return
+        synchronized(lock) {
+            val entry = getOrCreateBookLocked(bookId)
+            if (name in entry.ignoredNames) return
+            val ev = entry.genderEvidence.getOrPut(name) { GenderEvidence() }
+            if (!delta.skipped) {
+                ev.scoreSum += delta.scoreDelta
+                ev.effSum += delta.effWeight
+                ev.count++
+            }
+            ev.priorDeltaSum += priorDelta
             entry.invalidateCache()
         }
     }
@@ -681,7 +542,7 @@ internal class BookCharacterGenderStore(
         val span = sanitizeName(rawSpan)
         if (span.isEmpty() || span == "她" || span == "他") return null
 
-        val useWhitelistFree = synchronized(lock) { books[bookId]?.m1ScannedChapters?.isNotEmpty() == true }
+        val useWhitelistFree = synchronized(lock) { books[bookId]?.nerScannedChapters?.isNotEmpty() == true }
         var candidate: String? = null
         if (useWhitelistFree) {
             if (span.length in 2..3 && spanCharStart > 0 && spanCharStart <= contextText.length) {
@@ -690,14 +551,18 @@ internal class BookCharacterGenderStore(
                     val extended = "$prevCh$span"
                     synchronized(lock) {
                         val entry = books[bookId]
-                        if (entry != null && (extended in entry.m1Entities || extended in entry.manualOverrides)) {
+                        if (entry != null && (extended in entry.nerEntities || extended in entry.manualOverrides)) {
                             candidate = extended
                         }
                     }
                 }
             }
             if (candidate == null) {
-                candidate = NerChunkTokenizer.cleanEntityName(span)
+                val knownKind = synchronized(lock) {
+                    if (books[bookId]?.nerEntities?.get(span)?.kind == "ROLE") NerChunkTokenizer.EntityKind.ROLE
+                    else NerChunkTokenizer.EntityKind.PER
+                }
+                candidate = NerChunkTokenizer.cleanEntityName(span, knownKind)
             }
         } else {
             if (span.length in 2..3 && spanCharStart > 0 && spanCharStart <= contextText.length) {
@@ -769,7 +634,8 @@ internal class BookCharacterGenderStore(
             entry.regexSpeakerCounts.remove(name)
             entry.onnxSpeakerCounts.remove(name)
             entry.explicitlyNamed.remove(name)
-            entry.m1Entities.remove(name)
+            entry.nerEntities.remove(name)
+            entry.genderEvidence.remove(name)
             entry.manualAliases.remove(name)
             entry.manualAliases.entries.removeAll { it.value == name }
             entry.ignoredNames.add(name)
@@ -797,24 +663,90 @@ internal class BookCharacterGenderStore(
         return cur
     }
 
+    private fun resolveCombinedGenderLocked(
+        entry: BookEntry,
+        members: List<String>,
+        canonicalName: String,
+    ): Pair<CharacterGender, Boolean> {
+        var scoreSum = 0f
+        var effSum = 0f
+        var evCount = 0
+        var priorSum = 0f
+        var sf = 0
+        var wf = 0
+        var sm = 0
+        var tf = 0
+        var tm = 0
+        var pf = 0
+        var pm = 0
+        for (m in members) {
+            entry.genderEvidence[m]?.let { ev ->
+                scoreSum += ev.scoreSum
+                effSum += ev.effSum
+                evCount += ev.count
+                priorSum += ev.priorDeltaSum
+            }
+            entry.votes[m]?.let { v ->
+                sf += v.strongFemale
+                wf += v.weakFemale
+                sm += v.strongMale
+                tf += v.titleFemale
+                tm += v.titleMale
+                pf += v.pronounFemale
+                pm += v.pronounMale
+            }
+        }
+        val titleG = when (directTitleRole(canonicalName)) {
+            DialogRole.FEMALE -> {
+                tf++
+                CharacterGender.FEMALE
+            }
+            DialogRole.MALE -> {
+                tm++
+                CharacterGender.MALE
+            }
+            DialogRole.NARRATION, null -> CharacterGender.UNKNOWN
+        }
+        val aggVotes = GenderVotes(sf, wf, sm, tf, tm, pf, pm)
+        val hasRuleConflict = aggVotes.hasConflict()
+
+        // 1. 强显式无冲突身份称谓（如 临安公主/怀庆长公主/少女苏晚）：防止极少数弱模型证据翻盘
+        val hasUnambiguousTitle = (tf >= 1 && tm == 0) || (tm >= 1 && tf == 0)
+        if (!hasRuleConflict && hasUnambiguousTitle && evCount < 3 && abs(scoreSum) < 2.0f) {
+            return (if (tf > tm) CharacterGender.FEMALE else CharacterGender.MALE) to false
+        }
+
+        // 2. gender.int8.onnx 校准聚合优先（Round 2 fresh Female P=98.65%, R=81.11%, Male P=85.51%）
+        val modelGender = GenderScorer.decideGender(scoreSum = scoreSum, effSum = effSum, minEff = 0f)
+        if (modelGender != CharacterGender.UNKNOWN) {
+            return modelGender to false
+        }
+
+        // 3. 模型证据不足/UNKNOWN 时，先走严格无冲突规则证据（显式称谓/自称/呼语/双主语代词）
+        val ruleGender = aggVotes.resolvedGenderStrict()
+        if (ruleGender != CharacterGender.UNKNOWN) {
+            return ruleGender to false
+        }
+
+        // 4. 保守称谓/自称先验救援（仅在无反向规则冲突时生效，挽救如 初圣/丽娜/钟璃 类漏判）
+        if (!hasRuleConflict && abs(priorSum) >= 1f) {
+            val rescued = if (priorSum > 0f) CharacterGender.FEMALE else CharacterGender.MALE
+            return rescued to false
+        }
+
+        // 5. 名称自带唯一明确性别称谓后缀兜底
+        if (titleG != CharacterGender.UNKNOWN && !hasRuleConflict) {
+            return titleG to false
+        }
+
+        return CharacterGender.UNKNOWN to hasRuleConflict
+    }
+
     private fun resolvedGenderForRawLocked(entry: BookEntry, name: String): CharacterGender {
         entry.manualOverrides[name]?.let {
             return if (it == DialogRole.FEMALE) CharacterGender.FEMALE else CharacterGender.MALE
         }
-        val titleG = when (directTitleRole(name)) {
-            DialogRole.FEMALE -> CharacterGender.FEMALE
-            DialogRole.MALE -> CharacterGender.MALE
-            DialogRole.NARRATION, null -> CharacterGender.UNKNOWN
-        }
-        val v = entry.votes[name]
-        if (v != null) {
-            val f = v.titleFemale + v.pronounFemale + (if (titleG == CharacterGender.FEMALE) 1 else 0)
-            val m = v.titleMale + v.pronounMale + (if (titleG == CharacterGender.MALE) 1 else 0)
-            if (f > 0 && m > 0) return CharacterGender.UNKNOWN
-            val g = v.resolvedGenderStrict()
-            if (g != CharacterGender.UNKNOWN) return g
-        }
-        return titleG
+        return resolveCombinedGenderLocked(entry, listOf(name), name).first
     }
 
     private fun aliasCoreCandidate(alias: String, candidates: Set<String>): List<String> {
@@ -854,11 +786,11 @@ internal class BookCharacterGenderStore(
             if (root != a) result[a] = root
         }
         val pool = LinkedHashSet<String>()
-        val m1Active = entry.m1ScannedChapters.isNotEmpty()
+        val nerActive = entry.nerScannedChapters.isNotEmpty()
         pool.addAll(entry.manualOverrides.keys)
         pool.addAll(entry.onnxSpeakerCounts.keys)
-        pool.addAll(entry.m1Entities.keys)
-        if (!m1Active) {
+        pool.addAll(entry.nerEntities.keys)
+        if (!nerActive) {
             pool.addAll(entry.regexSpeakerCounts.keys)
             pool.addAll(entry.explicitlyNamed)
         }
@@ -875,8 +807,8 @@ internal class BookCharacterGenderStore(
                 val gB = resolvedGenderForRawLocked(entry, target)
                 if (gA != CharacterGender.UNKNOWN && gB != CharacterGender.UNKNOWN && gA != gB) continue
                 // 主名优先选更长且非昵称前缀的完整名
-                val nameScore = effectiveSpeakerCountLocked(entry, name) + (entry.m1Entities[name]?.mentionCount ?: 0)
-                val targetScore = effectiveSpeakerCountLocked(entry, target) + (entry.m1Entities[target]?.mentionCount ?: 0)
+                val nameScore = effectiveSpeakerCountLocked(entry, name) + (entry.nerEntities[name]?.mentionCount ?: 0)
+                val targetScore = effectiveSpeakerCountLocked(entry, target) + (entry.nerEntities[target]?.mentionCount ?: 0)
                 val targetIsFull = target.length >= name.length && target[0] !in NICKNAME_PREFIXES
                 if (targetIsFull || targetScore >= nameScore) {
                     result[name] = target
@@ -887,15 +819,15 @@ internal class BookCharacterGenderStore(
         return result
     }
 
-    /** M1 启用时仅统计真实 Stage 1 ONNX 说话次数；纯规则模式才统计 regex + ONNX */
+    /** NER 模型启用时仅统计真实 speaker ONNX 说话次数；纯规则模式统计 regex + ONNX */
     private fun effectiveSpeakerCountLocked(entry: BookEntry, name: String): Int {
         val onnxSc = entry.onnxSpeakerCounts[name] ?: 0
-        return if (entry.m1ScannedChapters.isNotEmpty()) onnxSc else (entry.regexSpeakerCounts[name] ?: 0) + onnxSc
+        return if (entry.nerScannedChapters.isNotEmpty()) onnxSc else (entry.regexSpeakerCounts[name] ?: 0) + onnxSc
     }
 
-    /** M1 交集分层门槛：onnxSpeakerCount >= 2 用 0.85f，onnxSpeakerCount == 1 用 0.90f，未发言实体须 >= 0.90f 且跨 >= 2 章 */
-    private fun isM1Qualified(entry: BookEntry, name: String, speakerCount: Int): Boolean {
-        val rec = entry.m1Entities[name] ?: return false
+    /** NER 交集分层门槛：speakerCount >= 2 用 0.85f，speakerCount == 1 用 0.90f，未发言实体须 >= 0.90f 且跨 >= 2 章 */
+    private fun isNerQualified(entry: BookEntry, name: String, speakerCount: Int): Boolean {
+        val rec = entry.nerEntities[name] ?: return false
         return when {
             speakerCount >= 2 -> rec.maxAvgProb >= NerChunkTokenizer.HIGH_FREQ_PROB_THRESHOLD
             speakerCount == 1 -> rec.maxAvgProb >= NerChunkTokenizer.SINGLE_SHOT_PROB_THRESHOLD
@@ -903,14 +835,13 @@ internal class BookCharacterGenderStore(
         }
     }
 
-    /** 只有“手动项 / 经 M1 或真实 Stage 1 ONNX 确认的说话人”才进入角色页展示（M1 启用后严禁 regex-only 绕过） */
+    /** 只有“手动项 / 经 NER 或真实 speaker ONNX 确认的说话人”才进入角色页展示（NER 启用后严禁 regex-only 绕过） */
     private fun isConfirmedCharacter(entry: BookEntry, name: String): Boolean {
         if (name in entry.manualOverrides) return true
-        if (entry.m1ScannedChapters.isNotEmpty()) {
+        if (entry.nerScannedChapters.isNotEmpty()) {
             val onnxSc = entry.onnxSpeakerCounts[name] ?: 0
-            if (isM1Qualified(entry, name, onnxSc) && onnxSc >= 1) return true
-            // 仅限真实 Stage 1 ONNX 高置信说话人反向补链（绝不放行 regex-only 脏词）
-            if (onnxSc >= 1 && name !in entry.m1Entities && NerChunkTokenizer.cleanEntityName(name) != null) return true
+            if (isNerQualified(entry, name, onnxSc) && onnxSc >= 1) return true
+            if (onnxSc >= 1 && name !in entry.nerEntities && NerChunkTokenizer.cleanEntityName(name) != null) return true
             return false
         }
         val sc = (entry.regexSpeakerCounts[name] ?: 0) + (entry.onnxSpeakerCounts[name] ?: 0)
@@ -922,7 +853,7 @@ internal class BookCharacterGenderStore(
         return false
     }
 
-    /** 获取当前书维护的角色性别表快照：默认仅展示确认过的真实说话人与手动项（[includeUnspoken]=true 可查看 M1 未发言池） */
+    /** 获取当前书维护的角色性别表快照：默认仅展示确认过的真实说话人与手动项（[includeUnspoken]=true 可查看未发言池） */
     fun listCharacters(bookId: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> {
         if (bookId.isBlank()) return emptyList()
         synchronized(lock) {
@@ -932,68 +863,43 @@ internal class BookCharacterGenderStore(
             for ((a, c) in aliasMap) {
                 groupedAliases.getOrPut(c) { ArrayList(2) }.add(a)
             }
-            val m1Active = entry.m1ScannedChapters.isNotEmpty()
+            val nerActive = entry.nerScannedChapters.isNotEmpty()
             val allNames = LinkedHashSet<String>()
             allNames.addAll(entry.manualOverrides.keys)
             allNames.addAll(entry.onnxSpeakerCounts.keys)
-            if (!m1Active) {
+            if (!nerActive) {
                 allNames.addAll(entry.regexSpeakerCounts.keys)
                 allNames.addAll(entry.explicitlyNamed)
             }
-            if (includeUnspoken) allNames.addAll(entry.m1Entities.keys)
+            if (includeUnspoken) allNames.addAll(entry.nerEntities.keys)
 
             val result = ArrayList<BookCharacterEntry>(allNames.size)
             for (name in allNames) {
                 if (name in entry.ignoredNames) continue
-                if (name in aliasMap) continue // 已被归并的别名折叠到主名下展示
+                if (name in aliasMap) continue
                 val members = listOf(name) + (groupedAliases[name]?.sorted().orEmpty())
                 val totalSpeakerCount = members.sumOf { effectiveSpeakerCountLocked(entry, it) }
                 val isManual = name in entry.manualOverrides
                 val qualified = isManual ||
                     members.any { isConfirmedCharacter(entry, it) } ||
-                    (includeUnspoken && members.any { isM1Qualified(entry, it, totalSpeakerCount) })
+                    (includeUnspoken && members.any { isNerQualified(entry, it, totalSpeakerCount) })
                 if (!qualified) continue
 
                 val manual = entry.manualOverrides[name]
                 var sf = 0
                 var wf = 0
                 var sm = 0
-                var tf = 0
-                var tm = 0
-                var pf = 0
-                var pm = 0
                 for (m in members) {
                     val v = entry.votes[m] ?: continue
                     sf += v.strongFemale
                     wf += v.weakFemale
                     sm += v.strongMale
-                    tf += v.titleFemale
-                    tm += v.titleMale
-                    pf += v.pronounFemale
-                    pm += v.pronounMale
                 }
-                val agg = GenderVotes(sf, wf, sm, tf, tm, pf, pm)
-                val titleRole = directTitleRole(name)
-                if (titleRole == DialogRole.FEMALE) agg.titleFemale++
-                if (titleRole == DialogRole.MALE) agg.titleMale++
-
-                val conflict = agg.hasConflict()
-                val autoGender: CharacterGender
-                val autoRole: DialogRole?
-                if (strictV5Gender) {
-                    autoGender = agg.resolvedGenderStrict()
-                    autoRole = when (autoGender) {
-                        CharacterGender.FEMALE -> DialogRole.FEMALE
-                        CharacterGender.MALE -> DialogRole.MALE
-                        CharacterGender.UNKNOWN -> null
-                    }
-                } else {
-                    autoRole = agg.resolvedRole() ?: titleRole
-                    autoGender = when (autoRole) {
-                        DialogRole.FEMALE -> CharacterGender.FEMALE
-                        DialogRole.MALE -> CharacterGender.MALE
-                        DialogRole.NARRATION, null -> CharacterGender.UNKNOWN
-                    }
+                val (autoGender, conflict) = resolveCombinedGenderLocked(entry, members, name)
+                val autoRole: DialogRole? = when (autoGender) {
+                    CharacterGender.FEMALE -> DialogRole.FEMALE
+                    CharacterGender.MALE -> DialogRole.MALE
+                    CharacterGender.UNKNOWN -> null
                 }
                 val finalGender = when {
                     manual == DialogRole.FEMALE -> CharacterGender.FEMALE
@@ -1001,14 +907,18 @@ internal class BookCharacterGenderStore(
                     else -> autoGender
                 }
                 val finalRole: DialogRole? = manual ?: autoRole
-                val hasM1Entity = members.any { it in entry.m1Entities }
+                val hasNerEntity = members.any { it in entry.nerEntities }
                 val hasOnnxSpeaker = members.any { (entry.onnxSpeakerCounts[it] ?: 0) > 0 }
+                val hasModelGender = members.any { (entry.genderEvidence[it]?.count ?: 0) > 0 }
                 val src = when {
                     isManual -> "manual"
-                    hasM1Entity -> "m1"
-                    hasOnnxSpeaker -> "onnx"
+                    hasModelGender -> "gender_model"
+                    hasNerEntity -> "ner"
+                    hasOnnxSpeaker -> "speaker"
                     else -> "rule"
                 }
+                val kind = if (members.any { entry.nerEntities[it]?.kind == "PER" }) "PER"
+                else entry.nerEntities[name]?.kind ?: "PER"
                 result.add(
                     BookCharacterEntry(
                         name = name,
@@ -1023,6 +933,7 @@ internal class BookCharacterGenderStore(
                         aliases = groupedAliases[name]?.sorted().orEmpty(),
                         source = src,
                         hasConflict = conflict && !isManual,
+                        kind = kind,
                     )
                 )
             }
@@ -1042,12 +953,14 @@ internal class BookCharacterGenderStore(
             val entry = books[bookId] ?: return emptyMap()
             entry.resolvedCache?.let { return it }
             val aliasMap = buildAliasMapLocked(entry)
-            val m1Active = entry.m1ScannedChapters.isNotEmpty()
-            val map = HashMap<String, DialogRole>(entry.votes.size + entry.manualOverrides.size)
-            val candidates = LinkedHashSet<String>(entry.votes.size + entry.onnxSpeakerCounts.size + entry.manualOverrides.size)
+            val nerActive = entry.nerScannedChapters.isNotEmpty()
+            val map = HashMap<String, DialogRole>(entry.votes.size + entry.manualOverrides.size + entry.genderEvidence.size)
+            val candidates = LinkedHashSet<String>(
+                entry.votes.size + entry.onnxSpeakerCounts.size + entry.manualOverrides.size + entry.genderEvidence.size
+            )
             candidates.addAll(entry.onnxSpeakerCounts.keys)
-            candidates.addAll(entry.m1Entities.keys)
-            if (!m1Active) {
+            candidates.addAll(entry.nerEntities.keys)
+            if (!nerActive) {
                 candidates.addAll(entry.regexSpeakerCounts.keys)
                 candidates.addAll(entry.explicitlyNamed)
                 candidates.addAll(entry.votes.keys)
@@ -1057,16 +970,11 @@ internal class BookCharacterGenderStore(
                 val canon = aliasMap[name] ?: name
                 val v = entry.votes[canon] ?: entry.votes[name]
                 val strongTotal = (v?.strongFemale ?: 0) + (v?.strongMale ?: 0)
-                if (!isConfirmedCharacter(entry, name) && !isConfirmedCharacter(entry, canon) && (m1Active || strongTotal < 2)) continue
-                val role = if (strictV5Gender) {
-                    val g = resolvedGenderForRawLocked(entry, canon)
-                    when (g) {
-                        CharacterGender.FEMALE -> DialogRole.FEMALE
-                        CharacterGender.MALE -> DialogRole.MALE
-                        CharacterGender.UNKNOWN -> continue
-                    }
-                } else {
-                    v?.resolvedRole() ?: directTitleRole(canon) ?: continue
+                if (!isConfirmedCharacter(entry, name) && !isConfirmedCharacter(entry, canon) && (nerActive || strongTotal < 2)) continue
+                val role = when (resolvedGenderForRawLocked(entry, canon)) {
+                    CharacterGender.FEMALE -> DialogRole.FEMALE
+                    CharacterGender.MALE -> DialogRole.MALE
+                    CharacterGender.UNKNOWN -> continue
                 }
                 map[name] = role
                 map[canon] = role
@@ -1085,18 +993,22 @@ internal class BookCharacterGenderStore(
         synchronized(lock) {
             val entry = books[bookId] ?: return null
             if (name in entry.ignoredNames) return null
-            val canon = buildAliasMapLocked(entry)[name] ?: name
+            val aliasMap = buildAliasMapLocked(entry)
+            val canon = aliasMap[name] ?: name
             if (canon in entry.ignoredNames) return null
             entry.manualOverrides[name]?.let { return it }
             entry.manualOverrides[canon]?.let { return it }
-            return if (strictV5Gender) {
-                when (resolvedGenderForRawLocked(entry, canon)) {
-                    CharacterGender.FEMALE -> DialogRole.FEMALE
-                    CharacterGender.MALE -> DialogRole.MALE
-                    CharacterGender.UNKNOWN -> null
+            val members = LinkedHashSet<String>(4).apply {
+                add(canon)
+                for ((a, c) in aliasMap) {
+                    if (c == canon) add(a)
                 }
-            } else {
-                entry.votes[canon]?.resolvedRole() ?: entry.votes[name]?.resolvedRole()
+                add(name)
+            }.toList()
+            return when (resolveCombinedGenderLocked(entry, members, canon).first) {
+                CharacterGender.FEMALE -> DialogRole.FEMALE
+                CharacterGender.MALE -> DialogRole.MALE
+                CharacterGender.UNKNOWN -> null
             }
         }
     }
@@ -1146,7 +1058,7 @@ internal class BookCharacterGenderStore(
                 val extended = "$prevCh$span"
                 val allowExt = synchronized(lock) {
                     val entry = books[bookId]
-                    (entry != null && (extended in entry.m1Entities || extended in entry.manualOverrides)) || isPlausibleName(extended)
+                    (entry != null && (extended in entry.nerEntities || extended in entry.manualOverrides)) || isPlausibleName(extended)
                 }
                 if (allowExt) {
                     lookupManualOverride(bookId, extended)?.let { return Resolution(it, "manual_ext") }
@@ -1165,7 +1077,7 @@ internal class BookCharacterGenderStore(
             lookupRole(bookId, stripped)?.let { return Resolution(it, "table_strip") }
         }
 
-        return Resolution(DialogRole.MALE, if (strictV5Gender) "unknown_default_male" else "default_male")
+        return Resolution(DialogRole.MALE, "unknown_default_male")
     }
 
     fun resolveSpeakerRole(
@@ -1186,17 +1098,10 @@ internal class BookCharacterGenderStore(
     }
 
     companion object {
-        internal const val CACHE_FILE_NAME = "character_gender_table_v2.tsv"
-        internal const val CACHE_FILE_V5_NAME = "character_table_v5.json"
-        internal const val M1_MODEL_VERSION = "m1_6l_v1"
-        private const val LEGACY_V5_MIXED_SCHEMA_VERSION = 5
-        private const val V5_SCHEMA_VERSION = 6
+        internal const val CACHE_FILE_NAME = "character_table.json"
+        private const val SCHEMA_VERSION = 1
         private val JSON_CODEC = Json { ignoreUnknownKeys = true; isLenient = true }
         private const val MAX_BOOKS = 6
-        private const val FEMALE_RATIO_THRESHOLD = 0.85f
-        private const val LEGACY_V2_HEADER = "#lreader_char_gender_v2"
-        private const val LEGACY_V3_HEADER = "#lreader_char_gender_v3"
-        private const val CACHE_HEADER = "#lreader_char_gender_v4"
 
         private fun cannotLinkKey(a: String, b: String): String =
             if (a <= b) "$a\u0000$b" else "$b\u0000$a"

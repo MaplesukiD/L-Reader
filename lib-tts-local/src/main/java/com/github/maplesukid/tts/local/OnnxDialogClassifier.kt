@@ -10,10 +10,10 @@ import java.io.File
 import kotlin.math.exp
 
 /**
- * 端侧 Stage 1 ONNX 说话人 Span 指针 + 旁白二分类推理器（SQuAD 2.0 统一结构，兼容 stage1_span.int8.onnx / stage1_span_v2.int8.onnx）：
+ * 端侧 ONNX 说话人 Span 指针 + 旁白二分类推理器（speaker.int8.onnx，opset 14）：
  * - 输入（int64，[1, seqLen]）：input_ids / attention_mask / token_type_ids / span_mask
  * - 输出（float32）：
- *   - type_logits（[1, 2]）：[DIALOG, NARRATION]
+ *   - type_logits（[1, 2]）：[DIALOG, NARRATION]（经 softmax 取 index=1 得 narrationProb）
  *   - start_logits（[1, seqLen]）：说话人 Span 起始 logit（索引 0=[CLS] 代表隐式无说话人）
  *   - end_logits（[1, seqLen]）：说话人 Span 结束 logit
  */
@@ -46,7 +46,7 @@ class OnnxDialogClassifier(
 
     private fun ensureSessionLocked(): OrtSession? {
         session?.let { return it }
-        val resolvedFile = modelFile ?: DialogClassifierStorage.onnxFile(context)
+        val resolvedFile = modelFile ?: DialogClassifierStorage.speakerFile(context)
         val ready = if (modelFile != null) {
             resolvedFile.isFile && resolvedFile.length() > 100_000L && DialogClassifierStorage.vocabFile(context).isFile
         } else {

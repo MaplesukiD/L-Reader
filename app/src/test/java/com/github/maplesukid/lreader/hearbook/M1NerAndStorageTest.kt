@@ -1,6 +1,10 @@
 package com.github.maplesukid.lreader.hearbook
 
+import com.github.maplesukid.lreader.hearbook.audio.CharacterGender
+import com.github.maplesukid.lreader.hearbook.audio.GenderScorer
 import com.github.maplesukid.lreader.hearbook.audio.NerChunkTokenizer
+import com.github.maplesukid.lreader.hearbook.audio.NerChunkTokenizer.EntityKind
+import com.github.maplesukid.lreader.hearbook.audio.OnnxDialogScriptEngine
 import com.github.maplesukid.lreader.hearbook.audio.WordPieceTokenizer
 import com.github.maplesukid.tts.local.DialogClassifierStorage
 import kotlinx.serialization.json.Json
@@ -23,6 +27,8 @@ class M1NerAndStorageTest {
         mapOf(
             "[unused1]" to 1,
             "[unused2]" to 2,
+            "[unused3]" to 3,
+            "[unused4]" to 4,
             "[UNK]" to 100,
             "[CLS]" to 101,
             "[SEP]" to 102,
@@ -37,25 +43,53 @@ class M1NerAndStorageTest {
             "历" to 208,
             "山" to 209,
             "大" to 210,
-            "书" to 211,
-            "生" to 212,
-            "昂" to 213,
-            "霄" to 214,
-            "二" to 215,
-            "【" to 216,
-            "】" to 217,
-            "笑" to 218,
+            "头" to 211,
+            "村" to 212,
+            "长" to 213,
+            "书" to 214,
+            "生" to 215,
+            "昂" to 216,
+            "霄" to 217,
+            "二" to 218,
+            "【" to 219,
+            "】" to 220,
+            "笑" to 221,
+            "苏" to 222,
+            "曼" to 223,
+            "李" to 224,
+            "明" to 225,
+            "看" to 226,
+            "着" to 227,
+            "她" to 228,
+            "他" to 229,
+            "a" to 230,
+            "##b" to 231,
+            "##c" to 232,
+            "z" to 233,
         )
     )
 
+    private fun loadGoldenRoot() =
+        Json.parseToJsonElement(
+            javaClass.getResourceAsStream("/golden_vectors.json")
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                ?: error("missing test resource golden_vectors.json")
+        ).jsonObject
+
     @Test
-    fun storageManifestConstantsAndSha256HelperWork() {
-        assertEquals(10_619_211L, DialogClassifierStorage.M1_NER_BYTES)
-        assertEquals(64, DialogClassifierStorage.M1_NER_SHA256.length)
-        assertEquals(10_626_603L, DialogClassifierStorage.STAGE1_V2_BYTES)
-        assertEquals(64, DialogClassifierStorage.STAGE1_V2_SHA256.length)
+    fun storageManifestConstantsMatchRound2AndSha256HelperWorks() {
+        assertEquals("MaplesukiD/lreader-role-models", DialogClassifierStorage.MODEL_REPO)
+        assertEquals(4, DialogClassifierStorage.PACK_FILES.size)
+        assertEquals(10_619_731L, DialogClassifierStorage.NER_BYTES)
+        assertEquals("d8219e54958b3ac98357247dbfe2ac87b5b73cc35b921805fba9c65cad89aeb7", DialogClassifierStorage.NER_SHA256)
+        assertEquals(10_694_881L, DialogClassifierStorage.GENDER_BYTES)
+        assertEquals("362e2ee6c417d248c57f9509b4f88d9cd1ee8cd675b2e38eb14926f31e8c3e37", DialogClassifierStorage.GENDER_SHA256)
+        assertEquals(10_626_603L, DialogClassifierStorage.SPEAKER_BYTES)
+        assertEquals("aca3159a323bbd45230ba4323837583d37d4332edf70f59d9efc46f0ac8755d6", DialogClassifierStorage.SPEAKER_SHA256)
         assertEquals(109_540L, DialogClassifierStorage.VOCAB_BYTES)
-        assertEquals(64, DialogClassifierStorage.VOCAB_SHA256.length)
+        assertEquals("45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c", DialogClassifierStorage.VOCAB_SHA256)
+        assertEquals(32_050_755L, DialogClassifierStorage.TOTAL_PACK_BYTES)
 
         val tmp = File.createTempFile("lreader_sha_test", ".bin")
         try {
@@ -71,143 +105,216 @@ class M1NerAndStorageTest {
     }
 
     @Test
-    fun compressQuotesPreservesBoundariesAndDoesNotSwallowUnclosedLongQuote() {
-        val raw = "“你好世界，这是一句台词。”林清寒说道。\n「另一句直角引号」他笑。\n“未闭合异常" + "甲".repeat(500)
-        val compressed = NerChunkTokenizer.compressQuotes(raw)
-        assertTrue(compressed.startsWith("“”林清寒说道。"))
-        assertTrue(compressed.contains("\n“”他笑。"))
-        assertTrue(compressed.contains("“未闭合异常"))
-    }
+    fun preprocessMatchesGoldenPreprocessCasesAndSplitsByTokenBoundary() {
+        val root = loadGoldenRoot()
+        val cases = root["preprocess_cases"]!!.jsonArray
+        assertEquals(3, cases.size)
+        for (elem in cases) {
+            val obj = elem.jsonObject
+            val name = obj["name"]!!.jsonPrimitive.content
+            val input = obj["input"]!!.jsonPrimitive.content
+            // 第 3 条 long_line_no_tail_loss 只含超长行分块字段，预处理字段见前两条
+            if ("sanitized" !in obj) continue
+            val expectedSan = obj["sanitized"]!!.jsonPrimitive.content
+            val expectedNorm = obj["normalized_quotes"]!!.jsonPrimitive.content
+            val expectedComp = obj["compressed"]!!.jsonPrimitive.content
+            assertEquals("$name sanitized", expectedSan, WordPieceTokenizer.sanitize(input))
+            assertEquals("$name normalized_quotes", expectedNorm, WordPieceTokenizer.normalizeQuotes(expectedSan))
+            assertEquals("$name compressed", expectedComp, NerChunkTokenizer.compressQuotes(input))
+        }
 
-    @Test
-    fun packChapterChunksRespectsMaxSeqLen224AndSplitsLongParagraph() {
+        // 专门验证非纯中文多子词超长无标点行：按 token 边界切分绝不丢尾 token
         val tok = NerChunkTokenizer(testWordPiece())
-        val longLine = "林清寒说道。".repeat(60)
-        val chunks = tok.packChapterChunks("“台词”林清寒笑。\n\n$longLine")
-        assertTrue("应切分为多个 chunk", chunks.size >= 2)
+        val longMultiSubword = "abc ".repeat(110) + "z" // 110*3 + 1 = 331 tokens (> 222)
+        val chunks = tok.packChapterChunks(longMultiSubword)
+        assertTrue("应切分为 >=2 个 chunk，实际=${chunks.size}", chunks.size >= 2)
         for (c in chunks) {
             assertTrue("chunk 长度不得超过 224，实际=${c.inputIds.size}", c.inputIds.size <= NerChunkTokenizer.MAX_SEQ_LEN)
             assertEquals(101L, c.inputIds.first())
             assertEquals(102L, c.inputIds.last())
-            assertEquals(c.inputIds.size, c.attentionMask.size)
         }
+        val allBodyIds = chunks.flatMap { it.inputIds.slice(1 until it.inputIds.size - 1) }
+        assertEquals("尾部标记 token z(233) 绝对不能丢失", 233L, allBodyIds.last())
+        assertEquals("总 body token 数应完整无损", 331, allBodyIds.size)
     }
 
     @Test
-    fun decodeBioBlocksOrphanIPerAndAppliesMinimalPostFilter() {
-        val tok = NerChunkTokenizer(testWordPiece())
-        val chunk = tok.encodeChunk("亚历山大，二书生【昂霄】")
-        val n = chunk.inputIds.size
-        val logits = Array(n) { floatArrayOf(6f, -3f, -3f) }
-        // 亚历山大 -> 合法 B I I I
-        logits[1] = floatArrayOf(-3f, 6f, -3f)
-        logits[2] = floatArrayOf(-3f, -3f, 6f)
-        logits[3] = floatArrayOf(-3f, -3f, 6f)
-        logits[4] = floatArrayOf(-3f, -3f, 6f)
-        // 逗号 -> O，隔断实体
-        logits[5] = floatArrayOf(6f, -3f, -3f)
-        // 二 -> 孤立 I-PER（前一个 token 为 O，应被合法转移拦截）
-        logits[6] = floatArrayOf(-3f, -3f, 6f)
-        // 书生 -> 泛称（应被最小后处理过滤）
-        logits[7] = floatArrayOf(-3f, 6f, -3f)
-        logits[8] = floatArrayOf(-3f, -3f, 6f)
-        // 【昂霄】 -> 去括号后保留 昂霄
-        logits[9] = floatArrayOf(-3f, 6f, -3f)
-        logits[10] = floatArrayOf(-3f, -3f, 6f)
-        logits[11] = floatArrayOf(-3f, -3f, 6f)
-        logits[12] = floatArrayOf(-3f, -3f, 6f)
+    fun decodeBio5ClassHandlesPerAndRoleAndMatchesGoldenDecodeCases() {
+        val root = loadGoldenRoot()
+        val decodeCases = root["ner_decode_cases"]!!.jsonArray
+        assertEquals(3, decodeCases.size)
+        for (elem in decodeCases) {
+            val obj = elem.jsonObject
+            val name = obj["name"]!!.jsonPrimitive.content
+            val rows = obj["logits"]!!.jsonArray
+            val logits = Array(rows.size) { i -> FloatArray(5) { c -> rows[i].jsonArray[c].jsonPrimitive.float } }
+            val tags = NerChunkTokenizer.decodeLegalTagSequence(logits).toList()
+            when (name) {
+                "isolated_I_PER_blocked" -> assertEquals(listOf(0, 0), tags)
+                "PER_then_ROLE_allowed" -> assertEquals(listOf(1, 2, 3, 4), tags)
+                "ROLE_I_blocked_after_PER_I" -> assertEquals(listOf(3, 0), tags)
+            }
+        }
 
-        val legalTags = NerChunkTokenizer.decodeLegalTagSequence(logits)
-        assertEquals(NerChunkTokenizer.LABEL_O, legalTags[6])
+        val tok = NerChunkTokenizer(testWordPiece())
+        val chunk = tok.encodeChunk("亚历山大大头村长【昂霄】")
+        val logits = Array(chunk.inputIds.size) { floatArrayOf(6f, -3f, -3f, -3f, -3f) }
+        // 亚历山大 -> B-PER I-PER I-PER I-PER
+        logits[1] = floatArrayOf(-3f, 6f, -3f, -3f, -3f)
+        logits[2] = floatArrayOf(-3f, -3f, 6f, -3f, -3f)
+        logits[3] = floatArrayOf(-3f, -3f, 6f, -3f, -3f)
+        logits[4] = floatArrayOf(-3f, -3f, 6f, -3f, -3f)
+        // 大头村长 -> B-ROLE I-ROLE I-ROLE I-ROLE
+        logits[5] = floatArrayOf(-3f, -3f, -3f, 6f, -3f)
+        logits[6] = floatArrayOf(-3f, -3f, -3f, -3f, 6f)
+        logits[7] = floatArrayOf(-3f, -3f, -3f, -3f, 6f)
+        logits[8] = floatArrayOf(-3f, -3f, -3f, -3f, 6f)
+        // 【昂霄】 -> 去括号后保留 PER 昂霄
+        logits[9] = floatArrayOf(-3f, 6f, -3f, -3f, -3f)
+        logits[10] = floatArrayOf(-3f, -3f, 6f, -3f, -3f)
+        logits[11] = floatArrayOf(-3f, -3f, 6f, -3f, -3f)
+        logits[12] = floatArrayOf(-3f, -3f, 6f, -3f, -3f)
 
         val entities = NerChunkTokenizer.decodeBioEntities(chunk, logits, minAvgProb = 0.85f)
-        assertEquals(listOf("亚历山大", "昂霄"), entities.map { it.text })
-        assertTrue(entities.all { it.avgProb > 0.99f })
-
-        // 验证无姓氏白名单：冷门姓、冲突姓、外文名均允许，单字与泛称过滤
-        assertEquals("方冷", NerChunkTokenizer.cleanEntityName("方冷"))
-        assertEquals("安明", NerChunkTokenizer.cleanEntityName("安明"))
-        assertEquals("克里斯蒂娜", NerChunkTokenizer.cleanEntityName("克里斯蒂娜"))
-        assertNull(NerChunkTokenizer.cleanEntityName("二"))
-        assertNull(NerChunkTokenizer.cleanEntityName("先"))
-        assertNull(NerChunkTokenizer.cleanEntityName("书生"))
-        assertNull(NerChunkTokenizer.cleanEntityName("先生"))
+        assertEquals(
+            listOf("亚历山大" to EntityKind.PER, "大头村长" to EntityKind.ROLE, "昂霄" to EntityKind.PER),
+            entities.map { it.text to it.kind },
+        )
+        assertEquals("阿·斯", NerChunkTokenizer.cleanEntityName("阿·斯", EntityKind.PER))
+        assertNull(NerChunkTokenizer.cleanEntityName("二", EntityKind.PER))
+        assertNull(NerChunkTokenizer.cleanEntityName("书生", EntityKind.PER))
+        assertEquals("族长夫人", NerChunkTokenizer.cleanEntityName("族长夫人", EntityKind.ROLE))
     }
 
     @Test
-    fun goldenVectorsM1AndStage1V2AlignCleanly() {
-        val raw = javaClass.getResourceAsStream("/golden_vectors_m1_s1v2.json")
-            ?.bufferedReader(Charsets.UTF_8)
-            ?.use { it.readText() }
-            ?: error("missing test resource golden_vectors_m1_s1v2.json")
-        val root = Json.parseToJsonElement(raw).jsonObject
+    fun goldenVectorsNerGenderSpeakerRound2AlignCleanly() {
+        val root = loadGoldenRoot()
 
-        // 1. 验证 M1 黄金向量：无非法孤立 I-PER 转移，且高置信 span 可正常解码
-        val m1Arr = root["m1_ner.int8"]!!.jsonArray
-        assertEquals(3, m1Arr.size)
-        for (elem in m1Arr) {
+        // 1. NER 5 类黄金向量：无非法转移，且解码实体数等于合法 B-PER + B-ROLE 数
+        val nerArr = root["ner_cases"]!!.jsonArray
+        assertEquals(2, nerArr.size)
+        for (elem in nerArr) {
             val obj = elem.jsonObject
             val ids = obj["input_ids"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }.toLongArray()
             val mask = obj["attention_mask"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }.toLongArray()
-            val logitsJson = obj["logits"]!!.jsonArray
+            val logitsJson = obj["bio_logits"]!!.jsonArray
             assertEquals(ids.size, mask.size)
             assertEquals(ids.size, logitsJson.size)
             assertEquals(101L, ids.first())
             assertEquals(102L, ids.last())
             val logits = Array(logitsJson.size) { i ->
-                val row = logitsJson[i].jsonArray
-                FloatArray(3) { c -> row[c].jsonPrimitive.float }
+                FloatArray(5) { c -> logitsJson[i].jsonArray[c].jsonPrimitive.float }
             }
-            val legalTags = NerChunkTokenizer.decodeLegalTagSequence(logits)
-            // 不得出现 O 后直接跟 I-PER 的非法序列
-            for (i in 1 until legalTags.size) {
-                if (legalTags[i] == NerChunkTokenizer.LABEL_I_PER) {
-                    assertTrue(legalTags[i - 1] != NerChunkTokenizer.LABEL_O)
+            val legal = NerChunkTokenizer.decodeLegalTagSequence(logits)
+            for (i in 1 until legal.size) {
+                when (legal[i]) {
+                    NerChunkTokenizer.LABEL_I_PER -> assertTrue(
+                        legal[i - 1] == NerChunkTokenizer.LABEL_B_PER || legal[i - 1] == NerChunkTokenizer.LABEL_I_PER
+                    )
+                    NerChunkTokenizer.LABEL_I_ROLE -> assertTrue(
+                        legal[i - 1] == NerChunkTokenizer.LABEL_B_ROLE || legal[i - 1] == NerChunkTokenizer.LABEL_I_ROLE
+                    )
                 }
             }
-            // 用合成字符构造等长 chunk 验证 decodeBioEntities 提取数量与合法 B-PER 一致
             val dummyText = "人".repeat((ids.size - 2).coerceAtLeast(0))
             val starts = IntArray(ids.size) { if (it == 0 || it == ids.size - 1) -1 else it - 1 }
             val ends = IntArray(ids.size) { if (it == 0 || it == ids.size - 1) -1 else it }
             val chunk = NerChunkTokenizer.EncodedChunk(ids, mask, starts, ends, dummyText)
-            val spans = NerChunkTokenizer.decodeBioEntities(chunk, logits, minAvgProb = 0.0f, applyMinimalFilter = false)
-            val bCount = legalTags.countIndexed { idx, tag -> idx > 0 && idx < ids.size - 1 && tag == NerChunkTokenizer.LABEL_B_PER }
-            assertEquals(bCount, spans.size)
-            assertTrue("黄金样本应至少检出 1 个实体", spans.isNotEmpty())
+            val spans = NerChunkTokenizer.decodeBioEntities(chunk, logits, minAvgProb = 0f, applyMinimalFilter = false)
+            var expectedStarts = 0
+            for (i in 1 until ids.size - 1) {
+                if (legal[i] == NerChunkTokenizer.LABEL_B_PER || legal[i] == NerChunkTokenizer.LABEL_B_ROLE) expectedStarts++
+            }
+            assertEquals(expectedStarts, spans.size)
         }
 
-        // 2. 验证 Stage 1 v2 黄金向量：shape / 特殊 token / 旁白 softmax 概率对齐
-        val s1Arr = root["stage1_span_v2b.int8"]!!.jsonArray
-        assertEquals(3, s1Arr.size)
-        for ((idx, elem) in s1Arr.withIndex()) {
+        // 2. Gender 黄金向量：marker 位置指向 [unused3]/[unused4]，校准打分与期望男女一致
+        val genderArr = root["gender_cases"]!!.jsonArray
+        assertEquals(2, genderArr.size)
+        for ((idx, elem) in genderArr.withIndex()) {
             val obj = elem.jsonObject
             val ids = obj["input_ids"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
+            val mask = obj["attention_mask"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
+            val markers = obj["marker_positions"]!!.jsonArray.map { it.jsonPrimitive.int }
+            val logits = obj["gender_logits"]!!.jsonArray.map { it.jsonPrimitive.float }.toFloatArray()
+            assertEquals(ids.size, mask.size)
+            assertEquals(101L, ids.first())
+            assertEquals(102L, ids.last())
+            assertEquals(3L, ids[markers[0]])
+            assertEquals(4L, ids[markers[1]])
+            val delta = GenderScorer.scoreLogits(logits)
+            assertFalse("黄金样本 #$idx 不应被跳过", delta.skipped)
+            val g = GenderScorer.decideGender(delta.scoreDelta, delta.effWeight)
+            if (idx == 0) {
+                assertEquals("苏曼（李明看着她）应判 FEMALE", CharacterGender.FEMALE, g)
+                assertTrue(delta.scoreDelta > 0f)
+            } else {
+                assertEquals("大头村长（他点了点头）应判 MALE", CharacterGender.MALE, g)
+                assertTrue(delta.scoreDelta < 0f)
+            }
+        }
+
+        // 3. Speaker 黄金向量：4 输入对齐，softmax(type_logits)[1] 口径核对
+        val speakerArr = root["speaker_cases"]!!.jsonArray
+        assertEquals(2, speakerArr.size)
+        for ((idx, elem) in speakerArr.withIndex()) {
+            val obj = elem.jsonObject
+            val ids = obj["input_ids"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
+            val mask = obj["attention_mask"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
             val types = obj["token_type_ids"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
             val spanMask = obj["span_mask"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
             val typeLogits = obj["type_logits"]!!.jsonArray.map { it.jsonPrimitive.float }
             val startLogits = obj["start_logits"]!!.jsonArray.map { it.jsonPrimitive.float }
             val endLogits = obj["end_logits"]!!.jsonArray.map { it.jsonPrimitive.float }
+            assertEquals(ids.size, mask.size)
             assertEquals(ids.size, types.size)
             assertEquals(ids.size, spanMask.size)
             assertEquals(ids.size, startLogits.size)
             assertEquals(ids.size, endLogits.size)
             assertEquals(101L, ids.first())
             assertEquals(102L, ids.last())
+            val u1 = ids.indexOf(1L)
+            val u2 = ids.indexOf(2L)
+            assertTrue(u1 in 1 until u2)
+            for (i in ids.indices) {
+                assertEquals("仅 [unused1]..[unused2] token_type_ids 为 1", if (i in u1..u2) 1L else 0L, types[i])
+            }
             val maxV = maxOf(typeLogits[0], typeLogits[1])
             val e0 = exp((typeLogits[0] - maxV).toDouble())
             val e1 = exp((typeLogits[1] - maxV).toDouble())
             val narrProb = (e1 / (e0 + e1)).toFloat()
+            assertTrue("样本 #$idx 旁白概率应在 [0,1]", narrProb in 0f..1f)
             if (idx == 0) {
-                assertTrue("第 0 条“山海战役”应判为高旁白概率", narrProb >= 0.40f)
-            } else {
-                assertTrue("第 $idx 条真对白应低于 0.40f 灰度阈值", narrProb < 0.40f)
+                assertTrue("第 0 条显式对话应低于 Round 2 旁白阈值 0.30f", narrProb < OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD)
             }
         }
     }
 
-    private inline fun IntArray.countIndexed(predicate: (Int, Int) -> Boolean): Int {
-        var c = 0
-        for (i in indices) if (predicate(i, this[i])) c++
-        return c
+    @Test
+    fun genderScorerEncodesClosestContextAppliesSkipRulesAndPriorClamp() {
+        val wp = testWordPiece()
+        val enc = GenderScorer.encodeMention(wp, "李明看着她", "苏曼", "他笑")
+        assertEquals(3L, enc.inputIds[enc.markerPositions[0].toInt()])
+        assertEquals(4L, enc.inputIds[enc.markerPositions[1].toInt()])
+        assertEquals(101L, enc.inputIds.first())
+        assertEquals(102L, enc.inputIds.last())
+
+        // 超长上下文裁剪后 <= 224 且保留紧邻目标的末端/首端
+        val longPrev = "林".repeat(200) + "李"
+        val longNext = "他" + "笑".repeat(200)
+        val trimmed = GenderScorer.encodeMention(wp, longPrev, "苏曼", longNext)
+        assertEquals(GenderScorer.MAX_SEQ_LEN, trimmed.inputIds.size)
+        assertEquals("应保留最靠近 target 的 prev 尾 token 李(224)", 224L, trimmed.inputIds[trimmed.markerPositions[0].toInt() - 1])
+        assertEquals("应保留最靠近 target 的 next 首 token 他(229)", 229L, trimmed.inputIds[trimmed.markerPositions[1].toInt() + 1])
+
+        // 高 pU (>=0.65) 与低证据 (<0.35) 必须跳过
+        val skipU = GenderScorer.scoreLogits(floatArrayOf(5f, 0f, 0f))
+        assertTrue(skipU.skipped)
+        assertEquals(0f, skipU.effWeight, 1e-6f)
+
+        val fPrior = GenderScorer.priorScoreText("本小姐妾身姑娘")
+        val mPrior = GenderScorer.priorScoreText("老子本王老夫")
+        assertEquals(2f, fPrior, 1e-6f)
+        assertEquals(-2f, mPrior, 1e-6f)
     }
 }

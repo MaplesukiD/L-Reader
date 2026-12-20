@@ -196,12 +196,7 @@ fun HearBookSettingsPane(
         SettingsGroupCard {
             val voiceState by vm.voice.collectAsState()
             val engineLabel = TtsModels.shortName(voiceState.modelId)
-            val dlgActive = when {
-                vm.isStage1V2Enabled() && DialogClassifierStorage.isStage1V2Ready(context) -> "实验版"
-                DialogClassifierStorage.isReady(context) -> "标准版"
-                else -> "内置规则"
-            }
-            val enhSuffix = if (DialogClassifierStorage.isM1NerReady(context)) " · 角色名增强" else ""
+            val roleModelStatus = if (DialogClassifierStorage.isReady(context)) "已启用" else "内置规则"
             NavRow(
                 title = "当前朗读语音",
                 subtitle = "$engineLabel · 点击切换已就绪语音",
@@ -218,7 +213,7 @@ fun HearBookSettingsPane(
             GroupDivider()
             NavRow(
                 title = "角色识别模型",
-                subtitle = "$dlgActive$enhSuffix",
+                subtitle = roleModelStatus,
                 icon = Icons.Rounded.Tune,
                 chevron = true,
             ) { onOpenSub(SettingsSubPage.CHARACTER_MODELS) }

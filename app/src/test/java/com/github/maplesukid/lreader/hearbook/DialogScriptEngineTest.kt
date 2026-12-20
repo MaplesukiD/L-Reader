@@ -465,8 +465,8 @@ class DialogScriptEngineTest {
         assertNull(store.lookupRole("book-m", "王芳"))
         assertTrue(store.listCharacters("book-m").none { it.name == "王芳" })
 
-        // 落盘并重新加载到全新 Store 实例，验证手动更正与屏蔽项完整保留
-        val tmp = File.createTempFile("char_gender_test_", ".tsv")
+        // 落盘并重新加载到全新 Store 实例，验证单一干净 JSON 持久化手动更正与屏蔽项
+        val tmp = File.createTempFile("char_gender_test_", ".json")
         try {
             store.markWarmedUp("book-m")
             store.saveToFile("book-m", tmp)
@@ -517,7 +517,7 @@ class DialogScriptEngineTest {
         assertEquals(DialogRole.MALE, abaoRes.role)
         assertEquals("title", abaoRes.source)
 
-        // 验证旧 v2 缓存自动迁移到 v3：丢弃被脏词污染的自动票数并要求重新预热，但完整保留手动更正与屏蔽项
+        // 旧 v2 TSV 格式已清零移除：加载必须直接返回 false 且不保留任何旧内容
         val legacyFile = File.createTempFile("char_gender_v2_", ".tsv")
         try {
             legacyFile.writeText(
@@ -528,19 +528,13 @@ class DialogScriptEngineTest {
                 #override=林青	F
                 #ignored=王芳
                 手中	2	0	0
-                老头老	2	0	0
-                身上	2	0	0
                 """.trimIndent() + "\n",
                 Charsets.UTF_8,
             )
-            val migrated = BookCharacterGenderStore()
-            assertFalse("旧 v2 缓存应触发重新扫章（返回 false）", migrated.loadFromFile("book-mig", legacyFile))
-            assertNull("旧 v2 脏词自动票数必须被丢弃", migrated.lookupRole("book-mig", "手中"))
-            assertNull("旧 v2 脏词自动票数必须被丢弃", migrated.lookupRole("book-mig", "老头老"))
-            assertEquals("旧 v2 里的手动更正必须完整保留", DialogRole.FEMALE, migrated.lookupRole("book-mig", "林青"))
-            // 已屏蔽项在后续扫章中仍不得复活
-            migrated.ingestChapter("book-mig", "book-mig#1", "少女王芳轻笑。")
-            assertNull("旧 v2 里的屏蔽项必须完整保留", migrated.lookupRole("book-mig", "王芳"))
+            val rejected = BookCharacterGenderStore()
+            assertFalse("旧 v2 TSV 格式已移除，应直接返回 false", rejected.loadFromFile("book-mig", legacyFile))
+            assertNull(rejected.lookupRole("book-mig", "手中"))
+            assertNull(rejected.lookupRole("book-mig", "林青"))
         } finally {
             legacyFile.delete()
         }
@@ -581,6 +575,7 @@ class DialogScriptEngineTest {
             “亏的他上次还说是你的粉丝。”
             周晓晓一边开着车一边抱怨道。
             周晓晓微微一笑，她轻轻点头。
+            周晓晓叹了口气，她望向窗外。
             高声在山谷回荡，她转身离去。
             许久，她才缓缓开口。
             陈野说道：“走吧，别掉队。”

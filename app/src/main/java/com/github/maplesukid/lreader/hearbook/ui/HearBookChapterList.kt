@@ -348,7 +348,7 @@ internal fun ChapterPane(
                         characters = vm.removeBookCharacter(book.id, name, includeUnspoken = includeUnspoken)
                     }
                 },
-                m1Ready = vm.isM1NerReady(),
+                m1Ready = vm.isRoleModelsReady(),
                 totalChapters = book.chapters.size,
                 scannedChapters = scanForBook?.scannedChapters ?: 0,
                 fullScanActive = scanForBook?.active == true,

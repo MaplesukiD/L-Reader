@@ -168,22 +168,56 @@ internal class OnnxDialogScriptEngine(
     private val fallback: DialogScriptEngine = RuleDialogScriptEngine,
     private val marginThreshold: Float = DEFAULT_MARGIN_THRESHOLD,
     private val narrationThreshold: Float = DEFAULT_NARRATION_THRESHOLD,
-    private val engineTag: String = "Stage1.0",
+    private val engineTag: String = "RoleModel",
 ) : DialogScriptEngine {
 
     companion object {
-        /** 跨书验证集甜点档（margin=-16.0：FEMALE P ~0.935，召回最高） */
-        const val DEFAULT_MARGIN_THRESHOLD = -16.0f
-        /** ONNX 实时收录候选说话人的严格高置信门槛：拦截低分误框（如 长寿村 m=-13.32） */
+        /** Round 2 dev/fresh_test 标定的查表默认阈值（softmax(type_logits)[1] >= 0.30f 判旁白） */
+        const val DEFAULT_NARRATION_THRESHOLD = 0.30f
+        /** Round 2 查表模式 sweet spot（fresh P=0.801 / R=0.608 / F1=0.691，legacy P=0.920 / R=0.716） */
+        const val DEFAULT_MARGIN_THRESHOLD = -1.0f
+        /** Round 2 收录模式高置信门槛（fresh P=0.801 / legacy P=0.801，拦截低分误框） */
         const val ONNX_RECORD_MARGIN_THRESHOLD = 0.0f
-        const val DEFAULT_NARRATION_THRESHOLD = 0.50f
-        /** Stage 1 v2 灰度模型独立旁白阈值（避免共用 0.50f 引发旧 val 旁白 F1 大跌） */
-        const val STAGE1_V2_NARRATION_THRESHOLD = 0.40f
         const val MAX_SPAN_TOKENS = 6
         const val MAX_SPAN_CHARS = 6
+        private const val MAX_RUNTIME_SPAN_CHARS = 8
         private const val MAX_CACHED_CHAPTERS = 4
         private val COMPLETE_QUOTE_REGEX = Regex("“([^“”\\n]{2,400})”")
         private val NON_WORD_REGEX = Regex("[^\\u4e00-\\u9fffA-Za-z0-9]+")
+        private val SPEECH_VERB_TAIL_REGEX = Regex(
+            "(?:说道|笑道|问道|答道|喊道|叫道|喝道|叹道|哼道|怒道|骂道|轻声|低声|沉声|冷声|开口|回应|反问|追问|嘀咕|喃喃|抱怨道|解释道|提醒道|催促道|[道说笑问喊叫喝答叹哼嚷])[：:]?\\s*“?$"
+        )
+        private val DIRTY_SPAN_CHAR_REGEX = Regex("[\\n\\r\\t，,。！？!?；;：:“”\"'（）()【】\\[\\]]")
+        /** 纯标点/纯拟声引语（绝不含“嗯/哦/好/是/不/啊”等真实短对白），直判旁白避免强抓说话人 */
+        private val PURE_PUNCT_REGEX = Regex("^[\\s…—─━·・\\-.,!?！？。，、~～]+$")
+        private val PURE_SFX_REGEX = Regex("^(?:呸|呜+|吱+|呼+|嘶+|砰+|咚+|咔嚓|咯咯|刷+|唰+|嗡+|轰+|咔+|啪+|滴+|嘀+|叮+|铃+)[…—─━\\-!！?？。~～]*$")
+        /** 引号开头的显式呼语（用于拦截“自己喊自己”，如“崔秘书，…”≠崔子嫣、“禹哥，…”≠鳌禹） */
+        private val LEADING_VOCATIVE_REGEX = Regex("^\\s*([\\u4e00-\\u9fffA-Za-z]{2,5})[，,！!？?、…—]")
+        private val VOCATIVE_ROLE_SUFFIX_REGEX = Regex("(?:秘书|警官|医生|护士|教授|老师|老板|队长|经理|总监|主任|院长|局长|校长|师兄|师姐|师弟|师妹|师父|师叔|夫人|小姐|公子|少爷|王爷|公主|郡主|大人|前辈|道友|哥|姐|叔|伯|爷|姨|婶|弟|妹)$")
+
+        internal fun isPurePunctOrSfxQuote(inner: String): Boolean {
+            val t = inner.trim()
+            if (t.isEmpty()) return true
+            return PURE_PUNCT_REGEX.matches(t) || PURE_SFX_REGEX.matches(t)
+        }
+
+        internal fun isSelfVocativeMismatch(inner: String, candidateSpan: String): Boolean {
+            val m = LEADING_VOCATIVE_REGEX.find(inner) ?: return false
+            val voc = m.groupValues[1].trim()
+            val span = candidateSpan.trim()
+            if (voc.length < 2 || span.length < 2) return false
+            if (voc.equals(span, ignoreCase = true)) return true
+            val vocCore = VOCATIVE_ROLE_SUFFIX_REGEX.replace(voc, "")
+            val spanCore = VOCATIVE_ROLE_SUFFIX_REGEX.replace(span, "")
+            if (vocCore.isEmpty() || spanCore.isEmpty()) return false
+            // 仅当呼语去称谓后缀后 >= 1 字且匹配姓氏/名尾字时拦截（如 崔秘书↔崔子嫣、禹哥↔鳌禹）
+            if (vocCore.length >= 2 && (vocCore == spanCore || span.contains(vocCore))) return true
+            if (vocCore.length == 1 && voc != vocCore) {
+                val ch = vocCore[0]
+                if (span.startsWith(ch) || span.endsWith(ch)) return true
+            }
+            return false
+        }
 
         private fun normalizeMatchKey(text: String): String =
             NON_WORD_REGEX.replace(text, "")
@@ -223,7 +257,11 @@ internal class OnnxDialogScriptEngine(
                     val score = output.startLogits[s] + output.endLogits[e]
                     if (score <= bestScore) continue
                     val extracted = WordPieceTokenizer.extractSpan(encoded, s, e) ?: continue
-                    if (extracted.text.length > MAX_SPAN_CHARS || !extracted.text.all { BookCharacterGenderStore.isCjk(it) }) {
+                    val spanText = extracted.text
+                    val charsOk = spanText.all { BookCharacterGenderStore.isCjk(it) || it == '·' || it == '・' } &&
+                        spanText.first() != '·' && spanText.first() != '・' &&
+                        spanText.last() != '·' && spanText.last() != '・'
+                    if (spanText.length > MAX_SPAN_CHARS || !charsOk) {
                         continue
                     }
                     if (BookCharacterGenderStore.hasBlockedSuffix(extracted.contextText, extracted.charEnd)) {
@@ -263,9 +301,42 @@ internal class OnnxDialogScriptEngine(
         @Volatile var role: DialogRole? = null,
     )
 
+    private class TurnTracker {
+        var lastSlotIndex: Int = -10
+        var lastSpeakerKey: String = ""
+        var lastRole: DialogRole = DialogRole.MALE
+        var prevSpeakerKey: String = ""
+        var prevRole: DialogRole = DialogRole.MALE
+
+        fun recordExplicit(slotIndex: Int, speakerKey: String, role: DialogRole) {
+            if (speakerKey.isBlank() || role == DialogRole.NARRATION) return
+            if (speakerKey != lastSpeakerKey) {
+                prevSpeakerKey = lastSpeakerKey
+                prevRole = lastRole
+            }
+            lastSlotIndex = slotIndex
+            lastSpeakerKey = speakerKey
+            lastRole = role
+        }
+
+        fun tryAlternate(slotIndex: Int): Pair<String, DialogRole>? {
+            if (prevSpeakerKey.isBlank() || lastSpeakerKey.isBlank() || prevSpeakerKey == lastSpeakerKey) return null
+            if (slotIndex - lastSlotIndex > 2) return null
+            val altKey = prevSpeakerKey
+            val altRole = prevRole
+            prevSpeakerKey = lastSpeakerKey
+            prevRole = lastRole
+            lastSlotIndex = slotIndex
+            lastSpeakerKey = altKey
+            lastRole = altRole
+            return altKey to altRole
+        }
+    }
+
     private class ChapterQuoteIndex(
         val bookId: String,
         val slots: List<ChapterQuoteSlot>,
+        val turnTracker: TurnTracker = TurnTracker(),
     )
 
     private val lock = Any()
@@ -360,7 +431,19 @@ internal class OnnxDialogScriptEngine(
     private fun shortChTag(chapterKey: String): String =
         if ('#' in chapterKey) "#${chapterKey.substringAfter('#')}" else chapterKey
 
-    private fun evaluateSlot(chapterKey: String, bookId: String, slot: ChapterQuoteSlot): DialogRole? {
+    private fun sanitizeRuntimeSpan(rawSpan: String?): String? {
+        val trimmed = rawSpan?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > MAX_RUNTIME_SPAN_CHARS) return null
+        if (DIRTY_SPAN_CHAR_REGEX.containsMatchIn(trimmed)) return null
+        return trimmed
+    }
+
+    private fun evaluateSlot(
+        chapterKey: String,
+        bookId: String,
+        slot: ChapterQuoteSlot,
+        turnTracker: TurnTracker? = null,
+    ): DialogRole? {
         if (slot.evaluated) return slot.role
         val pred = predictor.predict(slot.prevCtx, slot.inner, slot.nextCtx)
         val snippet = slot.inner.take(16)
@@ -373,27 +456,41 @@ internal class OnnxDialogScriptEngine(
             }
             return null
         }
+        val cleanSpan = sanitizeRuntimeSpan(pred.speakerSpan)
+        val isSfxOrPunct = isPurePunctOrSfxQuote(slot.inner)
+        val isSelfVoc = cleanSpan != null && isSelfVocativeMismatch(slot.inner, cleanSpan)
+        val hasSpeechVerb = SPEECH_VERB_TAIL_REGEX.containsMatchIn(slot.prevCtx)
         val (role, via) = when {
+            isSfxOrPunct -> DialogRole.NARRATION to "sfx_narr"
             pred.narrationProb >= narrationThreshold -> DialogRole.NARRATION to "onnx_narr"
-            !pred.speakerSpan.isNullOrBlank() && pred.spanMargin >= marginThreshold -> {
+            cleanSpan != null && !isSelfVoc && pred.spanMargin >= marginThreshold -> {
                 // 仅当非旁白且 margin 达高置信门槛时收录候选说话人（不注入任何性别票）
                 if (pred.spanMargin >= ONNX_RECORD_MARGIN_THRESHOLD) {
                     bookGenderStore.recordOnnxSpeaker(
                         bookId = bookId,
-                        rawSpan = pred.speakerSpan,
+                        rawSpan = cleanSpan,
                         contextText = pred.spanContextText,
                         spanCharStart = pred.spanCharStart,
                     )
                 }
                 val res = bookGenderStore.resolveSpeakerWithTrace(
                     bookId = bookId,
-                    rawSpan = pred.speakerSpan,
+                    rawSpan = cleanSpan,
                     contextText = pred.spanContextText,
                     spanCharStart = pred.spanCharStart,
                 )
+                turnTracker?.recordExplicit(slot.index, cleanSpan, res.role)
                 res.role to res.source
             }
-            else -> DialogRole.MALE to "low_margin"
+            !hasSpeechVerb && turnTracker != null -> {
+                val alt = turnTracker.tryAlternate(slot.index)
+                if (alt != null) {
+                    alt.second to if (isSelfVoc) "voc_alt" else "turn_alt"
+                } else {
+                    DialogRole.MALE to if (isSelfVoc) "voc_excluded" else "low_margin"
+                }
+            }
+            else -> DialogRole.MALE to if (isSelfVoc) "voc_excluded" else "low_margin"
         }
         slot.role = role
         slot.evaluated = true
@@ -403,7 +500,7 @@ internal class OnnxDialogScriptEngine(
             val thStr = String.format(Locale.US, "%.2f", narrationThreshold)
             HearBookLog.info(
                 "对白",
-                "$engineTag(th=$thStr) $chTag Q${slot.index}「$snippet」span=${pred.speakerSpan ?: "-"} m=$mStr narr=$nStr via=$via => $role",
+                "$engineTag(th=$thStr) $chTag Q${slot.index}「$snippet」span=${cleanSpan ?: "-"} m=$mStr narr=$nStr via=$via => $role",
             )
         }
         return role
@@ -518,7 +615,7 @@ internal class OnnxDialogScriptEngine(
                     if (matchedIdx >= qCursor) {
                         qCursor = if (advanceNext) matchedIdx + 1 else matchedIdx
                     }
-                    val resolved = evaluateSlot(chapterKey, chapterIndex.bookId, slots[matchedIdx])
+                    val resolved = evaluateSlot(chapterKey, chapterIndex.bookId, slots[matchedIdx], chapterIndex.turnTracker)
                     if (resolved != null) return@map piece.copy(role = resolved)
                 } else if (piece.role != DialogRole.NARRATION) {
                     val snippet = norm.trim('“', '”').take(16)
@@ -580,13 +677,14 @@ internal class OnnxDialogScriptEngine(
             }
 
             val pred = predictor.predict(prevCtx, innerQuote, nextCtx)
+            val cleanSpan = sanitizeRuntimeSpan(pred?.speakerSpan)
             val resolved = when {
                 pred == null -> piece.role
                 pred.narrationProb >= narrationThreshold -> DialogRole.NARRATION
-                !pred.speakerSpan.isNullOrBlank() && pred.spanMargin >= marginThreshold -> {
+                cleanSpan != null && pred.spanMargin >= marginThreshold -> {
                     bookGenderStore.resolveSpeakerRole(
                         bookId = bookId,
-                        rawSpan = pred.speakerSpan,
+                        rawSpan = cleanSpan,
                         contextText = pred.spanContextText,
                         spanCharStart = pred.spanCharStart,
                     )

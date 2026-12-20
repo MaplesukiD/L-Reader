@@ -9,12 +9,12 @@ import android.util.Log
 import java.io.File
 
 /**
- * 端侧 M1 叙述段人名 BIO NER 推理器（对应 m1_ner.int8.onnx，6L MiniRBT-H256，opset 14）：
+ * 端侧角色与称谓 BIO NER 推理器（对应 ner.int8.onnx，6L MiniRBT-H256，opset 14）：
  * - 输入（int64，[1, seqLen]）：input_ids / attention_mask
- * - 输出（float32，[1, seqLen, 3]）：bio_logits（0=O, 1=B-PER, 2=I-PER）
+ * - 输出（float32，[1, seqLen, 5]）：bio_logits（0=O, 1=B-PER, 2=I-PER, 3=B-ROLE, 4=I-ROLE）
  *
- * 与 [OnnxDialogClassifier] 保持一致的 ORT 1.28.2 轻量配置（单线程、无自旋、BASIC_OPT），
- * 且推理全程持锁与 [close] 互斥，供后台大 Batch 扫章完成后安全释放会话。
+ * 与 [OnnxDialogClassifier] / [OnnxGenderClassifier] 保持一致的 ORT 1.28.2 轻量配置
+ * （单线程、无自旋、BASIC_OPT），且推理全程持锁与 [close] 互斥。
  */
 class OnnxNerClassifier(
     private val context: Context,
@@ -38,14 +38,14 @@ class OnnxNerClassifier(
 
     private fun ensureSessionLocked(): OrtSession? {
         session?.let { return it }
-        val resolvedFile = modelFile ?: DialogClassifierStorage.m1NerFile(context)
+        val resolvedFile = modelFile ?: DialogClassifierStorage.nerFile(context)
         val ready = if (modelFile != null) {
             resolvedFile.isFile && resolvedFile.length() > 100_000L && DialogClassifierStorage.vocabFile(context).isFile
         } else {
-            DialogClassifierStorage.isM1NerReady(context)
+            DialogClassifierStorage.isReady(context)
         }
         if (!ready) {
-            reportError("createSession", IllegalStateException("M1 NER files not ready: ${resolvedFile.name}"))
+            reportError("createSession", IllegalStateException("NER model files not ready: ${resolvedFile.name}"))
             return null
         }
         return runCatching {
@@ -71,8 +71,8 @@ class OnnxNerClassifier(
     }
 
     /**
-     * 对单个叙述段 chunk 执行 BIO logits 推理。
-     * @return 长度为 `inputIds.size` 的 `[seqLen][3]` 数组（`0=O, 1=B-PER, 2=I-PER`），失败返回 null。
+     * 对单个叙述段 chunk 执行 5 类 BIO logits 推理。
+     * @return 长度为 `inputIds.size` 的 `[seqLen][5]` 数组（`0=O, 1=B-PER, 2=I-PER, 3=B-ROLE, 4=I-ROLE`），失败返回 null。
      */
     fun predictBio(
         inputIds: LongArray,
@@ -101,7 +101,7 @@ class OnnxNerClassifier(
                             }
                         }
                         val row = logits3d?.firstOrNull()
-                        if (row == null || row.size != inputIds.size || row.any { it.size < 3 }) {
+                        if (row == null || row.size != inputIds.size || row.any { it.size < NUM_CLASSES }) {
                             reportError(
                                 "predictBioOutput",
                                 IllegalStateException(
@@ -110,7 +110,7 @@ class OnnxNerClassifier(
                             )
                             return@runCatching null
                         }
-                        Array(row.size) { i -> row[i].copyOf(3) }
+                        Array(row.size) { i -> row[i].copyOf(NUM_CLASSES) }
                     }
                 } finally {
                     runCatching { tIds.close() }
@@ -127,5 +127,9 @@ class OnnxNerClassifier(
             runCatching { session?.close() }
             session = null
         }
+    }
+
+    companion object {
+        const val NUM_CLASSES = 5
     }
 }
