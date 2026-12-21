@@ -486,10 +486,13 @@ class GenerationScheduler(
             }
 
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
-            if (t.needsBookCharacterWarmup(bid) || (t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch))) {
+            val needTargeted = t.isRoleModelsReady() && t.untargetedConfirmedSpeakers(bid, limit = 1).isNotEmpty()
+            if (t.needsBookCharacterWarmup(bid) || (t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch)) || needTargeted) {
                 val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
                 val cacheHit = t.loadBookCharacterCache(bid, cacheFile)
-                if (cacheHit && !(t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch))) {
+                val stillNeedNer = t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch)
+                val stillNeedTargeted = t.isRoleModelsReady() && t.untargetedConfirmedSpeakers(bid, limit = 1).isNotEmpty()
+                if (cacheHit && !stillNeedNer && !stillNeedTargeted) {
                     val chars = t.listBookCharacters(bid)
                     val femCnt = chars.count { it.gender == CharacterGender.FEMALE }
                     val manCnt = chars.count { it.gender == CharacterGender.MALE }
@@ -501,13 +504,14 @@ class GenerationScheduler(
                     val curContent = chapter.content
                     if (count > 0) {
                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            // 自动后台滑窗仅扫 P0（前 10 章）+ P1（当前章 ±15 章），跳过已扫章，绝不阻塞首包起播
-                            val indices = LinkedHashSet<Int>(42)
-                            for (idx in 0 until minOf(count, 10)) indices.add(idx)
-                            for (idx in (ch - 15).coerceAtLeast(0)..minOf(ch + 15, count - 1)) indices.add(idx)
                             if (t.isRoleModelsReady()) {
-                                val todo = ArrayList<Pair<Int, String>>(indices.size)
-                                for (idx in indices) {
+                                // 仅扫描当前章及紧邻章（最多 3 章）发现说话人；性别判定改由全书 3 桶定向抽样完成
+                                val nearIndices = LinkedHashSet<Int>(3)
+                                nearIndices.add(ch)
+                                if (ch + 1 < count) nearIndices.add(ch + 1)
+                                if (ch - 1 >= 0) nearIndices.add(ch - 1)
+                                val todo = ArrayList<Pair<Int, String>>(nearIndices.size)
+                                for (idx in nearIndices) {
                                     if (t.isNerChapterScanned(bid, idx)) continue
                                     val content = if (idx == ch) {
                                         curContent
@@ -516,13 +520,42 @@ class GenerationScheduler(
                                     }
                                     if (!content.isNullOrBlank()) todo.add(idx to content)
                                 }
+                                var dirty = false
                                 if (todo.isNotEmpty()) {
                                     runCatching {
                                         t.scanChaptersWithModels(bid, todo)
-                                        t.saveBookCharacterCache(bid, cacheFile)
+                                        dirty = true
                                     }
                                 }
+                                val todoSpeakers = t.untargetedConfirmedSpeakers(bid, limit = 15)
+                                if (todoSpeakers.isNotEmpty()) {
+                                    runCatching {
+                                        val allChapters = ArrayList<Pair<Int, String>>(count)
+                                        for (idx in 0 until count) {
+                                            val content = if (idx == ch) {
+                                                curContent
+                                            } else {
+                                                runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
+                                            }
+                                            if (!content.isNullOrBlank()) allChapters.add(idx to content)
+                                        }
+                                        if (allChapters.isNotEmpty()) {
+                                            val scannedCnt = t.targetedScanSpeakers(
+                                                bookId = bid,
+                                                speakerNames = todoSpeakers,
+                                                chapters = allChapters,
+                                                sampleCount = HearBookTts.TARGETED_GENDER_SAMPLE_COUNT,
+                                            )
+                                            if (scannedCnt > 0) dirty = true
+                                        }
+                                    }
+                                }
+                                if (dirty) runCatching { t.saveBookCharacterCache(bid, cacheFile) }
                             } else {
+                                // 纯规则兜底模式极快，保留轻量滑窗预热
+                                val indices = LinkedHashSet<Int>(42)
+                                for (idx in 0 until minOf(count, 10)) indices.add(idx)
+                                for (idx in (ch - 15).coerceAtLeast(0)..minOf(ch + 15, count - 1)) indices.add(idx)
                                 val warmupChapters = ArrayList<Pair<String, String>>(indices.size)
                                 for (idx in indices) {
                                     val content = if (idx == ch) {

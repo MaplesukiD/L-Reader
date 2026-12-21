@@ -50,7 +50,8 @@ class HearBookTts(context: Context) {
         /** 单章性别模型推理预算（控制手机端扫描耗时，同时覆盖各主要出场角色） */
         private const val MAX_GENDER_MENTIONS_PER_CHAPTER = 80
         private const val MAX_GENDER_MENTIONS_PER_ENTITY_PER_CHAPTER = 8
-        private const val GENDER_CTX_CHARS = 90
+        private const val GENDER_CTX_CHARS = GenderScorer.MAX_CONTEXT_CHARS
+        internal const val TARGETED_GENDER_SAMPLE_COUNT = 30
 
         /** 系统引擎单次上限 */
         private const val MAX_SYSTEM_SEGMENT_CHARS = 500
@@ -409,6 +410,75 @@ class HearBookTts(context: Context) {
     internal fun isNerChapterScanned(bookId: String, chapterIndex: Int): Boolean =
         characterStore.isNerChapterScanned(bookId, chapterIndex)
 
+    internal fun untargetedConfirmedSpeakers(bookId: String, limit: Int = 15): List<String> =
+        characterStore.untargetedConfirmedSpeakers(bookId, limit)
+
+    /**
+     * 对已确认说话人执行全书 3 桶定向性别采样（复用单个 `OnnxGenderClassifier` 会话）：
+     * - 仅用纯字符串 `indexOf` 扫全书并按强线索词优先、前/中/后 3 桶等距抽 [sampleCount] 句；
+     * - 以句界 <=150 字窗口喂给 `gender.int8.onnx`，并原子替换该角色的旧滑窗证据。
+     */
+    internal suspend fun targetedScanSpeakers(
+        bookId: String,
+        speakerNames: List<String>,
+        chapters: List<Pair<Int, String>>,
+        sampleCount: Int = TARGETED_GENDER_SAMPLE_COUNT,
+        shouldPause: () -> Boolean = { false },
+    ): Int {
+        if (bookId.isBlank() || speakerNames.isEmpty() || chapters.isEmpty() || !DialogClassifierStorage.isReady(appContext)) return 0
+        val wp = runCatching { WordPieceTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext)) }.getOrNull()
+            ?: return 0
+        val genderClf = OnnxGenderClassifier(
+            context = appContext,
+            onInfo = { info -> HearBookLog.info("性别", info) },
+            onError = { err -> HearBookLog.error("性别", err) },
+        )
+        var scannedSpeakers = 0
+        val touched = LinkedHashSet<String>()
+        try {
+            for (name in speakerNames.distinct()) {
+                if (shouldPause()) break
+                if (name.isBlank()) continue
+                val samples = GenderScorer.sampleTargetedMentions(
+                    chapters = chapters,
+                    targetName = name,
+                    targetCount = sampleCount,
+                    maxCtxChars = GENDER_CTX_CHARS,
+                )
+                if (samples.isEmpty()) continue
+                val deltas = ArrayList<GenderScorer.EvidenceDelta>(samples.size)
+                var aborted = false
+                for (m in samples) {
+                    if (shouldPause()) {
+                        aborted = true
+                        break
+                    }
+                    if (isSynthesizing) delay(80L)
+                    val gEnc = GenderScorer.encodeMention(wp, m.prevCtx, m.target, m.nextCtx)
+                    val gLogits = genderClf.predictGenderLogits(
+                        inputIds = gEnc.inputIds,
+                        attentionMask = gEnc.attentionMask,
+                        markerPositions = gEnc.markerPositions,
+                    ) ?: continue
+                    deltas.add(GenderScorer.scoreLogits(gLogits))
+                }
+                if (aborted) break
+                val selfPrior = GenderScorer.priorScoreText(name)
+                characterStore.replaceGenderEvidence(bookId, name, deltas, priorDeltaSum = selfPrior)
+                touched.add(name)
+                scannedSpeakers++
+            }
+            if (scannedSpeakers > 0) {
+                invalidateBookScriptCache(bookId)
+                val summary = characterStore.formatEvidenceSummary(bookId, touched, limit = scannedSpeakers)
+                HearBookLog.info("角色", "定向全书采样完成：+$scannedSpeakers 人（每角色最多 $sampleCount 句）；$summary")
+            }
+        } finally {
+            genderClf.close()
+        }
+        return scannedSpeakers
+    }
+
     /** 手动合并别名，并仅清空内存中的剧本解析缓存（不动已缓存音频） */
     internal fun mergeBookCharacterAlias(bookId: String, alias: String, targetCanonical: String): Boolean {
         val ok = characterStore.mergeAlias(bookId, alias, targetCanonical)
@@ -500,15 +570,19 @@ class HearBookTts(context: Context) {
                             }
                         }
                     }
-                    // 对每个识别到的实体提及做 marker 条件性别推理（使用未压缩原文上下文，保留完整引号内容与跨 chunk 上下文）
+                    // 对每个识别到的实体提及做 marker 条件性别推理（使用未压缩原文句界 <=150 字上下文，并优先把预算给含强线索词的提及）
                     if (chapterGenderCount < MAX_GENDER_MENTIONS_PER_CHAPTER) {
                         val txt = chunk.text
                         val rawStarts = chunkWithOrigin.rawCharStarts
                         val rawEnds = chunkWithOrigin.rawCharEnds
+                        data class PendingMention(
+                            val span: NerChunkTokenizer.BioSpan,
+                            val prevCtx: String,
+                            val nextCtx: String,
+                            val isStrong: Boolean,
+                        )
+                        val pendingMentions = ArrayList<PendingMention>(spans.size)
                         for (sp in spans) {
-                            if (shouldPause() || chapterGenderCount >= MAX_GENDER_MENTIONS_PER_CHAPTER) break
-                            val curCnt = perEntityGenderCount[sp.text] ?: 0
-                            if (curCnt >= MAX_GENDER_MENTIONS_PER_ENTITY_PER_CHAPTER) continue
                             val firstIdx = sp.charStart
                             val lastIdx = sp.charEnd - 1
                             val rStart = if (firstIdx in rawStarts.indices) rawStarts[firstIdx] else -1
@@ -517,16 +591,32 @@ class HearBookTts(context: Context) {
                                 normalizedRaw.substring(rStart, rEnd) == sp.rawText
                             val prevCtx: String
                             val nextCtx: String
+                            val isStrong: Boolean
                             if (useRaw) {
-                                prevCtx = normalizedRaw.substring((rStart - GENDER_CTX_CHARS).coerceAtLeast(0), rStart)
-                                nextCtx = normalizedRaw.substring(rEnd, (rEnd + GENDER_CTX_CHARS).coerceAtMost(normalizedRaw.length))
+                                val ctx = GenderScorer.extractSentenceBoundContext(normalizedRaw, rStart, rEnd, GENDER_CTX_CHARS)
+                                prevCtx = ctx.first
+                                nextCtx = ctx.second
+                                val (ss, se) = GenderScorer.sentenceBoundsAt(normalizedRaw, rStart, rEnd)
+                                isStrong = GenderScorer.hasStrongClue(normalizedRaw.substring(ss, se), sp.rawText)
                             } else {
-                                val prevStart = (sp.charStart - GENDER_CTX_CHARS).coerceAtLeast(0)
-                                val nextEnd = (sp.charEnd + GENDER_CTX_CHARS).coerceAtMost(txt.length)
-                                prevCtx = txt.substring(prevStart, sp.charStart.coerceIn(0, txt.length))
-                                nextCtx = txt.substring(sp.charEnd.coerceIn(0, txt.length), nextEnd)
+                                val s = sp.charStart.coerceIn(0, txt.length)
+                                val e = sp.charEnd.coerceIn(s, txt.length)
+                                val ctx = GenderScorer.extractSentenceBoundContext(txt, s, e, GENDER_CTX_CHARS)
+                                prevCtx = ctx.first
+                                nextCtx = ctx.second
+                                val (ss, se) = GenderScorer.sentenceBoundsAt(txt, s, e)
+                                isStrong = GenderScorer.hasStrongClue(txt.substring(ss, se), sp.rawText)
                             }
-                            val gEnc = GenderScorer.encodeMention(wp, prevCtx, sp.rawText, nextCtx)
+                            pendingMentions.add(PendingMention(sp, prevCtx, nextCtx, isStrong))
+                        }
+                        pendingMentions.sortByDescending { it.isStrong }
+                        for (pm in pendingMentions) {
+                            if (shouldPause() || chapterGenderCount >= MAX_GENDER_MENTIONS_PER_CHAPTER) break
+                            val sp = pm.span
+                            val curCnt = perEntityGenderCount[sp.text] ?: 0
+                            if (curCnt >= MAX_GENDER_MENTIONS_PER_ENTITY_PER_CHAPTER) continue
+                            if (characterStore.isTargetedGenderScanned(bookId, sp.text)) continue
+                            val gEnc = GenderScorer.encodeMention(wp, pm.prevCtx, sp.rawText, pm.nextCtx)
                             val gLogits = genderClf.predictGenderLogits(
                                 inputIds = gEnc.inputIds,
                                 attentionMask = gEnc.attentionMask,

@@ -13,9 +13,27 @@ import kotlin.math.ln
 internal object GenderScorer {
 
     const val MAX_SEQ_LEN = 224
+    const val MAX_CONTEXT_CHARS = 150
     const val LABEL_UNKNOWN = 0
     const val LABEL_MALE = 1
     const val LABEL_FEMALE = 2
+
+    private const val SENTENCE_BOUND_CHARS = "。！？!?…\n"
+
+    /** Phase 0 验证过的 12 个强性别线索词（先剔除目标名自身与复数/泛指词后再匹配） */
+    val STRONG_CLUE_WORDS: List<String> = listOf(
+        "她", "他", "小姐", "姑娘", "少女", "少年", "先生", "哥", "姐", "叔", "姨", "夫人",
+    )
+
+    private val NON_SINGULAR_PRONOUN_WORDS: List<String> = listOf("她们", "他们", "其他", "其她")
+
+    data class TargetedMention(
+        val chapterIndex: Int,
+        val prevCtx: String,
+        val target: String,
+        val nextCtx: String,
+        val isStrong: Boolean,
+    )
 
     // Round 2 dev_books 校准参数（per-channel INT8 实测掉点 0.00pp）
     const val TEMPERATURE = 0.8f
@@ -142,6 +160,187 @@ internal object GenderScorer {
         val eff = (1f - pU).coerceIn(0f, 1f)
         val delta = (clipped * eff.toDouble()).toFloat()
         return EvidenceDelta(skipped = false, scoreDelta = delta, effWeight = eff, pUnknown = pU, pMale = pM, pFemale = pF)
+    }
+
+    /**
+     * 按句界向相邻句扩展，最多各保留 [maxChars] 个字符；若目标所在单句片段本身超长，则紧邻目标硬截断。
+     * 与训练及 Phase 0 评估口径严格一致。
+     */
+    fun extractSentenceBoundContext(
+        text: String,
+        start: Int,
+        end: Int,
+        maxChars: Int = MAX_CONTEXT_CHARS,
+    ): Pair<String, String> {
+        val len = text.length
+        val s = start.coerceIn(0, len)
+        val e = end.coerceIn(s, len)
+        val cap = maxChars.coerceAtLeast(0)
+
+        val floor = (s - cap).coerceAtLeast(0)
+        val prevStart = if (floor == 0) {
+            0
+        } else {
+            var bestCut = -1
+            for (i in s - 1 downTo floor) {
+                if (text[i] in SENTENCE_BOUND_CHARS && i + 1 < s) {
+                    bestCut = i + 1
+                }
+            }
+            if (bestCut >= 0) bestCut else floor
+        }
+
+        val ceil = (e + cap).coerceAtMost(len)
+        val nextEnd = if (ceil == len) {
+            len
+        } else {
+            var bestEnd = -1
+            for (i in e until ceil) {
+                if (text[i] in SENTENCE_BOUND_CHARS && i + 1 > e) {
+                    bestEnd = i + 1
+                }
+            }
+            if (bestEnd >= 0) bestEnd else ceil
+        }
+
+        return text.substring(prevStart, s) to text.substring(e, nextEnd)
+    }
+
+    /** 定位 [pos] 所在句子的 `[sentStart, sentEnd)`（句界为 `。！？!?…\n`） */
+    fun sentenceBoundsAt(text: String, pos: Int, endPos: Int = pos): Pair<Int, Int> {
+        val len = text.length
+        val p = pos.coerceIn(0, len)
+        val e = endPos.coerceIn(p, len)
+        var sStart = p
+        while (sStart > 0 && text[sStart - 1] !in SENTENCE_BOUND_CHARS) sStart--
+        var sEnd = e
+        while (sEnd < len && text[sEnd] !in SENTENCE_BOUND_CHARS) sEnd++
+        if (sEnd < len && text[sEnd] in SENTENCE_BOUND_CHARS) sEnd++
+        return sStart to sEnd
+    }
+
+    /** 移除目标名自身及复数/泛指代词后，检查句内是否包含强性别线索词（避免“阿宝叔”自触发） */
+    fun hasStrongClue(sentenceText: String, targetName: String): Boolean {
+        if (sentenceText.isBlank()) return false
+        var cleaned = if (targetName.isNotEmpty()) sentenceText.replace(targetName, "") else sentenceText
+        if (cleaned.isBlank()) return false
+        for (w in NON_SINGULAR_PRONOUN_WORDS) {
+            if (w in cleaned) cleaned = cleaned.replace(w, "")
+        }
+        return STRONG_CLUE_WORDS.any { it in cleaned }
+    }
+
+    private data class MentionCandidate(
+        val chapterIndex: Int,
+        val chapterPos: Int,
+        val charStart: Int,
+        val globalPos: Long,
+        val isStrong: Boolean,
+    )
+
+    private fun <T> pickEvenly(src: List<T>, k: Int): List<T> {
+        if (k <= 0 || src.isEmpty()) return emptyList()
+        if (src.size <= k) return src
+        val out = ArrayList<T>(k)
+        for (j in 0 until k) {
+            val idx = (((j + 0.5) * src.size) / k).toInt().coerceIn(0, src.lastIndex)
+            out.add(src[idx])
+        }
+        return out
+    }
+
+    /**
+     * 按 Phase 0 4b 确定性规则为单个角色做全书 3 桶定向抽样：
+     * 1. 纯字符串 `indexOf` 扫全书并按 `(chapterIndex, sentStart)` 句去重（每句只取首次出现）；
+     * 2. 去名后用强线索词标出 strong 候选；
+     * 3. 按全书字符位置分前/中/后 3 桶（配额 `ceil(N/3), ceil((N-1)/3), floor(N/3)`）；
+     * 4. 每桶 strong 优先等距选、不足再非 strong 等距补；仍不足则从全书未选池按同样优先级补齐；
+     * 5. 仅对最终选中的 <=[targetCount] 条提取句界 <=[maxCtxChars] 字上下文。
+     */
+    fun sampleTargetedMentions(
+        chapters: List<Pair<Int, String>>,
+        targetName: String,
+        targetCount: Int = 30,
+        maxCtxChars: Int = MAX_CONTEXT_CHARS,
+    ): List<TargetedMention> {
+        if (targetName.isBlank() || chapters.isEmpty() || targetCount <= 0) return emptyList()
+        val totalChars = chapters.sumOf { it.second.length.toLong() }
+        if (totalChars <= 0L) return emptyList()
+
+        val candidates = ArrayList<MentionCandidate>(64)
+        var chapterBase = 0L
+        for (posIdx in chapters.indices) {
+            val (chIdx, text) = chapters[posIdx]
+            if (text.isNotEmpty()) {
+                val seenSentStarts = HashSet<Int>()
+                var from = 0
+                while (from < text.length) {
+                    val found = text.indexOf(targetName, from)
+                    if (found < 0) break
+                    val foundEnd = found + targetName.length
+                    val (sentStart, sentEnd) = sentenceBoundsAt(text, found, foundEnd)
+                    if (seenSentStarts.add(sentStart)) {
+                        val sent = text.substring(sentStart, sentEnd)
+                        val isStrong = hasStrongClue(sent, targetName)
+                        candidates.add(
+                            MentionCandidate(
+                                chapterIndex = chIdx,
+                                chapterPos = posIdx,
+                                charStart = found,
+                                globalPos = chapterBase + found,
+                                isStrong = isStrong,
+                            )
+                        )
+                    }
+                    from = foundEnd
+                }
+                chapterBase += text.length
+            }
+        }
+        if (candidates.isEmpty()) return emptyList()
+        if (candidates.size <= targetCount) {
+            return candidates.map { c ->
+                val text = chapters[c.chapterPos].second
+                val (prev, next) = extractSentenceBoundContext(text, c.charStart, c.charStart + targetName.length, maxCtxChars)
+                TargetedMention(c.chapterIndex, prev, targetName, next, c.isStrong)
+            }
+        }
+
+        val buckets = Array(3) { ArrayList<Int>() }
+        for (i in candidates.indices) {
+            val b = ((candidates[i].globalPos * 3L) / totalChars).toInt().coerceIn(0, 2)
+            buckets[b].add(i)
+        }
+        val quotas = intArrayOf((targetCount + 2) / 3, (targetCount + 1) / 3, targetCount / 3)
+        val pickedSet = LinkedHashSet<Int>(targetCount)
+
+        for (b in 0..2) {
+            val q = quotas[b]
+            if (q <= 0 || buckets[b].isEmpty()) continue
+            val strong = buckets[b].filter { candidates[it].isStrong }
+            val chosen = pickEvenly(strong, q)
+            pickedSet.addAll(chosen)
+            val rem = q - chosen.size
+            if (rem > 0) {
+                val weak = buckets[b].filter { !candidates[it].isStrong }
+                pickedSet.addAll(pickEvenly(weak, rem))
+            }
+        }
+        if (pickedSet.size < targetCount) {
+            val remStrong = candidates.indices.filter { it !in pickedSet && candidates[it].isStrong }
+            pickedSet.addAll(pickEvenly(remStrong, targetCount - pickedSet.size))
+        }
+        if (pickedSet.size < targetCount) {
+            val remWeak = candidates.indices.filter { it !in pickedSet && !candidates[it].isStrong }
+            pickedSet.addAll(pickEvenly(remWeak, targetCount - pickedSet.size))
+        }
+
+        return pickedSet.sorted().map { idx ->
+            val c = candidates[idx]
+            val text = chapters[c.chapterPos].second
+            val (prev, next) = extractSentenceBoundContext(text, c.charStart, c.charStart + targetName.length, maxCtxChars)
+            TargetedMention(c.chapterIndex, prev, targetName, next, c.isStrong)
+        }
     }
 
     /** 按聚合后的 scoreSum / effSum 给出三态结果 */

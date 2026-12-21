@@ -24,6 +24,7 @@ class OnnxGenderClassifier(
     private val onInfo: ((String) -> Unit)? = null,
     private val onError: ((String) -> Unit)? = null,
     private val modelFile: File? = null,
+    private val intraOpThreads: Int = DEFAULT_INTRA_OP_THREADS,
 ) {
     private val lock = Any()
     private var session: OrtSession? = null
@@ -55,7 +56,7 @@ class OnnxGenderClassifier(
             val t0 = SystemClock.elapsedRealtime()
             val env = OrtEnvironment.getEnvironment()
             OrtSession.SessionOptions().use { opts ->
-                opts.setIntraOpNumThreads(1)
+                opts.setIntraOpNumThreads(intraOpThreads.coerceIn(1, 4))
                 opts.setInterOpNumThreads(1)
                 opts.setCPUArenaAllocator(false)
                 opts.setMemoryPatternOptimization(false)
@@ -137,6 +138,7 @@ class OnnxGenderClassifier(
     }
 
     companion object {
+        const val DEFAULT_INTRA_OP_THREADS = 2
         const val NUM_CLASSES = 3
         const val LABEL_UNKNOWN = 0
         const val LABEL_MALE = 1

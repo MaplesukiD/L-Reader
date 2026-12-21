@@ -249,6 +249,89 @@ class CharacterTableV5Test {
     }
 
     @Test
+    fun targetedSamplingAndSentenceBoundContextFollowPhase0Rules() {
+        val text = "第一章引子。周岚冷笑一声。她看着陈野，没有说话。外面下着雨。"
+        val start = text.indexOf("陈野")
+        val (prev, next) = GenderScorer.extractSentenceBoundContext(text, start, start + 2, maxChars = 150)
+        assertEquals("第一章引子。周岚冷笑一声。她看着", prev)
+        assertEquals("，没有说话。外面下着雨。", next)
+
+        val (shortPrev, shortNext) = GenderScorer.extractSentenceBoundContext(text, start, start + 2, maxChars = 10)
+        assertTrue("左窗长度不得超限：$shortPrev", shortPrev.length <= 10)
+        assertTrue("右窗长度不得超限：$shortNext", shortNext.length <= 10)
+
+        assertFalse("阿宝叔自身含 叔 不得自触发强线索", GenderScorer.hasStrongClue("阿宝叔坐在车里。", "阿宝叔"))
+        assertFalse("复数 他们/其他 不得误触强线索", GenderScorer.hasStrongClue("他们和其他人看着周晓晓。", "周晓晓"))
+        assertTrue("单数 她 应命中强线索", GenderScorer.hasStrongClue("周晓晓低下头，她轻轻点头。", "周晓晓"))
+
+        val ch0 = (1..12).joinToString("") { "她抬头看了一眼周晓晓${it}。" }
+        val ch1 = (1..12).joinToString("") { "周晓晓静静坐在窗边上${it}。" }
+        val ch2 = (1..12).joinToString("") { "她轻轻挥手看着周晓晓${it}。" }
+        val sampled20 = GenderScorer.sampleTargetedMentions(
+            chapters = listOf(0 to ch0, 1 to ch1, 2 to ch2),
+            targetName = "周晓晓",
+            targetCount = 20,
+            maxCtxChars = 150,
+        )
+        assertEquals(20, sampled20.size)
+        assertEquals("前/中/后 3 桶配额 7/7/6 下应精准选出 7+0+6=13 条强线索句", 13, sampled20.count { it.isStrong })
+        assertTrue("前中后 3 章均应覆盖", sampled20.map { it.chapterIndex }.toSet() == setOf(0, 1, 2))
+    }
+
+    @Test
+    fun swingProtectionTitleGuardAndTargetedReplacementWork() {
+        val store = BookCharacterGenderStore()
+        // 1. 强无冲突显式称谓不被 3 条反向弱证据翻转
+        store.ingestChapter("book-g", "book-g#0", "少女怀庆说道：“走吧。”")
+        store.recordOnnxSpeaker("book-g", "怀庆")
+        repeat(3) {
+            store.recordGenderEvidence(
+                "book-g",
+                "怀庆",
+                GenderScorer.EvidenceDelta(skipped = false, scoreDelta = -1.1f, effWeight = 0.8f, pUnknown = 0.2f, pMale = 0.6f, pFemale = 0.2f),
+            )
+        }
+        assertEquals("3 条反向模型票不得推翻无冲突显式称谓", CharacterGender.FEMALE, store.listCharacters("book-g").first { it.name == "怀庆" }.gender)
+
+        // 2. 五五开摇摆（14 F / 14 M）不得硬锁模型判定，应标 UNKNOWN + hasConflict
+        // 模型路径前置：先由 NER 收录无姓氏白名单角色，再记录真实 ONNX 说话人
+        store.recordNerChapterEntities(
+            "book-g",
+            0,
+            listOf(NerChunkTokenizer.BioSpan("无名客", "无名客", 0, 3, 0.95f, 3)),
+        )
+        store.recordOnnxSpeaker("book-g", "无名客")
+        val fVotes = List(14) {
+            GenderScorer.EvidenceDelta(skipped = false, scoreDelta = 1.2f, effWeight = 0.8f, pUnknown = 0.2f, pMale = 0.2f, pFemale = 0.6f)
+        }
+        val mVotes = List(14) {
+            GenderScorer.EvidenceDelta(skipped = false, scoreDelta = -0.9f, effWeight = 0.8f, pUnknown = 0.2f, pMale = 0.6f, pFemale = 0.2f)
+        }
+        store.replaceGenderEvidence("book-g", "无名客", fVotes + mVotes)
+        val swingEntry = store.listCharacters("book-g").first { it.name == "无名客" }
+        assertEquals("14:14 净胜率 0.0 应保护为 UNKNOWN", CharacterGender.UNKNOWN, swingEntry.gender)
+        assertTrue("摇摆冲突应置 hasConflict=true", swingEntry.hasConflict)
+        assertTrue("已定向采样角色不得再出现在 untargeted 列表", "无名客" !in store.untargetedConfirmedSpeakers("book-g"))
+        assertTrue("证据摘要应含 vf/vm 票数", store.formatEvidenceSummary("book-g", listOf("无名客")).contains("vf=14/vm=14"))
+
+        // 3. replaceGenderEvidence 整体替换旧偏斜证据并可落盘恢复 targetedGenderScanned
+        store.replaceGenderEvidence("book-g", "无名客", fVotes.take(5))
+        assertEquals(CharacterGender.FEMALE, store.listCharacters("book-g").first { it.name == "无名客" }.gender)
+        assertTrue(store.isTargetedGenderScanned("book-g", "无名客"))
+        val tmpDir = createTempDir(prefix = "lreader_targeted_")
+        try {
+            val file = File(tmpDir, BookCharacterGenderStore.CACHE_FILE_NAME)
+            store.saveToFile("book-g", file)
+            val reloaded = BookCharacterGenderStore()
+            reloaded.loadFromFile("book-g", file)
+            assertTrue(reloaded.isTargetedGenderScanned("book-g", "无名客"))
+            assertTrue(reloaded.formatEvidenceSummary("book-g", listOf("无名客")).contains("vf=5/vm=0"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun physicalConstraintsBlockSelfVocativePureSfxAndWeakTitleFlip() {
         // 1. 纯标点/纯拟声直判旁白，但不误伤“嗯/好/哦”等真实短对白
         assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("……"))
@@ -272,8 +355,8 @@ class CharacterTableV5Test {
         store.recordOnnxSpeaker("book-t", "怀庆")
         store.recordGenderEvidence("book-t", "怀庆", GenderScorer.scoreLogits(floatArrayOf(0.5f, 1.2f, 0.2f)))
         assertEquals(CharacterGender.FEMALE, store.listCharacters("book-t").first { it.name == "怀庆" }.gender)
-        // 若积累了 >=3 条强反向模型证据，则尊重模型聚合
-        repeat(3) {
+        // 强显式称谓在反向模型共识不足 5 条时保持；基线 + 4 条高置信反向模型证据达到阈值后才尊重模型聚合
+        repeat(4) {
             store.recordGenderEvidence("book-t", "怀庆", GenderScorer.scoreLogits(floatArrayOf(-1f, 3f, -3f)))
         }
         assertEquals(CharacterGender.MALE, store.listCharacters("book-t").first { it.name == "怀庆" }.gender)
