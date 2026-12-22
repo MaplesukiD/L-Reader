@@ -10,18 +10,21 @@ import java.io.File
 import kotlin.math.exp
 
 /**
- * 端侧 ONNX 说话人 Span 指针 + 旁白二分类推理器（speaker.int8.onnx，opset 14）：
+ * 端侧 ONNX 说话人 Span 指针 + 旁白二分类推理器（speaker.int8.onnx，`speaker-100M-NarrBal` 103.0 MB，opset 14）：
  * - 输入（int64，[1, seqLen]）：input_ids / attention_mask / token_type_ids / span_mask
  * - 输出（float32）：
  *   - type_logits（[1, 2]）：[DIALOG, NARRATION]（经 softmax 取 index=1 得 narrationProb）
  *   - start_logits（[1, seqLen]）：说话人 Span 起始 logit（索引 0=[CLS] 代表隐式无说话人）
  *   - end_logits（[1, seqLen]）：说话人 Span 结束 logit
+ *
+ * `DEFAULT_INTRA_OP_THREADS = 2` 为桌面 ORT 1.28.0 实测提速值（71.9→43.1ms），待真机核验内存与耗时。
  */
 class OnnxDialogClassifier(
     private val context: Context,
     private val onInfo: ((String) -> Unit)? = null,
     private val onError: ((String) -> Unit)? = null,
     private val modelFile: File? = null,
+    private val intraOpThreads: Int = DEFAULT_INTRA_OP_THREADS,
 ) {
 
     data class SpanOutput(
@@ -60,7 +63,7 @@ class OnnxDialogClassifier(
             val t0 = SystemClock.elapsedRealtime()
             val env = OrtEnvironment.getEnvironment()
             OrtSession.SessionOptions().use { opts ->
-                opts.setIntraOpNumThreads(1)
+                opts.setIntraOpNumThreads(intraOpThreads.coerceIn(1, 4))
                 opts.setInterOpNumThreads(1)
                 opts.setCPUArenaAllocator(false)
                 opts.setMemoryPatternOptimization(false)
@@ -162,5 +165,10 @@ class OnnxDialogClassifier(
             runCatching { session?.close() }
             session = null
         }
+    }
+
+    companion object {
+        /** 桌面 ORT 1.28.0 实测提速值（71.9→43.1ms），待真机核验内存与耗时 */
+        const val DEFAULT_INTRA_OP_THREADS = 2
     }
 }

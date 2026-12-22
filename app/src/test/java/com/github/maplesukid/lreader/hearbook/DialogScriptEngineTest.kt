@@ -515,7 +515,8 @@ class DialogScriptEngineTest {
         // 阿宝叔含男性亲属称谓后缀“叔”，无论是否在表中都必须稳判 MALE
         val abaoRes = store.resolveSpeakerWithTrace("book-clean", "阿宝叔")
         assertEquals(DialogRole.MALE, abaoRes.role)
-        assertEquals("title", abaoRes.source)
+        // 称谓命中也已写入角色表时，resolve 先查表并与角色表展示口径一致；未入表才走 title 兜底
+        assertEquals("table", abaoRes.source)
 
         // 旧 v2 TSV 格式已清零移除：加载必须直接返回 false 且不保留任何旧内容
         val legacyFile = File.createTempFile("char_gender_v2_", ".tsv")

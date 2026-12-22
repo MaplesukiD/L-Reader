@@ -207,6 +207,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     override val curSentences: List<String> get() = reading.curSentences
     override val curRanges: List<IntRange> get() = reading.curRanges
     override val chapterCount: Int get() = _book.value?.chapters?.size ?: 0
+    override val characterScanPaused: Boolean get() = fullScanPauseRequested
     private val curParagraphs: List<IntRange> get() = reading.curParagraphs
     override var curDurations: List<Int>
         get() = playback.durations

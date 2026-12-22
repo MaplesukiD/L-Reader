@@ -78,18 +78,18 @@ class M1NerAndStorageTest {
         ).jsonObject
 
     @Test
-    fun storageManifestConstantsMatchRound2AndSha256HelperWorks() {
-        assertEquals("MaplesukiD/lreader-role-models", DialogClassifierStorage.MODEL_REPO)
+    fun storageManifestConstantsMatchPublishedPackAndSha256HelperWorks() {
+        assertEquals("MaplesukiD/lreader-dialog-gender-onnx", DialogClassifierStorage.MODEL_REPO)
         assertEquals(4, DialogClassifierStorage.PACK_FILES.size)
-        assertEquals(10_619_731L, DialogClassifierStorage.NER_BYTES)
-        assertEquals("d8219e54958b3ac98357247dbfe2ac87b5b73cc35b921805fba9c65cad89aeb7", DialogClassifierStorage.NER_SHA256)
-        assertEquals(10_694_881L, DialogClassifierStorage.GENDER_BYTES)
-        assertEquals("362e2ee6c417d248c57f9509b4f88d9cd1ee8cd675b2e38eb14926f31e8c3e37", DialogClassifierStorage.GENDER_SHA256)
-        assertEquals(10_626_603L, DialogClassifierStorage.SPEAKER_BYTES)
-        assertEquals("aca3159a323bbd45230ba4323837583d37d4332edf70f59d9efc46f0ac8755d6", DialogClassifierStorage.SPEAKER_SHA256)
+        assertEquals(59_823_160L, DialogClassifierStorage.NER_BYTES)
+        assertEquals("5dfacc6b230380476a22142c4c5f96ed251c9a5458b8f8b8f81de6dfb168a8c8", DialogClassifierStorage.NER_SHA256)
+        assertEquals(102_992_402L, DialogClassifierStorage.GENDER_BYTES)
+        assertEquals("3a06e567bc9261c6a5da43d648b37e169041e16cb2fdcdf583ea47b6d8f1fdad", DialogClassifierStorage.GENDER_SHA256)
+        assertEquals(102_997_517L, DialogClassifierStorage.SPEAKER_BYTES)
+        assertEquals("72b89fceb2b85a904b5f24c2ff12169313b9876658c7f2ceda79473f47abf06a", DialogClassifierStorage.SPEAKER_SHA256)
         assertEquals(109_540L, DialogClassifierStorage.VOCAB_BYTES)
         assertEquals("45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c", DialogClassifierStorage.VOCAB_SHA256)
-        assertEquals(32_050_755L, DialogClassifierStorage.TOTAL_PACK_BYTES)
+        assertEquals(265_922_619L, DialogClassifierStorage.TOTAL_PACK_BYTES)
 
         val tmp = File.createTempFile("lreader_sha_test", ".bin")
         try {

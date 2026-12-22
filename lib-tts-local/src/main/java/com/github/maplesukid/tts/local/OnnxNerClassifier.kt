@@ -9,18 +9,20 @@ import android.util.Log
 import java.io.File
 
 /**
- * 端侧角色与称谓 BIO NER 推理器（对应 ner.int8.onnx，6L MiniRBT-H256，opset 14）：
+ * 端侧角色与称谓 BIO NER 推理器（对应 ner.int8.onnx，`ner-6L` 59.8 MB，opset 14）：
  * - 输入（int64，[1, seqLen]）：input_ids / attention_mask
  * - 输出（float32，[1, seqLen, 5]）：bio_logits（0=O, 1=B-PER, 2=I-PER, 3=B-ROLE, 4=I-ROLE）
  *
  * 与 [OnnxDialogClassifier] / [OnnxGenderClassifier] 保持一致的 ORT 1.28.2 轻量配置
- * （单线程、无自旋、BASIC_OPT），且推理全程持锁与 [close] 互斥。
+ * （无自旋、BASIC_OPT），且推理全程持锁与 [close] 互斥。
+ * `DEFAULT_INTRA_OP_THREADS = 2` 为桌面 ORT 1.28.0 实测提速值（36.1→21.7ms），待真机核验内存与耗时。
  */
 class OnnxNerClassifier(
     private val context: Context,
     private val onInfo: ((String) -> Unit)? = null,
     private val onError: ((String) -> Unit)? = null,
     private val modelFile: File? = null,
+    private val intraOpThreads: Int = DEFAULT_INTRA_OP_THREADS,
 ) {
     private val lock = Any()
     private var session: OrtSession? = null
@@ -52,7 +54,7 @@ class OnnxNerClassifier(
             val t0 = SystemClock.elapsedRealtime()
             val env = OrtEnvironment.getEnvironment()
             OrtSession.SessionOptions().use { opts ->
-                opts.setIntraOpNumThreads(1)
+                opts.setIntraOpNumThreads(intraOpThreads.coerceIn(1, 4))
                 opts.setInterOpNumThreads(1)
                 opts.setCPUArenaAllocator(false)
                 opts.setMemoryPatternOptimization(false)
@@ -130,6 +132,8 @@ class OnnxNerClassifier(
     }
 
     companion object {
+        /** 桌面 ORT 1.28.0 实测提速值（36.1→21.7ms），待真机核验内存与耗时 */
+        const val DEFAULT_INTRA_OP_THREADS = 2
         const val NUM_CLASSES = 5
     }
 }

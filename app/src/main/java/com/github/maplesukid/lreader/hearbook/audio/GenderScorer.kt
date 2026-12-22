@@ -35,7 +35,8 @@ internal object GenderScorer {
         val isStrong: Boolean,
     )
 
-    // Round 2 dev_books 校准参数（per-channel INT8 实测掉点 0.00pp）
+    // 当前线上模型包已切至 A1-Clean-Drop（103.0 MB），以下校准参数暂沿用 Round 2 MiniRBT 标定值
+    // （6 本真书实测 40/40，后续按需针对 A1-Clean-Drop 重新标定）
     const val TEMPERATURE = 0.8f
     const val T_UNKNOWN_SKIP = 0.65f
     const val T_EVIDENCE_MIN = 0.35f
@@ -57,6 +58,45 @@ internal object GenderScorer {
         "师叔", "师兄", "师弟", "本王", "本座", "老夫", "老子", "本大爷", "本少", "本尊",
         "贫道", "贫僧", "在下",
     )
+
+    /**
+     * 开源严格性别称谓词表（来源：词林扩展版 `=` 行 + OpenHowNet 交叉复核，仅自用测试）：
+     * - 仅允许用于完整词条精确匹配（如 `name.trim()`），严禁在句子里做无边界子串匹配，
+     *   防止“老婆/女儿/大爷/老公/丈夫/男人/太太”污染句中另一位说话人的性别；
+     * - 下面 7 个集合/抽象词做性别先验没问题，但不能作为单人角色名，故在运行时词表中剔除（文件原样保留便于审计）。
+     */
+    private val NON_SINGLETON_TITLE_WORDS: Set<String> = linkedSetOf(
+        "娘子军", "妻妾", "娘儿们", "妇女", "女性", "家庭妇女", "男人家",
+    )
+    private const val FEMALE_TITLES_ASSET = "gender_titles_female.txt"
+    private const val MALE_TITLES_ASSET = "gender_titles_male.txt"
+
+    @Volatile
+    private var femaleTitlesOverride: Set<String>? = null
+    @Volatile
+    private var maleTitlesOverride: Set<String>? = null
+
+    private val bundledFemaleTitles: Set<String> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        filterStrictSingleTitles(BundledLexiconLoader.loadWords(FEMALE_TITLES_ASSET))
+    }
+    private val bundledMaleTitles: Set<String> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        filterStrictSingleTitles(BundledLexiconLoader.loadWords(MALE_TITLES_ASSET))
+    }
+    private val loadedFemaleTitles: Set<String> get() = femaleTitlesOverride ?: bundledFemaleTitles
+    private val loadedMaleTitles: Set<String> get() = maleTitlesOverride ?: bundledMaleTitles
+
+    internal fun filterStrictSingleTitles(raw: Set<String>): Set<String> =
+        raw.filter { it.length >= 2 && it !in NON_SINGLETON_TITLE_WORDS }.toSet()
+
+    /** 只读访问运行时实际生效的严格称谓集合（已过滤集合/抽象词），供测试与诊断核验 */
+    internal val runtimeFemaleTitles: Set<String> get() = loadedFemaleTitles
+    internal val runtimeMaleTitles: Set<String> get() = loadedMaleTitles
+
+    /** 仅用于纯 JVM 单测显式注入词表；传 null 恢复生产默认加载 */
+    internal fun setStrictTitlesForTest(female: Set<String>?, male: Set<String>?) {
+        femaleTitlesOverride = female?.let(::filterStrictSingleTitles)
+        maleTitlesOverride = male?.let(::filterStrictSingleTitles)
+    }
 
     data class EncodedGenderInput(
         val inputIds: LongArray,
@@ -227,6 +267,8 @@ internal object GenderScorer {
         for (w in NON_SINGULAR_PRONOUN_WORDS) {
             if (w in cleaned) cleaned = cleaned.replace(w, "")
         }
+        if (cleaned.isBlank()) return false
+        // 仅使用精调的 12 个强线索词，严禁并入 gender_titles_*.txt 做无边界子串匹配
         return STRONG_CLUE_WORDS.any { it in cleaned }
     }
 
@@ -343,6 +385,136 @@ internal object GenderScorer {
         }
     }
 
+    /**
+     * 轻量两遍流式全书 3 桶定向抽样（与 Phase 0 4b / [sampleTargetedMentions] 严格同口径，同时保持单章内存峰值）：
+     * 1. 第一遍逐章读盘，仅统计 `totalChars` 与各角色命中的轻量坐标 `(chapterIndex, charStart, globalPos, isStrong)`，不驻留原文与窗口字符串；
+     * 2. 按精确 `globalPos * 3 / totalChars` 分前/中/后 3 桶，strong 优先等距抽样并按同样优先级补齐至 [targetCount]；
+     * 3. 第二遍仅重读被最终样本命中的少数章节（每章至多一次），提取句界 <=[maxCtxChars] 字上下文。
+     */
+    suspend fun sampleTargetedMentionsStreaming(
+        chapterCount: Int,
+        readChapter: suspend (Int) -> String?,
+        targetNames: List<String>,
+        targetCount: Int = 30,
+        maxCtxChars: Int = MAX_CONTEXT_CHARS,
+        shouldPause: () -> Boolean = { false },
+    ): Map<String, List<TargetedMention>> {
+        val names = targetNames.filter { it.isNotBlank() }.distinct()
+        if (chapterCount <= 0 || names.isEmpty() || targetCount <= 0) return emptyMap()
+
+        val candidatesBySpeaker = HashMap<String, ArrayList<MentionCandidate>>(names.size)
+        for (name in names) {
+            candidatesBySpeaker[name] = ArrayList(64)
+        }
+
+        // Pass 1: 逐章扫描，仅保留轻量坐标
+        var totalChars = 0L
+        for (chIdx in 0 until chapterCount) {
+            if (shouldPause()) return emptyMap()
+            val text = readChapter(chIdx)
+            if (text.isNullOrEmpty()) continue
+            val chapterBase = totalChars
+            for (name in names) {
+                val seenSentStarts = HashSet<Int>()
+                var from = 0
+                while (from < text.length) {
+                    val found = text.indexOf(name, from)
+                    if (found < 0) break
+                    val foundEnd = found + name.length
+                    val (sentStart, sentEnd) = sentenceBoundsAt(text, found, foundEnd)
+                    if (seenSentStarts.add(sentStart)) {
+                        val sent = text.substring(sentStart, sentEnd)
+                        val isStrong = hasStrongClue(sent, name)
+                        candidatesBySpeaker[name]!!.add(
+                            MentionCandidate(
+                                chapterIndex = chIdx,
+                                chapterPos = chIdx,
+                                charStart = found,
+                                globalPos = chapterBase + found,
+                                isStrong = isStrong,
+                            )
+                        )
+                    }
+                    from = foundEnd
+                }
+            }
+            totalChars += text.length
+        }
+
+        if (totalChars <= 0L) {
+            return names.associateWith { emptyList() }
+        }
+
+        // Exact Phase 0 4b 3-bucket selection using true totalChars
+        val quotas = intArrayOf((targetCount + 2) / 3, (targetCount + 1) / 3, targetCount / 3)
+        val pickedBySpeaker = LinkedHashMap<String, List<MentionCandidate>>(names.size)
+        val neededChapters = HashMap<Int, ArrayList<Pair<String, MentionCandidate>>>()
+
+        for (name in names) {
+            val candidates = candidatesBySpeaker[name]!!
+            if (candidates.isEmpty()) {
+                pickedBySpeaker[name] = emptyList()
+                continue
+            }
+            val selected = if (candidates.size <= targetCount) {
+                candidates
+            } else {
+                val buckets = Array(3) { ArrayList<Int>() }
+                for (i in candidates.indices) {
+                    val b = ((candidates[i].globalPos * 3L) / totalChars).toInt().coerceIn(0, 2)
+                    buckets[b].add(i)
+                }
+                val pickedSet = LinkedHashSet<Int>(targetCount)
+                for (b in 0..2) {
+                    val q = quotas[b]
+                    if (q <= 0 || buckets[b].isEmpty()) continue
+                    val strong = buckets[b].filter { candidates[it].isStrong }
+                    val chosen = pickEvenly(strong, q)
+                    pickedSet.addAll(chosen)
+                    val rem = q - chosen.size
+                    if (rem > 0) {
+                        val weak = buckets[b].filter { !candidates[it].isStrong }
+                        pickedSet.addAll(pickEvenly(weak, rem))
+                    }
+                }
+                if (pickedSet.size < targetCount) {
+                    val remStrong = candidates.indices.filter { it !in pickedSet && candidates[it].isStrong }
+                    pickedSet.addAll(pickEvenly(remStrong, targetCount - pickedSet.size))
+                }
+                if (pickedSet.size < targetCount) {
+                    val remWeak = candidates.indices.filter { it !in pickedSet && !candidates[it].isStrong }
+                    pickedSet.addAll(pickEvenly(remWeak, targetCount - pickedSet.size))
+                }
+                pickedSet.sorted().map { candidates[it] }
+            }
+            pickedBySpeaker[name] = selected
+            for (c in selected) {
+                neededChapters.getOrPut(c.chapterIndex) { ArrayList() }.add(name to c)
+            }
+        }
+
+        // Pass 2: 仅重读命中的少数章节（每章至多一次），提取句界上下文
+        val outBySpeaker = LinkedHashMap<String, ArrayList<Pair<Long, TargetedMention>>>(names.size)
+        for (name in names) {
+            outBySpeaker[name] = ArrayList(pickedBySpeaker[name]!!.size)
+        }
+        for (chIdx in neededChapters.keys.sorted()) {
+            if (shouldPause()) return emptyMap()
+            val text = readChapter(chIdx)
+            if (text.isNullOrEmpty()) continue
+            for ((name, c) in neededChapters[chIdx]!!) {
+                val (prev, next) = extractSentenceBoundContext(text, c.charStart, c.charStart + name.length, maxCtxChars)
+                outBySpeaker[name]!!.add(c.globalPos to TargetedMention(chIdx, prev, name, next, c.isStrong))
+            }
+        }
+
+        val result = LinkedHashMap<String, List<TargetedMention>>(names.size)
+        for (name in names) {
+            result[name] = outBySpeaker[name]!!.sortedBy { it.first }.map { it.second }
+        }
+        return result
+    }
+
     /** 按聚合后的 scoreSum / effSum 给出三态结果 */
     fun decideGender(scoreSum: Float, effSum: Float, minEff: Float = 0f): CharacterGender {
         if (effSum < minEff || effSum <= 0f) return CharacterGender.UNKNOWN
@@ -350,13 +522,20 @@ internal object GenderScorer {
         return if (scoreSum > 0f) CharacterGender.FEMALE else CharacterGender.MALE
     }
 
-    /** 计算文本命中的显式称谓/自称先验分值（限制在 [-2, +2]，正为女、负为男） */
+    /**
+     * 计算文本命中的显式称谓/自称先验分值（限制在 [-2, +2]，正为女、负为男）：
+     * - 内置精调自称/称谓表保持原有口径；
+     * - 开源严格词表（`gender_titles_*.txt`）仅当完整词条 `text.trim()` 精确命中时计分，严禁在句子中做子串扫描。
+     */
     fun priorScoreText(text: String): Float {
-        if (text.isBlank()) return 0f
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed in NON_SINGLETON_TITLE_WORDS) return 0f
         var f = 0
-        for (w in FEMALE_PRIOR) if (text.contains(w)) f++
+        for (w in FEMALE_PRIOR) if (trimmed.contains(w)) f++
+        if (f == 0 && trimmed in loadedFemaleTitles) f++
         var m = 0
-        for (w in MALE_PRIOR) if (text.contains(w)) m++
+        for (w in MALE_PRIOR) if (trimmed.contains(w)) m++
+        if (m == 0 && trimmed in loadedMaleTitles) m++
         return (f - m).toFloat().coerceIn(-2f, 2f)
     }
 }

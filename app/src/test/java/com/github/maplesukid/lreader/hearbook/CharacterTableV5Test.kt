@@ -203,8 +203,7 @@ class CharacterTableV5Test {
     @Test
     fun round2ThresholdsGarbageSpanGuardAndTurnTakingWork() {
         assertEquals(0.30f, OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD, 1e-6f)
-        assertEquals(-1.0f, OnnxDialogScriptEngine.DEFAULT_MARGIN_THRESHOLD, 1e-6f)
-        assertEquals(0.0f, OnnxDialogScriptEngine.ONNX_RECORD_MARGIN_THRESHOLD, 1e-6f)
+        assertEquals(4.0f, OnnxDialogScriptEngine.DEFAULT_MARGIN_THRESHOLD, 1e-6f)
 
         val store = BookCharacterGenderStore()
         store.setManualRole("book-r2", "杜奕非", DialogRole.MALE)
@@ -212,8 +211,8 @@ class CharacterTableV5Test {
 
         val predictor = object : DialogSpeakerPredictor {
             override fun predict(prevCtx: String, quote: String, nextCtx: String) = when {
-                "第一句" in quote -> DialogSpeakerPredictor.Prediction(0.05f, "杜奕非", 3.5f)
-                "第二句" in quote -> DialogSpeakerPredictor.Prediction(0.05f, "任芊芊", 3.5f)
+                "第一句" in quote -> DialogSpeakerPredictor.Prediction(0.05f, "杜奕非", 5.0f)
+                "第二句" in quote -> DialogSpeakerPredictor.Prediction(0.05f, "任芊芊", 5.0f)
                 "第三句" in quote -> DialogSpeakerPredictor.Prediction(0.05f, null, -3.0f) // 纯对白无动作 -> 轮替回杜奕非(M)
                 "第四句" in quote -> DialogSpeakerPredictor.Prediction(
                     0.05f,
@@ -221,7 +220,7 @@ class CharacterTableV5Test {
                     5.0f,
                 )
                 "旁白" in quote -> DialogSpeakerPredictor.Prediction(0.35f, "杜奕非", 4.0f) // >= 0.30f 判旁白
-                else -> DialogSpeakerPredictor.Prediction(0.05f, "路人甲", -0.5f) // -1.0 <= m < 0.0：可查表但不收录
+                else -> DialogSpeakerPredictor.Prediction(0.05f, "路人甲", -0.5f) // m < 4.0f：不查表也不收录
             }
         }
         val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
@@ -329,15 +328,50 @@ class CharacterTableV5Test {
         } finally {
             tmpDir.deleteRecursively()
         }
+        // 4. 无样本角色标记已扫 & 别名 replaceGenderEvidence 统一按规范名存储并清理旧别名键
+        store.markTargetedGenderScanned("book-g", "失踪配角")
+        assertTrue(store.isTargetedGenderScanned("book-g", "失踪配角"))
+
+        store.recordNerChapterEntities(
+            "book-a",
+            0,
+            listOf(
+                NerChunkTokenizer.BioSpan("周晓晓", "周晓晓", 0, 3, 0.95f, 3),
+                NerChunkTokenizer.BioSpan("晓晓", "晓晓", 4, 6, 0.95f, 2),
+            ),
+        )
+        store.recordOnnxSpeaker("book-a", "周晓晓")
+        store.recordOnnxSpeaker("book-a", "晓晓")
+        assertTrue(store.mergeAlias("book-a", "晓晓", "周晓晓"))
+        store.recordGenderEvidence("book-a", "晓晓", mVotes.first())
+        store.replaceGenderEvidence("book-a", "晓晓", fVotes.take(5))
+        assertTrue(store.isTargetedGenderScanned("book-a", "周晓晓"))
+        assertTrue(store.isTargetedGenderScanned("book-a", "晓晓"))
+        assertEquals(CharacterGender.FEMALE, store.listCharacters("book-a").first { it.name == "周晓晓" }.gender)
+        assertTrue(store.formatEvidenceSummary("book-a", listOf("周晓晓")).contains("vf=5/vm=0"))
     }
 
     @Test
     fun physicalConstraintsBlockSelfVocativePureSfxAndWeakTitleFlip() {
-        // 1. 纯标点/纯拟声直判旁白，但不误伤“嗯/好/哦”等真实短对白
+        // 1. 纯标点/纯拟声三层拦截拆清日志标签（仅判旁白不删字），且不误伤“嗯/好/哦”等真实短对白
+        assertEquals("sfx_punct", OnnxDialogScriptEngine.classifySfxOrPunctReason("", "……", ""))
+        assertEquals("sfx_frame", OnnxDialogScriptEngine.classifySfxOrPunctReason("门口传来“", "滋啦", "”的响声。"))
+        assertEquals("sfx_fallback", OnnxDialogScriptEngine.classifySfxOrPunctReason("", "呼——", ""))
         assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("……"))
         assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("呼——"))
         assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("呼呼——"))
         assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("呜呜"))
+        // 纯 JVM 测试没有 Android assets，核心拟声词由 LexiconAssetsTest 注入并单独验证；此处临时注入后验证词表路径
+        OnnxDialogScriptEngine.setSfxWordsForTest(setOf("哗啦啦"))
+        try {
+            assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("哗啦啦"))
+        } finally {
+            OnnxDialogScriptEngine.setSfxWordsForTest(null)
+        }
+        assertTrue(OnnxDialogScriptEngine.isFramedSfxQuote("嘴里发出“", "呜呜", "”的声音。"))
+        assertTrue(OnnxDialogScriptEngine.isFramedSfxQuote("门口传来“", "滋啦", "”的响声。"))
+        assertTrue(OnnxDialogScriptEngine.isFramedSfxQuote("“", "砰", "”的一声。"))
+        assertFalse(OnnxDialogScriptEngine.isFramedSfxQuote("杜奕非道：“", "你别走", "”"))
         assertFalse(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("嗯。"))
         assertFalse(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("好。"))
         assertFalse(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("哦！"))

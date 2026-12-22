@@ -300,7 +300,7 @@ class HearBookTts(context: Context) {
 
     fun activeDialogModelLabel(): String = if (onnxActive) "已启用" else "内置规则"
 
-    /** 按本地 4 文件模型包就绪状态自动装配策略（Round 2 正式版阈值：narr=0.30f, lookup margin=-1.0f） */
+    /** 按本地 4 文件模型包就绪状态自动装配策略（speaker-100M-NarrBal dev 标定阈值：narr=0.30f, margin=4.0f） */
     fun refreshScriptEngine() {
         val ready = DialogClassifierStorage.isReady(appContext)
         if (ready == onnxActive) return
@@ -414,18 +414,30 @@ class HearBookTts(context: Context) {
         characterStore.untargetedConfirmedSpeakers(bookId, limit)
 
     /**
-     * 对已确认说话人执行全书 3 桶定向性别采样（复用单个 `OnnxGenderClassifier` 会话）：
-     * - 仅用纯字符串 `indexOf` 扫全书并按强线索词优先、前/中/后 3 桶等距抽 [sampleCount] 句；
-     * - 以句界 <=150 字窗口喂给 `gender.int8.onnx`，并原子替换该角色的旧滑窗证据。
+     * 单遍/两遍流式全书 3 桶定向性别采样（供后台调度使用，不将整本小说一次性读进内存）。
+     * - 仅遍历章节一遍，所有说话人共享同一次磁盘读取；
+     * - 对样本数 >=5 且成功率不足一半的角色保留旧证据不替换，防止模型抖动/ teardown 污染角色表。
      */
-    internal suspend fun targetedScanSpeakers(
+    internal suspend fun targetedScanSpeakersStreaming(
         bookId: String,
         speakerNames: List<String>,
-        chapters: List<Pair<Int, String>>,
+        chapterCount: Int,
+        readChapter: suspend (Int) -> String?,
         sampleCount: Int = TARGETED_GENDER_SAMPLE_COUNT,
         shouldPause: () -> Boolean = { false },
     ): Int {
-        if (bookId.isBlank() || speakerNames.isEmpty() || chapters.isEmpty() || !DialogClassifierStorage.isReady(appContext)) return 0
+        val names = speakerNames.filter { it.isNotBlank() }.distinct()
+        if (bookId.isBlank() || names.isEmpty() || chapterCount <= 0 || !DialogClassifierStorage.isReady(appContext)) return 0
+        if (shouldPause()) return 0
+        val sampledBySpeaker = GenderScorer.sampleTargetedMentionsStreaming(
+            chapterCount = chapterCount,
+            readChapter = readChapter,
+            targetNames = names,
+            targetCount = sampleCount,
+            maxCtxChars = GENDER_CTX_CHARS,
+            shouldPause = shouldPause,
+        )
+        if (sampledBySpeaker.isEmpty() || shouldPause()) return 0
         val wp = runCatching { WordPieceTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext)) }.getOrNull()
             ?: return 0
         val genderClf = OnnxGenderClassifier(
@@ -434,18 +446,17 @@ class HearBookTts(context: Context) {
             onError = { err -> HearBookLog.error("性别", err) },
         )
         var scannedSpeakers = 0
+        var emptyMarkedSpeakers = 0
         val touched = LinkedHashSet<String>()
         try {
-            for (name in speakerNames.distinct()) {
+            for (name in names) {
                 if (shouldPause()) break
-                if (name.isBlank()) continue
-                val samples = GenderScorer.sampleTargetedMentions(
-                    chapters = chapters,
-                    targetName = name,
-                    targetCount = sampleCount,
-                    maxCtxChars = GENDER_CTX_CHARS,
-                )
-                if (samples.isEmpty()) continue
+                val samples = sampledBySpeaker[name].orEmpty()
+                if (samples.isEmpty()) {
+                    characterStore.markTargetedGenderScanned(bookId, name)
+                    emptyMarkedSpeakers++
+                    continue
+                }
                 val deltas = ArrayList<GenderScorer.EvidenceDelta>(samples.size)
                 var aborted = false
                 for (m in samples) {
@@ -463,6 +474,11 @@ class HearBookTts(context: Context) {
                     deltas.add(GenderScorer.scoreLogits(gLogits))
                 }
                 if (aborted) break
+                val minRequired = if (samples.size >= 5) (samples.size + 1) / 2 else 1
+                if (deltas.size < minRequired) {
+                    HearBookLog.info("角色", "定向全书采样跳过：$name（成功 ${deltas.size}/${samples.size}，低于最小可靠阈值 $minRequired，保留旧证据）")
+                    continue
+                }
                 val selfPrior = GenderScorer.priorScoreText(name)
                 characterStore.replaceGenderEvidence(bookId, name, deltas, priorDeltaSum = selfPrior)
                 touched.add(name)
@@ -471,12 +487,15 @@ class HearBookTts(context: Context) {
             if (scannedSpeakers > 0) {
                 invalidateBookScriptCache(bookId)
                 val summary = characterStore.formatEvidenceSummary(bookId, touched, limit = scannedSpeakers)
-                HearBookLog.info("角色", "定向全书采样完成：+$scannedSpeakers 人（每角色最多 $sampleCount 句）；$summary")
+                val emptyNote = if (emptyMarkedSpeakers > 0) "，无样本已跳过 $emptyMarkedSpeakers 人" else ""
+                HearBookLog.info("角色", "定向全书流式采样完成：+$scannedSpeakers 人（每角色最多 $sampleCount 句$emptyNote）；$summary")
+            } else if (emptyMarkedSpeakers > 0) {
+                HearBookLog.info("角色", "定向全书流式采样：无样本已标记跳过 $emptyMarkedSpeakers 人")
             }
         } finally {
             genderClf.close()
         }
-        return scannedSpeakers
+        return scannedSpeakers + emptyMarkedSpeakers
     }
 
     /** 手动合并别名，并仅清空内存中的剧本解析缓存（不动已缓存音频） */

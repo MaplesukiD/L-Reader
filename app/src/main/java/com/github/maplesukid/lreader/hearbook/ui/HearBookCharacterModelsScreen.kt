@@ -41,6 +41,7 @@ import com.github.maplesukid.tts.local.DialogClassifierStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * 全局「角色识别模型」管理页（与「离线语音包」严格分离）：
@@ -51,6 +52,9 @@ fun HearBookCharacterModelsScreen() {
     val context = LocalContext.current
     val vm: HearBookViewModel = viewModel()
     val scope = rememberCoroutineScope()
+    val packSizeText = remember {
+        String.format(Locale.ROOT, "%.1f MB", DialogClassifierStorage.TOTAL_PACK_BYTES / 1024.0 / 1024.0)
+    }
 
     var ready by remember { mutableStateOf(DialogClassifierStorage.isReady(context)) }
     var downloading by remember { mutableStateOf(false) }
@@ -78,9 +82,9 @@ fun HearBookCharacterModelsScreen() {
                     )
                     Text(
                         when {
-                            downloading -> "30.6 MB · 下载中"
-                            ready -> "30.6 MB · 已启用"
-                            else -> "30.6 MB · 未下载"
+                            downloading -> "$packSizeText · 下载中"
+                            ready -> "$packSizeText · 已启用"
+                            else -> "$packSizeText · 未下载"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -124,7 +128,16 @@ fun HearBookCharacterModelsScreen() {
                                     progress = 0f
                                     error = null
                                     scope.launch {
-                                        val res = DialogClassifierStorage.download(context.applicationContext) { progress = it }
+                                        var lastReported = -1f
+                                        var lastReportedMs = 0L
+                                        val res = DialogClassifierStorage.download(context.applicationContext) { p ->
+                                            val now = android.os.SystemClock.elapsedRealtime()
+                                            if (p >= 1f || lastReported < 0f || kotlin.math.abs(p - lastReported) >= 0.01f || now - lastReportedMs >= 100L) {
+                                                lastReported = p
+                                                lastReportedMs = now
+                                                progress = p
+                                            }
+                                        }
                                         downloading = false
                                         if (res.isSuccess) {
                                             ready = DialogClassifierStorage.isReady(context)

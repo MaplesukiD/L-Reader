@@ -1,7 +1,10 @@
 package com.github.maplesukid.tts.local
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -11,24 +14,28 @@ import java.security.MessageDigest
 
 /**
  * 端侧离线角色识别模型包（ner / gender / speaker / vocab）的存储与按需下载器。
- * 托管于用户公开 ModelScope 仓库：MaplesukiD/lreader-role-models
+ * 托管于用户公开 ModelScope 仓库：MaplesukiD/lreader-dialog-gender-onnx（合计 253.6 MB）：
+ * - `ner.int8.onnx` = `ner-6L`（59.8 MB，40 章泛称误报 0/183）
+ * - `gender.int8.onnx` = `A1-Clean-Drop`（103.0 MB，6 本书 40/40，换名反转 56.79%→17.16%）
+ * - `speaker.int8.onnx` = `speaker-100M-NarrBal`（103.0 MB，3 章交替对话 margin=4.0 跳戏 18.27%）
+ * - `vocab.txt` 与旧版 Round 2 逐行一致
  */
 object DialogClassifierStorage {
 
-    const val MODEL_REPO = "MaplesukiD/lreader-role-models"
+    const val MODEL_REPO = "MaplesukiD/lreader-dialog-gender-onnx"
     private const val DIR_NAME = "dialog_gender_onnx"
 
     const val NER_FILE = "ner.int8.onnx"
-    const val NER_BYTES = 10_619_731L
-    const val NER_SHA256 = "d8219e54958b3ac98357247dbfe2ac87b5b73cc35b921805fba9c65cad89aeb7"
+    const val NER_BYTES = 59_823_160L
+    const val NER_SHA256 = "5dfacc6b230380476a22142c4c5f96ed251c9a5458b8f8b8f81de6dfb168a8c8"
 
     const val GENDER_FILE = "gender.int8.onnx"
-    const val GENDER_BYTES = 10_694_881L
-    const val GENDER_SHA256 = "362e2ee6c417d248c57f9509b4f88d9cd1ee8cd675b2e38eb14926f31e8c3e37"
+    const val GENDER_BYTES = 102_992_402L
+    const val GENDER_SHA256 = "3a06e567bc9261c6a5da43d648b37e169041e16cb2fdcdf583ea47b6d8f1fdad"
 
     const val SPEAKER_FILE = "speaker.int8.onnx"
-    const val SPEAKER_BYTES = 10_626_603L
-    const val SPEAKER_SHA256 = "aca3159a323bbd45230ba4323837583d37d4332edf70f59d9efc46f0ac8755d6"
+    const val SPEAKER_BYTES = 102_997_517L
+    const val SPEAKER_SHA256 = "72b89fceb2b85a904b5f24c2ff12169313b9876658c7f2ceda79473f47abf06a"
 
     const val VOCAB_FILE = "vocab.txt"
     const val VOCAB_BYTES = 109_540L
@@ -100,6 +107,7 @@ object DialogClassifierStorage {
     private fun downloadSingleFile(
         dir: File,
         spec: ModelFileSpec,
+        onCancelCheck: () -> Unit = {},
         onBytesDelta: (Long) -> Unit,
     ) {
         val target = File(dir, spec.name)
@@ -110,17 +118,17 @@ object DialogClassifierStorage {
             instanceFollowRedirects = true
         }
         try {
+            onCancelCheck()
             val code = conn.responseCode
             require(code in 200..299) { "下载 ${spec.name} 失败：HTTP $code" }
-            var reported = 0L
             conn.inputStream.use { input ->
                 FileOutputStream(part).use { out ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
+                        onCancelCheck()
                         val n = input.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
-                        reported += n
                         onBytesDelta(n.toLong())
                     }
                 }
@@ -149,17 +157,23 @@ object DialogClassifierStorage {
         context: Context,
         onProgress: (Float) -> Unit = {},
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        val ctx = currentCoroutineContext()
+        try {
             val dir = modelDir(context).apply { mkdirs() }
             val keepNames = PACK_FILES.map { it.name }.toSet()
             var doneBytes = 0L
             PACK_FILES.forEach { spec ->
+                ctx.ensureActive()
                 val existing = File(dir, spec.name)
                 if (verifyFile(existing, spec.bytes, spec.sha256)) {
                     doneBytes += spec.bytes
                     onProgress((doneBytes.toFloat() / TOTAL_PACK_BYTES.toFloat()).coerceIn(0f, 1f))
                 } else {
-                    downloadSingleFile(dir, spec) { delta ->
+                    downloadSingleFile(
+                        dir = dir,
+                        spec = spec,
+                        onCancelCheck = { ctx.ensureActive() },
+                    ) { delta ->
                         doneBytes += delta
                         onProgress((doneBytes.toFloat() / TOTAL_PACK_BYTES.toFloat()).coerceIn(0f, 1f))
                     }
@@ -170,6 +184,11 @@ object DialogClassifierStorage {
                 if (f.name !in keepNames) runCatching { f.delete() }
             }
             onProgress(1f)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 }

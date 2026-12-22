@@ -172,12 +172,10 @@ internal class OnnxDialogScriptEngine(
 ) : DialogScriptEngine {
 
     companion object {
-        /** Round 2 dev/fresh_test 标定的查表默认阈值（softmax(type_logits)[1] >= 0.30f 判旁白） */
+        /** speaker-100M-NarrBal 沿用 0.30f（3 章真实交替对话实测 narration=0.30, margin=4.0 跳戏 18.27% / 19/104） */
         const val DEFAULT_NARRATION_THRESHOLD = 0.30f
-        /** Round 2 查表模式 sweet spot（fresh P=0.801 / R=0.608 / F1=0.691，legacy P=0.920 / R=0.716） */
-        const val DEFAULT_MARGIN_THRESHOLD = -1.0f
-        /** Round 2 收录模式高置信门槛（fresh P=0.801 / legacy P=0.801，拦截低分误框） */
-        const val ONNX_RECORD_MARGIN_THRESHOLD = 0.0f
+        /** speaker-100M-NarrBal dev（1,450 条）标定阈值（fresh_test 1,828 条显式精确 P=0.9360；3 章真实跳戏率 18.27% vs margin=0.0 的 21.15%），同时作为高置信收录门槛 */
+        const val DEFAULT_MARGIN_THRESHOLD = 4.0f
         const val MAX_SPAN_TOKENS = 6
         const val MAX_SPAN_CHARS = 6
         private const val MAX_RUNTIME_SPAN_CHARS = 8
@@ -188,17 +186,111 @@ internal class OnnxDialogScriptEngine(
             "(?:说道|笑道|问道|答道|喊道|叫道|喝道|叹道|哼道|怒道|骂道|轻声|低声|沉声|冷声|开口|回应|反问|追问|嘀咕|喃喃|抱怨道|解释道|提醒道|催促道|[道说笑问喊叫喝答叹哼嚷])[：:]?\\s*“?$"
         )
         private val DIRTY_SPAN_CHAR_REGEX = Regex("[\\n\\r\\t，,。！？!?；;：:“”\"'（）()【】\\[\\]]")
-        /** 纯标点/纯拟声引语（绝不含“嗯/哦/好/是/不/啊”等真实短对白），直判旁白避免强抓说话人 */
+        /** 纯标点/纯拟声引语（绝不含“嗯/哦/好/是/不/啊”等真实短对白），直判旁白避免强抓说话人（不影响朗读） */
         private val PURE_PUNCT_REGEX = Regex("^[\\s…—─━·・\\-.,!?！？。，、~～]+$")
-        private val PURE_SFX_REGEX = Regex("^(?:呸|呜+|吱+|呼+|嘶+|砰+|咚+|咔嚓|咯咯|刷+|唰+|嗡+|轰+|咔+|啪+|滴+|嘀+|叮+|铃+)[…—─━\\-!！?？。~～]*$")
+        /** 最小线性兜底词表（补 jieba `o` 核心表未收的 `呼/呼呼/呸/呜呜` 等拟声；绝不含“嗯/哦/好/是/不/啊”等短对白） */
+        private val SFX_FALLBACK_MULTI = arrayOf(
+            "噼里啪啦", "咔嚓", "咔嗒", "啪嗒", "噗嗤", "扑通", "嘎吱", "咕噜", "哗啦",
+            "轰隆", "哐当", "叮当", "咯咯", "沙沙", "哒哒", "嗒嗒",
+        )
+        private const val SFX_FALLBACK_SINGLE_CHARS = "呸呜吱呼嘶砰嘭咚刷唰嗡轰咔啪哗嗖咻滴嘀叮铃"
+        private const val SFX_TRAILING_PUNCT_CHARS = "…—─━-!！?？。~～"
+        private const val SFX_WORDS_ASSET = "sfx_words.txt"
+        /** 仅剥离引语外围/中间的标点与拖长音符号，不删汉字本身 */
+        private val SFX_WORD_DECORATION_REGEX = Regex("[\\s…—─━·・\\-_,.!?;:！？。，、；：~～“”\"'‘’「」『』]+")
+        @Volatile
+        private var sfxWordsOverride: Set<String>? = null
+        /** 懒加载的 jieba `o` 类 173 核心拟声词表；缺失时打 warn 日志并返回空集，退回句式框架与正则兜底 */
+        private val bundledSfxWords: Set<String> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            BundledLexiconLoader.loadWords(SFX_WORDS_ASSET)
+        }
+        private val sfxWords: Set<String> get() = sfxWordsOverride ?: bundledSfxWords
+        /** 强拟声后缀框架（如 `“砰”的一声` / `“咔嚓”一响`，极少包正常对白） */
+        private val SFX_STRONG_FRAME_SUFFIX_REGEX = Regex("^”?\\s*(?:的一声|了一声|一响)")
+        /** 弱句式框架（如 `传来“…”` / `响起“…”` / `发出“…”` / `“…”的声音`，常夹带短呼喊对白，须校验严格拟声特征） */
+        private val SFX_WEAK_FRAME_PREFIX_REGEX = Regex("(?:发出|传来|响起)\\s*“?$")
+        private val SFX_WEAK_FRAME_SUFFIX_REGEX = Regex("^”?\\s*(?:的声音|的响声|的响)")
+        /** 弱框架内允许视作拟声的严格字符集（不含易混口语/动词字，避免吞掉正常短对白） */
+        private const val SFX_STRICT_ONOMATOPOEIA_CHARS =
+            "呸呜吱呼嘶砰嘭咚咔嚓嗒啪噗嗤嘎咕噜哗轰隆哐叮咯哒刷唰嗡嗖咻滴嘀铃滋啦哩唧叽噼嘟哔铛锵哧啐嘤呱哌咧淅沥潺窸窣"
         /** 引号开头的显式呼语（用于拦截“自己喊自己”，如“崔秘书，…”≠崔子嫣、“禹哥，…”≠鳌禹） */
         private val LEADING_VOCATIVE_REGEX = Regex("^\\s*([\\u4e00-\\u9fffA-Za-z]{2,5})[，,！!？?、…—]")
         private val VOCATIVE_ROLE_SUFFIX_REGEX = Regex("(?:秘书|警官|医生|护士|教授|老师|老板|队长|经理|总监|主任|院长|局长|校长|师兄|师姐|师弟|师妹|师父|师叔|夫人|小姐|公子|少爷|王爷|公主|郡主|大人|前辈|道友|哥|姐|叔|伯|爷|姨|婶|弟|妹)$")
 
+        /**
+         * O(n) 无回溯拟声兜底匹配（替代原嵌套量词 `PURE_SFX_REGEX`，杜绝长串拖长音触发指数级 ReDoS）。
+         */
+        private fun matchesPureSfxFallback(text: String): Boolean {
+            var end = text.length
+            while (end > 0 && text[end - 1] in SFX_TRAILING_PUNCT_CHARS) {
+                end--
+            }
+            if (end <= 0) return false
+            var i = 0
+            while (i < end) {
+                var matchedMulti = false
+                if (end - i >= 2) {
+                    for (token in SFX_FALLBACK_MULTI) {
+                        if (end - i >= token.length && text.regionMatches(i, token, 0, token.length)) {
+                            i += token.length
+                            matchedMulti = true
+                            break
+                        }
+                    }
+                }
+                if (matchedMulti) continue
+                if (text[i] in SFX_FALLBACK_SINGLE_CHARS) {
+                    i++
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+
+        /**
+         * 拟声/纯标点三层拦截原因（仅判旁白不删字，保证连贯朗读）：
+         * - `sfx_punct`：空串或纯标点
+         * - `sfx_dict`：`sfx_words.txt`（jieba `o` 类 173 核心词）
+         * - `sfx_frame`：区分强框架（`的一声/了一声/一响`）与弱框架（`传来/响起/发出/的声音` + 严格拟声特征）
+         * - `sfx_fallback`：最小线性兜底（`呼/呼呼/呸/呜呜` 等）
+         */
+        internal fun classifySfxOrPunctReason(prevCtx: String, inner: String, nextCtx: String): String? {
+            val t = inner.trim()
+            if (t.isEmpty() || PURE_PUNCT_REGEX.matches(t)) return "sfx_punct"
+            val coreWord = SFX_WORD_DECORATION_REGEX.replace(t, "")
+            if (coreWord.isNotEmpty() && coreWord in sfxWords) return "sfx_dict"
+            if (isFramedSfxQuote(prevCtx, t, nextCtx)) return "sfx_frame"
+            if (matchesPureSfxFallback(t)) return "sfx_fallback"
+            return null
+        }
+
         internal fun isPurePunctOrSfxQuote(inner: String): Boolean {
             val t = inner.trim()
-            if (t.isEmpty()) return true
-            return PURE_PUNCT_REGEX.matches(t) || PURE_SFX_REGEX.matches(t)
+            if (t.isEmpty() || PURE_PUNCT_REGEX.matches(t)) return true
+            val coreWord = SFX_WORD_DECORATION_REGEX.replace(t, "")
+            if (coreWord.isNotEmpty() && coreWord in sfxWords) return true
+            return matchesPureSfxFallback(t)
+        }
+
+        /** 只读访问已加载的拟声词集合，供测试与诊断核验，不暴露可变集合 */
+        internal fun loadedSfxWords(): Set<String> = sfxWords
+
+        /** 仅用于纯 JVM 单测显式注入词表；传 null 恢复生产默认加载 */
+        internal fun setSfxWordsForTest(words: Set<String>?) {
+            sfxWordsOverride = words
+        }
+
+        internal fun isFramedSfxQuote(prevCtx: String, inner: String, nextCtx: String): Boolean {
+            val core = NON_WORD_REGEX.replace(inner, "")
+            if (core.isEmpty() || core.length > 4) return false
+            if (SFX_STRONG_FRAME_SUFFIX_REGEX.containsMatchIn(nextCtx)) {
+                return matchesPureSfxFallback(core) || core.all { it in SFX_STRICT_ONOMATOPOEIA_CHARS }
+            }
+            if (SFX_WEAK_FRAME_SUFFIX_REGEX.containsMatchIn(nextCtx) || SFX_WEAK_FRAME_PREFIX_REGEX.containsMatchIn(prevCtx)) {
+                return matchesPureSfxFallback(core) || core.all { it in SFX_STRICT_ONOMATOPOEIA_CHARS }
+            }
+            return false
         }
 
         internal fun isSelfVocativeMismatch(inner: String, candidateSpan: String): Boolean {
@@ -457,22 +549,20 @@ internal class OnnxDialogScriptEngine(
             return null
         }
         val cleanSpan = sanitizeRuntimeSpan(pred.speakerSpan)
-        val isSfxOrPunct = isPurePunctOrSfxQuote(slot.inner)
+        val sfxReason = classifySfxOrPunctReason(slot.prevCtx, slot.inner, slot.nextCtx)
         val isSelfVoc = cleanSpan != null && isSelfVocativeMismatch(slot.inner, cleanSpan)
         val hasSpeechVerb = SPEECH_VERB_TAIL_REGEX.containsMatchIn(slot.prevCtx)
         val (role, via) = when {
-            isSfxOrPunct -> DialogRole.NARRATION to "sfx_narr"
+            sfxReason != null -> DialogRole.NARRATION to sfxReason
             pred.narrationProb >= narrationThreshold -> DialogRole.NARRATION to "onnx_narr"
             cleanSpan != null && !isSelfVoc && pred.spanMargin >= marginThreshold -> {
-                // 仅当非旁白且 margin 达高置信门槛时收录候选说话人（不注入任何性别票）
-                if (pred.spanMargin >= ONNX_RECORD_MARGIN_THRESHOLD) {
-                    bookGenderStore.recordOnnxSpeaker(
-                        bookId = bookId,
-                        rawSpan = cleanSpan,
-                        contextText = pred.spanContextText,
-                        spanCharStart = pred.spanCharStart,
-                    )
-                }
+                // 非旁白且 margin 达查表/高置信门槛（默认 4.0f）时收录候选说话人（不注入任何性别票）
+                bookGenderStore.recordOnnxSpeaker(
+                    bookId = bookId,
+                    rawSpan = cleanSpan,
+                    contextText = pred.spanContextText,
+                    spanCharStart = pred.spanCharStart,
+                )
                 val res = bookGenderStore.resolveSpeakerWithTrace(
                     bookId = bookId,
                     rawSpan = cleanSpan,
@@ -678,7 +768,9 @@ internal class OnnxDialogScriptEngine(
 
             val pred = predictor.predict(prevCtx, innerQuote, nextCtx)
             val cleanSpan = sanitizeRuntimeSpan(pred?.speakerSpan)
+            val isSfxOrPunct = classifySfxOrPunctReason(prevCtx, innerQuote, nextCtx) != null
             val resolved = when {
+                isSfxOrPunct -> DialogRole.NARRATION
                 pred == null -> piece.role
                 pred.narrationProb >= narrationThreshold -> DialogRole.NARRATION
                 cleanSpan != null && pred.spanMargin >= marginThreshold -> {
