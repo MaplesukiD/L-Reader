@@ -181,4 +181,20 @@ class HearBookDaoTest {
         assertNull(dao.audioProgress("b1"))
         assertNull(dao.audioChapter("b1", 0))
     }
+
+    @Test
+    fun chapterContentsBatchQueriesMatchPerChapterRead() = runBlocking {
+        dao.upsertBook(book("b1", chapterCount = 5))
+        dao.upsertBook(book("b2", chapterCount = 2))
+        dao.upsertChapters((0 until 5).map { chapter("b1", it) })
+        dao.upsertChapters((0 until 2).map { chapter("b2", it) })
+
+        val rangeRows = dao.chapterContentsRange("b1", 1, 4)
+        assertEquals(listOf(1, 2, 3), rangeRows.map { it.idx })
+        assertEquals(listOf("正文1", "正文2", "正文3"), rangeRows.map { it.content })
+
+        val sparseRows = dao.chapterContentsByIndices("b1", listOf(4, 0, 2, 99))
+        assertEquals(listOf(0, 2, 4), sparseRows.map { it.idx })
+        assertEquals(listOf("正文0", "正文2", "正文4"), sparseRows.map { it.content })
+    }
 }

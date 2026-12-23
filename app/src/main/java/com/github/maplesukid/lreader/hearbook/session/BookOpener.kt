@@ -58,6 +58,7 @@ class BookOpener(
         suspend fun computeSigState(first: Int, rest: Int): SigState
         fun applyHearFlag(on: Boolean)
         fun stopAll()
+        fun onBookContextChanged(newBookId: String) {}
         fun reportStatus(text: String)
         fun ensureService()
     }
@@ -148,6 +149,7 @@ class BookOpener(
     }
 
     fun openBook(id: String) {
+        deps.onBookContextChanged(id)
         deps.stopAll()
         // 换书清播放列表：别书的条目留着没用，还会干扰章节边界判断
         deps.player?.reset()
@@ -193,6 +195,7 @@ class BookOpener(
     }
 
     fun backToShelf() {
+        deps.onBookContextChanged("")
         reading.beginOpen()
         reading.clearAnchor()
         reading.setRoute(ReadingSession.ReaderRoute.Shelf)

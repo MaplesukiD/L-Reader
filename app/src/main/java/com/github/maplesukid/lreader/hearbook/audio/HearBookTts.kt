@@ -292,11 +292,25 @@ class HearBookTts(context: Context) {
 
     internal val isSynthesizing: Boolean get() = activeSynthCount.get() > 0
 
+    private suspend fun awaitForegroundIdle(
+        shouldPause: () -> Boolean,
+        externalBusy: () -> Boolean = { false },
+    ): Boolean {
+        while (!shouldPause() && (isSynthesizing || externalBusy())) {
+            delay(150L)
+        }
+        return !shouldPause()
+    }
+
     init {
         refreshScriptEngine()
     }
 
     fun isRoleModelsReady(): Boolean = DialogClassifierStorage.isReady(appContext)
+
+    fun currentModelPackId(): String =
+        if (DialogClassifierStorage.isReady(appContext)) DialogClassifierStorage.MODEL_PACK_ID
+        else BookCharacterGenderStore.MODEL_PACK_RULE
 
     fun activeDialogModelLabel(): String = if (onnxActive) "已启用" else "内置规则"
 
@@ -391,9 +405,19 @@ class HearBookTts(context: Context) {
         characterStore.markWarmedUp(bookId)
     }
 
-    /** 从磁盘缓存加载整书角色性别表，命中且已预热返回 true */
+    /** 从磁盘缓存加载整书角色性别表（按当前模型包指纹校验，升级模型包时自动清理旧自动证据并保留手动项） */
     fun loadBookCharacterCache(bookId: String, file: File): Boolean =
-        characterStore.loadFromFile(bookId, file)
+        characterStore.loadFromFile(bookId, file, expectedModelPackId = currentModelPackId())
+
+    /** 核对内存中当前书的模型包指纹，若检测到升级则清空旧自动证据与剧本缓存 */
+    internal fun ensureBookModelPack(bookId: String): Boolean {
+        val cleared = characterStore.ensureModelPack(bookId, currentModelPackId())
+        if (cleared) invalidateBookScriptCache(bookId)
+        return cleared
+    }
+
+    internal fun isBookCharacterCacheDirty(bookId: String): Boolean =
+        characterStore.isDirty(bookId)
 
     /** 将整书角色性别表落盘 */
     fun saveBookCharacterCache(bookId: String, file: File) {
@@ -425,10 +449,12 @@ class HearBookTts(context: Context) {
         readChapter: suspend (Int) -> String?,
         sampleCount: Int = TARGETED_GENDER_SAMPLE_COUNT,
         shouldPause: () -> Boolean = { false },
+        readChapterBatch: (suspend (List<Int>) -> Map<Int, String>)? = null,
+        externalBusy: () -> Boolean = { false },
     ): Int {
         val names = speakerNames.filter { it.isNotBlank() }.distinct()
         if (bookId.isBlank() || names.isEmpty() || chapterCount <= 0 || !DialogClassifierStorage.isReady(appContext)) return 0
-        if (shouldPause()) return 0
+        if (!awaitForegroundIdle(shouldPause, externalBusy)) return 0
         val sampledBySpeaker = GenderScorer.sampleTargetedMentionsStreaming(
             chapterCount = chapterCount,
             readChapter = readChapter,
@@ -436,8 +462,11 @@ class HearBookTts(context: Context) {
             targetCount = sampleCount,
             maxCtxChars = GENDER_CTX_CHARS,
             shouldPause = shouldPause,
+            readChapterBatch = readChapterBatch,
+            awaitForegroundIdle = { awaitForegroundIdle(shouldPause, externalBusy) },
         )
         if (sampledBySpeaker.isEmpty() || shouldPause()) return 0
+        if (!awaitForegroundIdle(shouldPause, externalBusy)) return 0
         val wp = runCatching { WordPieceTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext)) }.getOrNull()
             ?: return 0
         val genderClf = OnnxGenderClassifier(
@@ -460,11 +489,10 @@ class HearBookTts(context: Context) {
                 val deltas = ArrayList<GenderScorer.EvidenceDelta>(samples.size)
                 var aborted = false
                 for (m in samples) {
-                    if (shouldPause()) {
+                    if (!awaitForegroundIdle(shouldPause, externalBusy)) {
                         aborted = true
                         break
                     }
-                    if (isSynthesizing) delay(80L)
                     val gEnc = GenderScorer.encodeMention(wp, m.prevCtx, m.target, m.nextCtx)
                     val gLogits = genderClf.predictGenderLogits(
                         inputIds = gEnc.inputIds,
@@ -479,8 +507,8 @@ class HearBookTts(context: Context) {
                     HearBookLog.info("角色", "定向全书采样跳过：$name（成功 ${deltas.size}/${samples.size}，低于最小可靠阈值 $minRequired，保留旧证据）")
                     continue
                 }
-                val selfPrior = GenderScorer.priorScoreText(name)
-                characterStore.replaceGenderEvidence(bookId, name, deltas, priorDeltaSum = selfPrior)
+                // A1-Clean-Drop 对齐口径 prior_weight = 0.0，不再累加 priorDeltaSum
+                characterStore.replaceGenderEvidence(bookId, name, deltas, priorDeltaSum = 0f)
                 touched.add(name)
                 scannedSpeakers++
             }
@@ -513,18 +541,21 @@ class HearBookTts(context: Context) {
     }
 
     /**
-     * 批量使用单个 NER + Gender ONNX 会话扫描多章叙述段（避免反复 createSession 抖动）：
-     * 1. 运行 5 类 `ner.int8.onnx` 提取 `PER`/`ROLE` 实体及同句禁并实体对；
-     * 2. 围绕抽取到的实体提及运行 `gender.int8.onnx` 收集校准性别证据与保守先验（每实体每章上限 8 条、每章上限 80 条）；
-     * 3. 在 TTS 合成繁忙或收到暂停信号时主动让路，扫完立即释放两个会话。
+     * 批量使用 NER（以及可选 Gender）ONNX 会话扫描多章叙述段：
+     * - [runGenderPass] = false（推荐默认路径）：仅加载 60MB `ner.int8.onnx` 抽角色与同句禁并实体对，
+     *   扫完立即关闭释放内存，性别统一交由后续全书 3 桶定向采样完成（避免白跑滑窗性别推理与双模型峰值内存叠加）；
+     * - 在前台起播/解析/合成繁忙时真正挂起让路（[awaitForegroundIdle]），杜绝与前台抢 CPU 大核。
      */
     internal suspend fun scanChaptersWithModels(
         bookId: String,
         chapters: List<Pair<Int, String>>,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         shouldPause: () -> Boolean = { false },
+        runGenderPass: Boolean = true,
+        externalBusy: () -> Boolean = { false },
     ): Int {
         if (bookId.isBlank() || chapters.isEmpty() || !DialogClassifierStorage.isReady(appContext)) return 0
+        if (!awaitForegroundIdle(shouldPause, externalBusy)) return 0
         val wp = runCatching { WordPieceTokenizer.fromFile(DialogClassifierStorage.vocabFile(appContext)) }.getOrNull()
             ?: return 0
         val tok = NerChunkTokenizer(wp)
@@ -533,11 +564,13 @@ class HearBookTts(context: Context) {
             onInfo = { info -> HearBookLog.info("NER", info) },
             onError = { err -> HearBookLog.error("NER", err) },
         )
-        val genderClf = OnnxGenderClassifier(
-            context = appContext,
-            onInfo = { info -> HearBookLog.info("性别", info) },
-            onError = { err -> HearBookLog.error("性别", err) },
-        )
+        val genderClf = if (runGenderPass) {
+            OnnxGenderClassifier(
+                context = appContext,
+                onInfo = { info -> HearBookLog.info("性别", info) },
+                onError = { err -> HearBookLog.error("性别", err) },
+            )
+        } else null
         var scanned = 0
         var totalMentions = 0
         var totalGenderObs = 0
@@ -551,7 +584,7 @@ class HearBookTts(context: Context) {
                     onProgress(idx + 1, total)
                     continue
                 }
-                if (isSynthesizing) delay(120L)
+                if (!awaitForegroundIdle(shouldPause, externalBusy)) break
                 // 同步采集规则性别证据（正则说话人计数写入独立 regexSpeakerCounts，绝不绕过 NER/Speaker 门槛）
                 characterStore.ingestChapter(bookId, "$bookId#$chIdx", rawText)
                 val (normalizedRaw, chunksWithOrigin) = tok.packChapterChunksWithOrigin(rawText)
@@ -561,8 +594,7 @@ class HearBookTts(context: Context) {
                 var chapterGenderCount = 0
 
                 for (chunkWithOrigin in chunksWithOrigin) {
-                    if (shouldPause()) break
-                    if (isSynthesizing) delay(80L)
+                    if (!awaitForegroundIdle(shouldPause, externalBusy)) break
                     val chunk = chunkWithOrigin.chunk
                     val logits = ner.predictBio(chunk.inputIds, chunk.attentionMask) ?: continue
                     val spans = NerChunkTokenizer.decodeBioEntities(
@@ -589,8 +621,8 @@ class HearBookTts(context: Context) {
                             }
                         }
                     }
-                    // 对每个识别到的实体提及做 marker 条件性别推理（使用未压缩原文句界 <=150 字上下文，并优先把预算给含强线索词的提及）
-                    if (chapterGenderCount < MAX_GENDER_MENTIONS_PER_CHAPTER) {
+                    // 仅当显式开启滑窗性别扫描时运行 genderClf（自动/手动主路径均走全书 3 桶定向采样）
+                    if (genderClf != null && chapterGenderCount < MAX_GENDER_MENTIONS_PER_CHAPTER) {
                         val txt = chunk.text
                         val rawStarts = chunkWithOrigin.rawCharStarts
                         val rawEnds = chunkWithOrigin.rawCharEnds
@@ -630,7 +662,8 @@ class HearBookTts(context: Context) {
                         }
                         pendingMentions.sortByDescending { it.isStrong }
                         for (pm in pendingMentions) {
-                            if (shouldPause() || chapterGenderCount >= MAX_GENDER_MENTIONS_PER_CHAPTER) break
+                            if (chapterGenderCount >= MAX_GENDER_MENTIONS_PER_CHAPTER) break
+                            if (!awaitForegroundIdle(shouldPause, externalBusy)) break
                             val sp = pm.span
                             val curCnt = perEntityGenderCount[sp.text] ?: 0
                             if (curCnt >= MAX_GENDER_MENTIONS_PER_ENTITY_PER_CHAPTER) continue
@@ -642,8 +675,8 @@ class HearBookTts(context: Context) {
                                 markerPositions = gEnc.markerPositions,
                             ) ?: continue
                             val delta = GenderScorer.scoreLogits(gLogits)
-                            val prior = GenderScorer.priorScoreText(sp.rawText)
-                            characterStore.recordGenderEvidence(bookId, sp.text, delta, prior)
+                            // A1-Clean-Drop 对齐口径 prior_weight = 0.0，绝不按提及累加 prior
+                            characterStore.recordGenderEvidence(bookId, sp.text, delta, priorDelta = 0f)
                             touchedEntities.add(sp.text)
                             perEntityGenderCount[sp.text] = curCnt + 1
                             chapterGenderCount++
@@ -661,15 +694,18 @@ class HearBookTts(context: Context) {
             if (scanned > 0) {
                 characterStore.markWarmedUp(bookId)
                 invalidateBookScriptCache(bookId)
-                HearBookLog.info("角色", "批量分析完成：+$scanned 章，实体提及 $totalMentions 次，有效性别证据 $totalGenderObs 条，已分析 ${characterStore.nerScannedChapterCount(bookId)} 章")
-                val summary = characterStore.formatEvidenceSummary(bookId, touchedEntities)
-                if (summary.isNotEmpty()) {
-                    HearBookLog.info("角色", "证据明细：$summary")
+                val modeTag = if (runGenderPass) "NER+性别" else "NER"
+                HearBookLog.info("角色", "批量分析($modeTag)完成：+$scanned 章，实体提及 $totalMentions 次，有效性别证据 $totalGenderObs 条，已分析 ${characterStore.nerScannedChapterCount(bookId)} 章")
+                if (touchedEntities.isNotEmpty()) {
+                    val summary = characterStore.formatEvidenceSummary(bookId, touchedEntities)
+                    if (summary.isNotEmpty()) {
+                        HearBookLog.info("角色", "证据明细：$summary")
+                    }
                 }
             }
         } finally {
             ner.close()
-            genderClf.close()
+            genderClf?.close()
         }
         return scanned
     }
@@ -775,15 +811,20 @@ class HearBookTts(context: Context) {
         val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
             TtsModelStorage.isModelReady(appContext, it)
         }
-        val pieces = scriptEngine.parseGroup(
-            chapterKey = chapterKey,
-            cleanedSentences = listOf(speakText),
-            maxSegChars = maxSeg,
-            multiRoleEnabled = routing.multiRoleEnabled,
-            dualGender = routing.dualGender,
-            splitFn = ::splitSegments,
-        )
-        return synthesizePieces(pieces, outFile, previewFile, onPreviewReady)
+        activeSynthCount.incrementAndGet()
+        try {
+            val pieces = scriptEngine.parseGroup(
+                chapterKey = chapterKey,
+                cleanedSentences = listOf(speakText),
+                maxSegChars = maxSeg,
+                multiRoleEnabled = routing.multiRoleEnabled,
+                dualGender = routing.dualGender,
+                splitFn = ::splitSegments,
+            )
+            return synthesizePieces(pieces, outFile, previewFile, onPreviewReady)
+        } finally {
+            activeSynthCount.decrementAndGet()
+        }
     }
 
     /**
@@ -801,14 +842,19 @@ class HearBookTts(context: Context) {
             TtsModelStorage.isModelReady(appContext, it)
         }
         val cleanedList = groupSentences.map { cleanSentence(it, skip) }
-        return scriptEngine.parseGroup(
-            chapterKey = chapterKey,
-            cleanedSentences = cleanedList,
-            maxSegChars = maxSeg,
-            multiRoleEnabled = routing.multiRoleEnabled,
-            dualGender = routing.dualGender,
-            splitFn = ::splitSegments,
-        )
+        activeSynthCount.incrementAndGet()
+        return try {
+            scriptEngine.parseGroup(
+                chapterKey = chapterKey,
+                cleanedSentences = cleanedList,
+                maxSegChars = maxSeg,
+                multiRoleEnabled = routing.multiRoleEnabled,
+                dualGender = routing.dualGender,
+                splitFn = ::splitSegments,
+            )
+        } finally {
+            activeSynthCount.decrementAndGet()
+        }
     }
 
     /** 直接合成已解析好角色的片段列表（保留男女/旁白角色，不再重复解析） */
@@ -846,25 +892,30 @@ class HearBookTts(context: Context) {
             TtsModelStorage.isModelReady(appContext, it)
         }
         val cleanedList = groupSentences.map { cleanSentence(it, skip) }
-        val pieces = scriptEngine.parseGroup(
-            chapterKey = chapterKey.ifEmpty { outFile.parentFile?.name.orEmpty() },
-            cleanedSentences = cleanedList,
-            maxSegChars = maxSeg,
-            multiRoleEnabled = routing.multiRoleEnabled,
-            dualGender = routing.dualGender,
-            splitFn = ::splitSegments,
-        )
-        var capturedStarts: IntArray? = null
-        val dur = synthesizePieces(
-            pieces = pieces,
-            outFile = outFile,
-            previewFile = previewFile,
-            onPreviewReady = onPreviewReady,
-            sentenceCount = groupSentences.size,
-            onSentenceStarts = { capturedStarts = it },
-        )
-        capturedStarts?.let { onSentenceStarts?.invoke(it) }
-        return dur
+        activeSynthCount.incrementAndGet()
+        try {
+            val pieces = scriptEngine.parseGroup(
+                chapterKey = chapterKey.ifEmpty { outFile.parentFile?.name.orEmpty() },
+                cleanedSentences = cleanedList,
+                maxSegChars = maxSeg,
+                multiRoleEnabled = routing.multiRoleEnabled,
+                dualGender = routing.dualGender,
+                splitFn = ::splitSegments,
+            )
+            var capturedStarts: IntArray? = null
+            val dur = synthesizePieces(
+                pieces = pieces,
+                outFile = outFile,
+                previewFile = previewFile,
+                onPreviewReady = onPreviewReady,
+                sentenceCount = groupSentences.size,
+                onSentenceStarts = { capturedStarts = it },
+            )
+            capturedStarts?.let { onSentenceStarts?.invoke(it) }
+            return dur
+        } finally {
+            activeSynthCount.decrementAndGet()
+        }
     }
 
     private suspend fun synthesizePieces(

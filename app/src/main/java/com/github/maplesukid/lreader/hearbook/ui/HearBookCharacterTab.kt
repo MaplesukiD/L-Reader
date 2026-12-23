@@ -463,8 +463,8 @@ private fun CharacterGenderRow(
                     if (entry.speakerCount > 0) "证据冲突 · 待确认 · 发言 ${entry.speakerCount} 次"
                     else "证据冲突 · 待确认"
                 entry.gender == CharacterGender.UNKNOWN ->
-                    if (entry.speakerCount > 0) "待确认 · 暂用男声 · 发言 ${entry.speakerCount} 次"
-                    else "待确认 · 暂用男声"
+                    if (entry.speakerCount > 0) "待确认 · 暂用旁白 · 发言 ${entry.speakerCount} 次"
+                    else "待确认 · 暂用旁白"
                 entry.speakerCount > 0 -> "发言 ${entry.speakerCount} 次"
                 else -> "自动判定"
             }

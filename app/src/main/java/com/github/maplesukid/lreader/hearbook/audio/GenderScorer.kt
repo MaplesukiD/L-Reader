@@ -35,9 +35,8 @@ internal object GenderScorer {
         val isStrong: Boolean,
     )
 
-    // 当前线上模型包已切至 A1-Clean-Drop（103.0 MB），以下校准参数暂沿用 Round 2 MiniRBT 标定值
-    // （6 本真书实测 40/40，后续按需针对 A1-Clean-Drop 重新标定）
-    const val TEMPERATURE = 0.8f
+    // A1-Clean-Drop（103.0 MB）dev 标定参数（6 本真书 N=20/N=30 实测 40/40，prior_weight = 0.0）
+    const val TEMPERATURE = 1.2f
     const val T_UNKNOWN_SKIP = 0.65f
     const val T_EVIDENCE_MIN = 0.35f
     const val CLIP_C = 2.0f
@@ -398,6 +397,9 @@ internal object GenderScorer {
         targetCount: Int = 30,
         maxCtxChars: Int = MAX_CONTEXT_CHARS,
         shouldPause: () -> Boolean = { false },
+        readChapterBatch: (suspend (List<Int>) -> Map<Int, String>)? = null,
+        batchSize: Int = 64,
+        awaitForegroundIdle: (suspend () -> Boolean)? = null,
     ): Map<String, List<TargetedMention>> {
         val names = targetNames.filter { it.isNotBlank() }.distinct()
         if (chapterCount <= 0 || names.isEmpty() || targetCount <= 0) return emptyMap()
@@ -407,12 +409,10 @@ internal object GenderScorer {
             candidatesBySpeaker[name] = ArrayList(64)
         }
 
-        // Pass 1: 逐章扫描，仅保留轻量坐标
+        // Pass 1: 顺序分批扫盘，仅保留轻量坐标
         var totalChars = 0L
-        for (chIdx in 0 until chapterCount) {
-            if (shouldPause()) return emptyMap()
-            val text = readChapter(chIdx)
-            if (text.isNullOrEmpty()) continue
+        fun scanChapterText(chIdx: Int, text: String?) {
+            if (text.isNullOrEmpty()) return
             val chapterBase = totalChars
             for (name in names) {
                 val seenSentStarts = HashSet<Int>()
@@ -439,6 +439,28 @@ internal object GenderScorer {
                 }
             }
             totalChars += text.length
+        }
+
+        if (readChapterBatch != null) {
+            val step = batchSize.coerceAtLeast(1)
+            var startIdx = 0
+            while (startIdx < chapterCount) {
+                if (shouldPause()) return emptyMap()
+                if (awaitForegroundIdle != null && !awaitForegroundIdle()) return emptyMap()
+                val endIdx = minOf(startIdx + step, chapterCount)
+                val batchMap = readChapterBatch((startIdx until endIdx).toList())
+                for (chIdx in startIdx until endIdx) {
+                    if (shouldPause()) return emptyMap()
+                    scanChapterText(chIdx, batchMap[chIdx])
+                }
+                startIdx = endIdx
+            }
+        } else {
+            for (chIdx in 0 until chapterCount) {
+                if (shouldPause()) return emptyMap()
+                if (chIdx % 16 == 0 && awaitForegroundIdle != null && !awaitForegroundIdle()) return emptyMap()
+                scanChapterText(chIdx, readChapter(chIdx))
+            }
         }
 
         if (totalChars <= 0L) {
@@ -498,13 +520,32 @@ internal object GenderScorer {
         for (name in names) {
             outBySpeaker[name] = ArrayList(pickedBySpeaker[name]!!.size)
         }
-        for (chIdx in neededChapters.keys.sorted()) {
-            if (shouldPause()) return emptyMap()
-            val text = readChapter(chIdx)
-            if (text.isNullOrEmpty()) continue
-            for ((name, c) in neededChapters[chIdx]!!) {
-                val (prev, next) = extractSentenceBoundContext(text, c.charStart, c.charStart + name.length, maxCtxChars)
-                outBySpeaker[name]!!.add(c.globalPos to TargetedMention(chIdx, prev, name, next, c.isStrong))
+        val sortedNeeded = neededChapters.keys.sorted()
+        if (readChapterBatch != null) {
+            val step = batchSize.coerceAtLeast(1)
+            for (chunk in sortedNeeded.chunked(step)) {
+                if (shouldPause()) return emptyMap()
+                if (awaitForegroundIdle != null && !awaitForegroundIdle()) return emptyMap()
+                val batchMap = readChapterBatch(chunk)
+                for (chIdx in chunk) {
+                    if (shouldPause()) return emptyMap()
+                    val text = batchMap[chIdx]
+                    if (text.isNullOrEmpty()) continue
+                    for ((name, c) in neededChapters[chIdx]!!) {
+                        val (prev, next) = extractSentenceBoundContext(text, c.charStart, c.charStart + name.length, maxCtxChars)
+                        outBySpeaker[name]!!.add(c.globalPos to TargetedMention(chIdx, prev, name, next, c.isStrong))
+                    }
+                }
+            }
+        } else {
+            for (chIdx in sortedNeeded) {
+                if (shouldPause()) return emptyMap()
+                val text = readChapter(chIdx)
+                if (text.isNullOrEmpty()) continue
+                for ((name, c) in neededChapters[chIdx]!!) {
+                    val (prev, next) = extractSentenceBoundContext(text, c.charStart, c.charStart + name.length, maxCtxChars)
+                    outBySpeaker[name]!!.add(c.globalPos to TargetedMention(chIdx, prev, name, next, c.isStrong))
+                }
             }
         }
 

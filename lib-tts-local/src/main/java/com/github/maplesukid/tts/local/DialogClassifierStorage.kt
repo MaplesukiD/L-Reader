@@ -43,6 +43,9 @@ object DialogClassifierStorage {
 
     const val TOTAL_PACK_BYTES = NER_BYTES + GENDER_BYTES + SPEAKER_BYTES + VOCAB_BYTES
 
+    /** 当前 4 文件模型包指纹（任一模型升级后角色表自动清理旧自动证据，严格保留手动项） */
+    val MODEL_PACK_ID: String = "${NER_SHA256.take(8)}_${GENDER_SHA256.take(8)}_${SPEAKER_SHA256.take(8)}"
+
     private const val MS_BASE = "https://modelscope.cn/models/$MODEL_REPO/resolve/master"
 
     data class ModelFileSpec(

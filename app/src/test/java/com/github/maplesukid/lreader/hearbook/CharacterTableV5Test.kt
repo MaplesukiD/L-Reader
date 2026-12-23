@@ -8,7 +8,9 @@ import com.github.maplesukid.lreader.hearbook.audio.GenderScorer
 import com.github.maplesukid.lreader.hearbook.audio.NerChunkTokenizer
 import com.github.maplesukid.lreader.hearbook.audio.NerChunkTokenizer.EntityKind
 import com.github.maplesukid.lreader.hearbook.audio.OnnxDialogScriptEngine
+import com.github.maplesukid.tts.local.DialogClassifierStorage
 import com.github.maplesukid.tts.local.TtsModels
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -155,8 +157,8 @@ class CharacterTableV5Test {
         assertNull("UNKNOWN 数据层 role 必须为 null", defaultMap["亚历山大"]?.role)
 
         val res = store.resolveSpeakerWithTrace("book-sep", "亚历山大")
-        assertEquals(DialogRole.MALE, res.role)
-        assertEquals("unknown_default_male", res.source)
+        assertNull("UNKNOWN 角色三态查表 role 必须诚实返回 null", res.role)
+        assertEquals("unknown", res.source)
 
         val withUnspoken = store.listCharacters("book-sep", includeUnspoken = true).map { it.name }.toSet()
         assertTrue("开启显示未开口应包含跨 2 章高置信未发言角色", "未发言路人" in withUnspoken)
@@ -201,50 +203,242 @@ class CharacterTableV5Test {
     }
 
     @Test
-    fun round2ThresholdsGarbageSpanGuardAndTurnTakingWork() {
+    fun strictConversationStateMachineResolvesCh40VocativeAndBlocksLowMarginGarbage() {
         assertEquals(0.30f, OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD, 1e-6f)
         assertEquals(4.0f, OnnxDialogScriptEngine.DEFAULT_MARGIN_THRESHOLD, 1e-6f)
 
-        val store = BookCharacterGenderStore()
-        store.setManualRole("book-r2", "杜奕非", DialogRole.MALE)
-        store.setManualRole("book-r2", "任芊芊", DialogRole.FEMALE)
+        // 1. 复现第 40 章真实三人链路：褚澈(M) -> 周晓晓(F):“姐，…” -> “小声点儿…”(m=-8.86, span="姐姐")
+        //    必须靠上句显式呼语“姐，”判 FEMALE（即使 m=-8.86 的 raw_span 是完全无关垃圾词也依然稳判 FEMALE！）
+        fun runCh40(lowMarginRawSpan: String?): Pair<List<com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.ScriptPiece>, BookCharacterGenderStore> {
+            val store = BookCharacterGenderStore()
+            store.setManualRole("book-ch40", "褚澈", DialogRole.MALE)
+            store.setManualRole("book-ch40", "周晓晓", DialogRole.FEMALE)
+            val predictor = object : DialogSpeakerPredictor {
+                override fun predict(prevCtx: String, quote: String, nextCtx: String) = when {
+                    "香烟和酒" in quote -> DialogSpeakerPredictor.Prediction(0.21f, "褚澈", 4.73f)
+                    "这些烟又不能吃" in quote -> DialogSpeakerPredictor.Prediction(0.20f, "周晓晓", 22.61f)
+                    "小声点儿" in quote -> DialogSpeakerPredictor.Prediction(0.21f, lowMarginRawSpan, -8.86f)
+                    "垃圾超长" in quote -> DialogSpeakerPredictor.Prediction(
+                        0.05f,
+                        "任芊芊小跑追上杜奕非，将另一只冰淇淋递给他",
+                        5.0f,
+                    )
+                    "旁白提示" in quote -> DialogSpeakerPredictor.Prediction(0.35f, "褚澈", 4.0f)
+                    "低分路人" in quote -> DialogSpeakerPredictor.Prediction(0.05f, "路人甲", -0.5f)
+                    else -> DialogSpeakerPredictor.Prediction(0.20f, "陌生人", 23.07f)
+                }
+            }
+            val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
+            val raw = """
+                褚澈道：“香烟和酒，都是好东西啊。”
+                周晓晓道：“姐，这些烟又不能吃又不能喝的。”
+                “小声点儿，你看看周围人的眼神。”
+                外面的风雨越来越大，远处传来一阵沉闷的雷声，众人在路边沉默了许久，谁也没有再开口说话。
+                “垃圾超长span。”
+                “这是旁白提示音。”
+                “低分路人。”
+            """.trimIndent()
+            val sents = raw.lines()
+            engine.prepareChapter("book-ch40#0", sents, raw)
+            return engine.parseGroup("book-ch40#0", sents, 110, true, true) { t, _ -> listOf(t) } to store
+        }
 
-        val predictor = object : DialogSpeakerPredictor {
+        val (piecesReal, storeReal) = runCh40("姐姐")
+        assertEquals(DialogRole.MALE, piecesReal.first { "香烟和酒" in it.text }.role)
+        assertEquals(DialogRole.FEMALE, piecesReal.first { "这些烟又不能吃" in it.text }.role)
+        assertEquals("上句呼语“姐，”应让紧邻隐式应答稳判 FEMALE", DialogRole.FEMALE, piecesReal.first { "小声点儿" in it.text }.role)
+        assertEquals("超长脏 span 应拦截并保守回退 NARRATION", DialogRole.NARRATION, piecesReal.first { "垃圾超长" in it.text }.role)
+        assertEquals("narr=0.35 >= 0.30 应判旁白", DialogRole.NARRATION, piecesReal.first { "旁白提示" in it.text }.role)
+        assertEquals("低分非称谓候选应保守回退 NARRATION", DialogRole.NARRATION, piecesReal.first { "低分路人" in it.text }.role)
+
+        val names = storeReal.listCharacters("book-ch40").map { it.name }.toSet()
+        assertFalse("超长脏 span 不得入表", names.any { it.length > 8 })
+        assertFalse("低分候选 路人甲 不得入表", "路人甲" in names)
+        assertFalse("低分称谓 姐姐 不得入表", "姐姐" in names)
+
+        val (piecesGarbage, _) = runCh40("路人甲")
+        assertEquals("即便 m=-8.86 raw_span 是垃圾词，仍应由上句呼语“姐，”稳判 FEMALE", DialogRole.FEMALE, piecesGarbage.first { "小声点儿" in it.text }.role)
+
+        // 2. 反例验证（彻底封杀 low_margin_title）：无上句呼语且无搭档时，m=-8.86 哪怕 span="少女" 也必须退 NARRATION
+        val counterEngine = OnnxDialogScriptEngine(
+            predictor = object : DialogSpeakerPredictor {
+                override fun predict(prevCtx: String, quote: String, nextCtx: String) =
+                    DialogSpeakerPredictor.Prediction(0.15f, "少女", -8.86f)
+            },
+            bookGenderStore = BookCharacterGenderStore(),
+        )
+        val counterRaw = "路边站着一名少女，远处传来脚步声。\n“这里很安静。”"
+        counterEngine.prepareChapter("book-cnt#0", counterRaw.lines(), counterRaw)
+        val counterPieces = counterEngine.parseGroup("book-cnt#0", counterRaw.lines(), 110, true, true) { t, _ -> listOf(t) }
+        assertEquals("无呼语无搭档时 m=-8.86 绝不可信 raw_span 少女，必须退 NARRATION", DialogRole.NARRATION, counterPieces.first { "这里很安静" in it.text }.role)
+
+        // 3. 严格状态机：紧邻双人交替 + 话语词“好了，”不误阻断 + 代词“他”不顶掉搭档 + 长旁白熔断 + 未知第三人呼语阻断误弹回
+        val turnStore = BookCharacterGenderStore()
+        turnStore.setManualRole("book-turn", "杜奕非", DialogRole.MALE)
+        turnStore.setManualRole("book-turn", "任芊芊", DialogRole.FEMALE)
+        val turnPredictor = object : DialogSpeakerPredictor {
             override fun predict(prevCtx: String, quote: String, nextCtx: String) = when {
-                "第一句" in quote -> DialogSpeakerPredictor.Prediction(0.05f, "杜奕非", 5.0f)
-                "第二句" in quote -> DialogSpeakerPredictor.Prediction(0.05f, "任芊芊", 5.0f)
-                "第三句" in quote -> DialogSpeakerPredictor.Prediction(0.05f, null, -3.0f) // 纯对白无动作 -> 轮替回杜奕非(M)
-                "第四句" in quote -> DialogSpeakerPredictor.Prediction(
-                    0.05f,
-                    "任芊芊小跑追上杜奕非，将另一只冰淇淋递给他", // 超长脏 span 应被拦截 -> 轮替回任芊芊(F)
-                    5.0f,
-                )
-                "旁白" in quote -> DialogSpeakerPredictor.Prediction(0.35f, "杜奕非", 4.0f) // >= 0.30f 判旁白
-                else -> DialogSpeakerPredictor.Prediction(0.05f, "路人甲", -0.5f) // m < 4.0f：不查表也不收录
+                "去哪儿" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "任芊芊", 14.0f)
+                "买杯咖啡" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "杜奕非", 15.0f)
+                "别走太远" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "他", 12.0f)
+                "走吧" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "杜奕非", 12.0f)
+                "好了，别吵了" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "任芊芊", 12.0f)
+                "崔秘书，你过来" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "任芊芊", 12.0f)
+                else -> DialogSpeakerPredictor.Prediction(0.12f, null, -5.0f)
             }
         }
-        val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
-        val raw = """
-            杜奕非道：“第一句很短。”
-            任芊芊道：“第二句很短。”
-            “第三句没有动词。”
-            “第四句命中垃圾超长span。”
-            “这是旁白提示音。”
-            “低分候选不收录。”
+        val turnEngine = OnnxDialogScriptEngine(predictor = turnPredictor, bookGenderStore = turnStore)
+        val turnRaw = """
+            任芊芊笑道：“去哪儿？”
+            杜奕非道：“买杯咖啡。”
+            他皱眉补充道：“别走太远。”
+            “就在前面那家店。”
+            “那好，我等你。”
+            两人穿过长长的商业街，路灯一盏盏亮起，行人步履匆匆，空气中飘来一阵淡淡的雨味。
+            “我们回家吧。”
+            杜奕非冷声道：“走吧。”
+            任芊芊笑道：“好了，别吵了。”
+            “那你听我的。”
+            任芊芊转头道：“崔秘书，你过来一下。”
+            “好的，马上到。”
         """.trimIndent()
-        val sents = raw.lines()
-        engine.prepareChapter("book-r2#0", sents, raw)
-        val pieces = engine.parseGroup("book-r2#0", sents, 110, true, true) { t, _ -> listOf(t) }
+        val turnSents = turnRaw.lines()
+        turnEngine.prepareChapter("book-turn#0", turnSents, turnRaw)
+        val turnPieces = turnEngine.parseGroup("book-turn#0", turnSents, 110, true, true) { t, _ -> listOf(t) }
+        assertEquals("同性别代词 他 不应顶掉搭档 任芊芊，紧邻隐式句应稳判 FEMALE", DialogRole.FEMALE, turnPieces.first { "就在前面" in it.text }.role)
+        assertEquals("紧邻双人第二轮交替应稳判 MALE", DialogRole.MALE, turnPieces.first { "那好，我等你" in it.text }.role)
+        assertEquals("隔长旁白换场后必须熔断清空状态机，退回 NARRATION", DialogRole.NARRATION, turnPieces.first { "我们回家吧" in it.text }.role)
+        assertEquals("普通话语词“好了，”绝不应误判为呼语阻断双人交替", DialogRole.MALE, turnPieces.first { "那你听我的" in it.text }.role)
+        assertEquals("上句明确喊了未知性别第三人“崔秘书，”时，必须阻断弹回杜奕非并诚实退 NARRATION", DialogRole.NARRATION, turnPieces.first { "好的，马上到" in it.text }.role)
 
-        assertEquals(DialogRole.MALE, pieces.first { "第一句" in it.text }.role)
-        assertEquals(DialogRole.FEMALE, pieces.first { "第二句" in it.text }.role)
-        assertEquals("无动作纯对白应交替回上一对白另一方杜奕非(M)", DialogRole.MALE, pieces.first { "第三句" in it.text }.role)
-        assertEquals("超长脏 span 应被拦截并交替回任芊芊(F)", DialogRole.FEMALE, pieces.first { "第四句" in it.text }.role)
-        assertEquals("narr=0.35 >= 0.30 应判旁白", DialogRole.NARRATION, pieces.first { "旁白" in it.text }.role)
+        // 4. 未入表高置信说话人在主路径与兜底路径均统一诚实回退 NARRATION（不再硬锁 MALE）
+        val unkPredictor = object : DialogSpeakerPredictor {
+            override fun predict(prevCtx: String, quote: String, nextCtx: String) =
+                DialogSpeakerPredictor.Prediction(0.20f, "陌生人", 23.07f)
+        }
+        val unkEngine = OnnxDialogScriptEngine(predictor = unkPredictor, bookGenderStore = BookCharacterGenderStore())
+        val unkLine = "“怎么都是这些啊！”"
+        unkEngine.prepareChapter("book-unk#0", listOf(unkLine), unkLine)
+        val unkPrimary = unkEngine.parseGroup("book-unk#0", listOf(unkLine), 110, true, true) { t, _ -> listOf(t) }
+        assertEquals("主路径未知说话人应诚实回退 NARRATION", DialogRole.NARRATION, unkPrimary.first { "怎么都是这些" in it.text }.role)
 
-        val names = store.listCharacters("book-r2").map { it.name }.toSet()
-        assertFalse("超长脏 span 不得入表", names.any { it.length > 8 })
-        assertFalse("margin=-0.5 < record 门槛 0.0 的 路人甲 不得被收录", "路人甲" in names)
+        // 不调 prepareChapter 直接走兜底路径，口径必须与主路径完全一致
+        val unkFallback = unkEngine.parseGroup("book-unk#1", listOf(unkLine), 110, true, true) { t, _ -> listOf(t) }
+        assertEquals("兜底路径未知说话人应诚实回退 NARRATION", DialogRole.NARRATION, unkFallback.first { "怎么都是这些" in it.text }.role)
+    }
+
+    @Test
+    fun modelPackUpgradeResetsAutoEvidenceWhilePreservingManualEdits() {
+        val dir = createTempDir(prefix = "lreader_pack_upgrade_")
+        try {
+            val file = File(dir, BookCharacterGenderStore.CACHE_FILE_NAME)
+            val oldStore = BookCharacterGenderStore()
+            oldStore.recordNerChapterEntities(
+                bookId = "book-up",
+                chapterIndex = 0,
+                entities = listOf(NerChunkTokenizer.BioSpan("周晓晓", "周晓晓", 0, 3, 0.95f, 3)),
+            )
+            oldStore.recordGenderEvidence(
+                bookId = "book-up",
+                rawName = "周晓晓",
+                delta = GenderScorer.scoreLogits(floatArrayOf(-1f, 3f, -3f)),
+            )
+            oldStore.markTargetedGenderScanned("book-up", "周晓晓")
+            oldStore.recordOnnxSpeaker("book-up", "周晓晓")
+            oldStore.setManualRole("book-up", "林青", DialogRole.FEMALE)
+            oldStore.mergeAlias("book-up", "阿青", "林青")
+            oldStore.removeCharacter("book-up", "脏词")
+            oldStore.recordNerChapterEntities(
+                bookId = "book-up",
+                chapterIndex = 1,
+                entities = listOf(
+                    NerChunkTokenizer.BioSpan("林澈", "林澈", 0, 2, 0.95f, 2),
+                    NerChunkTokenizer.BioSpan("阿澈", "阿澈", 4, 6, 0.95f, 2),
+                ),
+                cannotLinkPairs = listOf("林澈" to "阿澈"),
+            )
+            oldStore.markWarmedUp("book-up")
+            oldStore.saveToFile("book-up", file)
+
+            // 模拟旧 MiniRBT 角色表（缺 modelPackId）在新 release_v3 模型包下加载：
+            val upgraded = BookCharacterGenderStore()
+            val warmedHit = upgraded.loadFromFile(
+                bookId = "book-up",
+                file = file,
+                expectedModelPackId = DialogClassifierStorage.MODEL_PACK_ID,
+            )
+            assertFalse("模型包升级后应返回 false 触发重新扫描", warmedHit)
+            assertEquals(DialogClassifierStorage.MODEL_PACK_ID, upgraded.modelPackIdOf("book-up"))
+            assertTrue("升级清理后应标记 dirty 便于落盘", upgraded.isDirty("book-up"))
+            assertEquals("旧 NER 扫章进度应清空", 0, upgraded.nerScannedChapterCount("book-up"))
+            assertFalse("旧定向采样标记应清空", upgraded.isTargetedGenderScanned("book-up", "周晓晓"))
+            assertNull("旧自动性别证据应清空", upgraded.lookupRole("book-up", "周晓晓"))
+
+            // 所有手动设置必须 100% 保留
+            assertEquals("手动性别更正必须保留", DialogRole.FEMALE, upgraded.lookupRole("book-up", "林青"))
+            assertEquals("手动别名归并必须保留", DialogRole.FEMALE, upgraded.lookupRole("book-up", "阿青"))
+            assertNull("手动屏蔽词必须保留", upgraded.lookupRole("book-up", "脏词"))
+            upgraded.recordOnnxSpeaker("book-up", "脏词")
+            assertTrue("屏蔽词后续仍不得复活", upgraded.listCharacters("book-up").none { it.name == "脏词" })
+            // cannotLink（林澈 <-> 阿澈）必须保留：即便重新扫出两人也不得自动合并
+            upgraded.recordNerChapterEntities(
+                bookId = "book-up",
+                chapterIndex = 0,
+                entities = listOf(
+                    NerChunkTokenizer.BioSpan("林澈", "林澈", 0, 2, 0.95f, 2),
+                    NerChunkTokenizer.BioSpan("阿澈", "阿澈", 4, 6, 0.95f, 2),
+                ),
+            )
+            upgraded.recordOnnxSpeaker("book-up", "林澈")
+            upgraded.recordOnnxSpeaker("book-up", "阿澈")
+            val keptSeparate = upgraded.listCharacters("book-up").map { it.name }.toSet()
+            assertTrue("升级后 cannotLink 必须保留，林澈与阿澈不得误并", "林澈" in keptSeparate && "阿澈" in keptSeparate)
+
+            // 落盘后按同一 modelPackId 重载应干净命中
+            upgraded.markWarmedUp("book-up")
+            upgraded.saveToFile("book-up", file)
+            assertFalse("saveToFile 后 dirty 应清零", upgraded.isDirty("book-up"))
+            val samePack = BookCharacterGenderStore()
+            assertTrue(samePack.loadFromFile("book-up", file, expectedModelPackId = DialogClassifierStorage.MODEL_PACK_ID))
+            assertEquals(DialogRole.FEMALE, samePack.lookupRole("book-up", "阿青"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun streamingTargetedSamplingBatchedMatchesSequentialExactly() = runBlocking {
+        val chapters = (0 until 12).map { ch ->
+            val body = when {
+                ch % 3 == 0 -> "她抬头看了一眼周晓晓，轻声说道：“走吧。”".repeat(3)
+                ch % 3 == 1 -> "周晓晓静静坐在窗边看着雨落下来。".repeat(3)
+                else -> "他转头看向陈野，点了点头。周晓晓微笑着摆摆手。".repeat(2)
+            }
+            ch to body
+        }
+        val chapterMap = chapters.toMap()
+        val expected = GenderScorer.sampleTargetedMentions(
+            chapters = chapters,
+            targetName = "周晓晓",
+            targetCount = 15,
+            maxCtxChars = 150,
+        )
+        var batchCalls = 0
+        val batched = GenderScorer.sampleTargetedMentionsStreaming(
+            chapterCount = chapters.size,
+            readChapter = { chapterMap[it] },
+            targetNames = listOf("周晓晓"),
+            targetCount = 15,
+            maxCtxChars = 150,
+            readChapterBatch = { idxs ->
+                batchCalls++
+                idxs.mapNotNull { i -> chapterMap[i]?.let { i to it } }.toMap()
+            },
+            batchSize = 4,
+        )["周晓晓"].orEmpty()
+
+        assertEquals("分批流式 3 桶采样结果必须与内存版逐条完全一致", expected, batched)
+        assertTrue("12 章按 batchSize=4 分批应显著少于逐章查库，实际调用=$batchCalls", batchCalls <= 6)
     }
 
     @Test
@@ -280,17 +474,33 @@ class CharacterTableV5Test {
     @Test
     fun swingProtectionTitleGuardAndTargetedReplacementWork() {
         val store = BookCharacterGenderStore()
-        // 1. 强无冲突显式称谓不被 3 条反向弱证据翻转
+        // 1. 名称本身自带明确性别称谓（怀庆公主）不被 3 条反向弱证据翻转；
+        //    而普通人名（怀庆）仅靠旧全文正则 1 次称谓（tf=1）绝不得压死 100M 性别模型聚合！
+        store.recordNerChapterEntities(
+            "book-g",
+            0,
+            listOf(
+                NerChunkTokenizer.BioSpan("怀庆公主", "怀庆公主", 0, 4, 0.95f, 4),
+                NerChunkTokenizer.BioSpan("怀庆", "怀庆", 6, 8, 0.95f, 2),
+            ),
+        )
         store.ingestChapter("book-g", "book-g#0", "少女怀庆说道：“走吧。”")
+        store.recordOnnxSpeaker("book-g", "怀庆公主")
         store.recordOnnxSpeaker("book-g", "怀庆")
         repeat(3) {
+            store.recordGenderEvidence(
+                "book-g",
+                "怀庆公主",
+                GenderScorer.EvidenceDelta(skipped = false, scoreDelta = -1.1f, effWeight = 0.8f, pUnknown = 0.2f, pMale = 0.6f, pFemale = 0.2f),
+            )
             store.recordGenderEvidence(
                 "book-g",
                 "怀庆",
                 GenderScorer.EvidenceDelta(skipped = false, scoreDelta = -1.1f, effWeight = 0.8f, pUnknown = 0.2f, pMale = 0.6f, pFemale = 0.2f),
             )
         }
-        assertEquals("3 条反向模型票不得推翻无冲突显式称谓", CharacterGender.FEMALE, store.listCharacters("book-g").first { it.name == "怀庆" }.gender)
+        assertEquals("3 条反向模型票不得推翻名字自带明确女性称谓 怀庆公主", CharacterGender.FEMALE, store.listCharacters("book-g").first { it.name == "怀庆公主" }.gender)
+        assertEquals("全文旧正则 1 次称谓不得压死 100M 性别模型对普通人名 怀庆 的 3 条聚合判定", CharacterGender.MALE, store.listCharacters("book-g").first { it.name == "怀庆" }.gender)
 
         // 2. 五五开摇摆（14 F / 14 M）不得硬锁模型判定，应标 UNKNOWN + hasConflict
         // 模型路径前置：先由 NER 收录无姓氏白名单角色，再记录真实 ONNX 说话人
@@ -383,17 +593,25 @@ class CharacterTableV5Test {
         assertFalse(OnnxDialogScriptEngine.isSelfVocativeMismatch("郡主，睡了吗？", "洛青舟"))
         assertFalse(OnnxDialogScriptEngine.isSelfVocativeMismatch("崔秘书，帮我们照几张相。", "任芊芊"))
 
-        // 3. 强显式无冲突身份称谓防止极少数弱模型证据误翻（如 怀庆/临安 类）
+        // 3. 名字本身自带明确性别称谓（怀庆公主）在反向模型共识不足 5 条时保持；
+        //    达到 >=5 条高置信反向模型共识后才尊重模型聚合；而纯规则模式下“公主怀庆”仍正常走规则兜底判 FEMALE
         val store = BookCharacterGenderStore()
         store.ingestChapter("book-t", "book-t#0", "公主怀庆微微颔首。")
         store.recordOnnxSpeaker("book-t", "怀庆")
-        store.recordGenderEvidence("book-t", "怀庆", GenderScorer.scoreLogits(floatArrayOf(0.5f, 1.2f, 0.2f)))
-        assertEquals(CharacterGender.FEMALE, store.listCharacters("book-t").first { it.name == "怀庆" }.gender)
-        // 强显式称谓在反向模型共识不足 5 条时保持；基线 + 4 条高置信反向模型证据达到阈值后才尊重模型聚合
+        assertEquals("无模型证据时纯规则显式称谓仍应判 FEMALE", CharacterGender.FEMALE, store.listCharacters("book-t").first { it.name == "怀庆" }.gender)
+
+        store.recordNerChapterEntities(
+            "book-t",
+            0,
+            listOf(NerChunkTokenizer.BioSpan("怀庆公主", "怀庆公主", 0, 4, 0.95f, 4)),
+        )
+        store.recordOnnxSpeaker("book-t", "怀庆公主")
+        store.recordGenderEvidence("book-t", "怀庆公主", GenderScorer.scoreLogits(floatArrayOf(0.5f, 1.2f, 0.2f)))
+        assertEquals(CharacterGender.FEMALE, store.listCharacters("book-t").first { it.name == "怀庆公主" }.gender)
         repeat(4) {
-            store.recordGenderEvidence("book-t", "怀庆", GenderScorer.scoreLogits(floatArrayOf(-1f, 3f, -3f)))
+            store.recordGenderEvidence("book-t", "怀庆公主", GenderScorer.scoreLogits(floatArrayOf(-1f, 3f, -3f)))
         }
-        assertEquals(CharacterGender.MALE, store.listCharacters("book-t").first { it.name == "怀庆" }.gender)
+        assertEquals(CharacterGender.MALE, store.listCharacters("book-t").first { it.name == "怀庆公主" }.gender)
     }
 
     @Test

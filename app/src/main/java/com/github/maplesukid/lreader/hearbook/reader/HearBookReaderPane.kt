@@ -1572,29 +1572,7 @@ internal fun ReaderPane(
                 flingBehavior = readerFling,
                 modifier = Modifier
                     .fillMaxSize()
-                    .nestedScroll(topPullPrevConnection)
-                    // 双指缩放字号：只在两指时吞事件，单指滚动不受影响
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            do {
-                                val event = awaitPointerEvent()
-                                if (event.changes.size >= 2) {
-                                    val zoom = event.calculateZoom()
-                                    if (zoom != 1f && zoom > 0f) {
-                                        fontZoomAccum = (fontZoomAccum * zoom).coerceIn(
-                                            AppSettings.FONT_MIN.toFloat(),
-                                            AppSettings.FONT_MAX.toFloat(),
-                                        )
-                                        previewFont = fontZoomAccum.roundToInt()
-                                        event.changes.forEach { it.consume() }
-                                    }
-                                }
-                            } while (event.changes.any { it.pressed })
-                            // 松手才落库：捏合结束统一写一次设置
-                            commitFontZoom()
-                        }
-                    },
+                    .nestedScroll(topPullPrevConnection),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = (12 + pillAvoidBottomDp).dp),
                 // 段间距必须和分页模式一致（分页是每段 .padding(vertical = 9.dp) = 18dp），
                 // 否则切换阅读/听书时正文密度会突然变化，看起来像被"压缩"了

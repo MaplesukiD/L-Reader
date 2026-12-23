@@ -262,6 +262,8 @@ class HearBookViewModel(
     fun setVoice(model: String, voice: Int, dialog: Int, dialogFemale: Int) =
         HearBookSession.setVoice(model, voice, dialog, dialogFemale)
     fun onAudioOptionChanged() = HearBookSession.onAudioOptionChanged()
+    suspend fun beginModelPackTeardown() = HearBookSession.beginModelPackTeardown()
+    suspend fun applyDialogClassifierChange() = HearBookSession.applyDialogClassifierChange()
     fun onDialogClassifierChanged() = HearBookSession.onDialogClassifierChanged()
     internal val charScanProgress = HearBookSession.charScanProgress
     internal fun isRoleModelsReady(): Boolean = HearBookSession.isRoleModelsReady()

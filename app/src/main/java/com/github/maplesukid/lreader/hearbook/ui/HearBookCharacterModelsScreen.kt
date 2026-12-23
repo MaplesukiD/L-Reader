@@ -58,6 +58,7 @@ fun HearBookCharacterModelsScreen() {
 
     var ready by remember { mutableStateOf(DialogClassifierStorage.isReady(context)) }
     var downloading by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -106,23 +107,30 @@ fun HearBookCharacterModelsScreen() {
                     ) {
                         if (ready) {
                             OutlinedButton(onClick = {}, enabled = false) { Text("已启用") }
-                            TextButton(onClick = {
-                                scope.launch {
-                                    vm.pauseFullBookCharacterScan()
-                                    vm.quiesceAudioTasks()
-                                    withContext(Dispatchers.IO) { DialogClassifierStorage.delete(context) }
-                                    vm.onDialogClassifierChanged()
-                                    ready = false
-                                    error = null
-                                }
-                            }) {
+                            TextButton(
+                                enabled = !removing,
+                                onClick = {
+                                    removing = true
+                                    scope.launch {
+                                        try {
+                                            vm.beginModelPackTeardown()
+                                            withContext(Dispatchers.IO) { DialogClassifierStorage.delete(context) }
+                                            vm.applyDialogClassifierChange()
+                                            ready = DialogClassifierStorage.isReady(context)
+                                            error = null
+                                        } finally {
+                                            removing = false
+                                        }
+                                    }
+                                },
+                            ) {
                                 Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                                 Spacer(Modifier.width(4.dp))
-                                Text("移除", color = MaterialTheme.colorScheme.error)
+                                Text(if (removing) "移除中" else "移除", color = MaterialTheme.colorScheme.error)
                             }
                         } else {
                             Button(
-                                enabled = !downloading,
+                                enabled = !downloading && !removing,
                                 onClick = {
                                     downloading = true
                                     progress = 0f
@@ -140,8 +148,9 @@ fun HearBookCharacterModelsScreen() {
                                         }
                                         downloading = false
                                         if (res.isSuccess) {
-                                            ready = DialogClassifierStorage.isReady(context)
-                                            if (ready) vm.onDialogClassifierChanged()
+                                            val ok = DialogClassifierStorage.isReady(context)
+                                            if (ok) vm.applyDialogClassifierChange()
+                                            ready = ok
                                         } else {
                                             error = res.exceptionOrNull()?.message ?: "下载失败"
                                         }

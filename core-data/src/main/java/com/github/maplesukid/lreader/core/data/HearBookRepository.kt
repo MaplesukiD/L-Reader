@@ -712,6 +712,46 @@ class HearBookRepository(
         return HearChapter(index, title, content)
     }
 
+    /** 仅查询本书的简繁转换配置（供批量读正文整轮复用，避免重复查 book 表） */
+    suspend fun bookScript(bookId: String): String {
+        if (bookId.isBlank()) return ScriptConverter.ORIG
+        return dao.book(bookId)?.script ?: ScriptConverter.ORIG
+    }
+
+    /**
+     * 批量只读指定章号集合的正文：
+     * - 连续区间走 B-tree range 扫描（1 次 SQLite 查询），离散章号按 200 章分片走 IN 查询；
+     * - 可复用调用方预先查好的 [scriptOverride]，避免整书扫描反复查 book 表与 title 列。
+     */
+    suspend fun readChapterContents(
+        bookId: String,
+        indices: List<Int>,
+        scriptOverride: String? = null,
+    ): Map<Int, String> {
+        if (bookId.isBlank() || indices.isEmpty()) return emptyMap()
+        val script = scriptOverride ?: bookScript(bookId)
+        val sorted = indices.distinct().sorted()
+        val isContiguous = sorted.last() - sorted.first() + 1 == sorted.size
+        val rows = if (isContiguous) {
+            dao.chapterContentsRange(bookId, sorted.first(), sorted.last() + 1)
+        } else {
+            val acc = ArrayList<com.github.maplesukid.database.dao.ChapterContentRow>(sorted.size)
+            for (chunk in sorted.chunked(200)) {
+                acc.addAll(dao.chapterContentsByIndices(bookId, chunk))
+            }
+            acc
+        }
+        val out = LinkedHashMap<Int, String>(rows.size)
+        for (row in rows) {
+            out[row.idx] = if (script != ScriptConverter.ORIG) {
+                ScriptConverter.convert(row.content, script)
+            } else {
+                row.content
+            }
+        }
+        return out
+    }
+
 
     // ---------------- 签名 / 组元信息 / 音频池（委托给 AudioPoolRepository） ----------------
 

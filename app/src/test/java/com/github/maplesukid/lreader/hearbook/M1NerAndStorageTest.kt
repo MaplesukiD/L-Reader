@@ -90,6 +90,7 @@ class M1NerAndStorageTest {
         assertEquals(109_540L, DialogClassifierStorage.VOCAB_BYTES)
         assertEquals("45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c", DialogClassifierStorage.VOCAB_SHA256)
         assertEquals(265_922_619L, DialogClassifierStorage.TOTAL_PACK_BYTES)
+        assertEquals("5dfacc6b_3a06e567_72b89fce", DialogClassifierStorage.MODEL_PACK_ID)
 
         val tmp = File.createTempFile("lreader_sha_test", ".bin")
         try {
@@ -228,7 +229,8 @@ class M1NerAndStorageTest {
             assertEquals(expectedStarts, spans.size)
         }
 
-        // 2. Gender 黄金向量：marker 位置指向 [unused3]/[unused4]，校准打分与期望男女一致
+        // 2. Gender 黄金向量：marker 位置指向 [unused3]/[unused4]，A1-Clean-Drop T=1.2f 校准打分与期望男女一致
+        assertEquals("A1-Clean-Drop 校准温度必须对齐 1.2f", 1.2f, GenderScorer.TEMPERATURE, 1e-6f)
         val genderArr = root["gender_cases"]!!.jsonArray
         assertEquals(2, genderArr.size)
         for ((idx, elem) in genderArr.withIndex()) {
@@ -284,8 +286,23 @@ class M1NerAndStorageTest {
             val e1 = exp((typeLogits[1] - maxV).toDouble())
             val narrProb = (e1 / (e0 + e1)).toFloat()
             assertTrue("样本 #$idx 旁白概率应在 [0,1]", narrProb in 0f..1f)
+            val clsLogit = startLogits[0] + endLogits[0]
+            var bestSpanScore = Float.NEGATIVE_INFINITY
+            for (s in 1 until ids.size) {
+                if (spanMask[s] != 1L) continue
+                val maxE = minOf(ids.size - 1, s + OnnxDialogScriptEngine.MAX_SPAN_TOKENS - 1)
+                for (e in s..maxE) {
+                    if (spanMask[e] != 1L) break
+                    val sc = startLogits[s] + endLogits[e]
+                    if (sc > bestSpanScore) bestSpanScore = sc
+                }
+            }
+            val margin = bestSpanScore - clsLogit
             if (idx == 0) {
-                assertTrue("第 0 条显式对话应低于 Round 2 旁白阈值 0.30f", narrProb < OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD)
+                assertTrue("第 0 条显式对话旁白概率应低于 0.30f，实际=$narrProb", narrProb < OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD)
+                assertTrue("第 0 条显式对话 margin 应 >= 4.0f，实际=$margin", margin >= OnnxDialogScriptEngine.DEFAULT_MARGIN_THRESHOLD)
+            } else {
+                assertTrue("第 1 条旁白引语旁白概率应 >= 0.30f，实际=$narrProb", narrProb >= OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD)
             }
         }
     }

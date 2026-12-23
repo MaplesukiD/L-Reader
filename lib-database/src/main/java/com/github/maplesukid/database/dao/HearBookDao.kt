@@ -72,6 +72,14 @@ abstract class HearBookDao {
     @Query("SELECT content FROM chapter WHERE bookId = :bookId AND idx = :idx")
     abstract suspend fun chapterContent(bookId: String, idx: Int): String?
 
+    /** 按连续区间批量只读正文（供全书定向性别采样分批扫盘，避免逐章查库） */
+    @Query("SELECT idx, content FROM chapter WHERE bookId = :bookId AND idx >= :fromIdx AND idx < :toIdx ORDER BY idx")
+    abstract suspend fun chapterContentsRange(bookId: String, fromIdx: Int, toIdx: Int): List<ChapterContentRow>
+
+    /** 按离散章号集合批量只读正文（单次 IN 建议 <= 200 章） */
+    @Query("SELECT idx, content FROM chapter WHERE bookId = :bookId AND idx IN (:indices) ORDER BY idx")
+    abstract suspend fun chapterContentsByIndices(bookId: String, indices: List<Int>): List<ChapterContentRow>
+
     @Query("SELECT COUNT(*) FROM chapter WHERE bookId = :bookId")
     abstract suspend fun chapterCount(bookId: String): Int
 
@@ -392,4 +400,10 @@ data class FtsHitRow(
     val idx: Int,
     val sent: Int,
     val snippet: String,
+)
+
+/** chapter 轻量正文投影：批量只读 idx + content，不拉取标题/统计等无关列 */
+data class ChapterContentRow(
+    val idx: Int,
+    val content: String,
 )

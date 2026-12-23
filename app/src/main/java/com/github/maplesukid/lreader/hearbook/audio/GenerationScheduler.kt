@@ -17,6 +17,7 @@ import com.github.maplesukid.lreader.core.data.HearBookProgress
 import com.github.maplesukid.lreader.core.data.HearBookRepository
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
 import com.github.maplesukid.lreader.core.data.ReplaceRule
+import com.github.maplesukid.lreader.core.data.ScriptConverter
 import com.github.maplesukid.lreader.core.data.TxtParser
 
 /**
@@ -55,8 +56,10 @@ class GenerationScheduler(
         val curSentences: List<String>
         val curRanges: List<IntRange>
         val chapterCount: Int
-        /** 外部是否请求暂停后台角色/性别扫描（例如用户点击「移除」模型包前） */
+        /** 外部是否请求暂停后台角色/性别扫描（仅在移除/切换模型包期间置 true） */
         val characterScanPaused: Boolean get() = false
+        /** 前台听书是否正处于起播/等音频状态，供后台 NER/性别扫描让路 */
+        val isForegroundWaiting: Boolean get() = false
         suspend fun replaceRules(): List<ReplaceRule>
         fun reportStatus(text: String)
         fun ensurePlaybackService()
@@ -69,6 +72,8 @@ class GenerationScheduler(
         private const val JUMP_TAIL_LIMIT = 42
         private const val JUMP_SOFT_CUTS = "。！？；，、,.!?;："
         private const val JUMP_STRONG_CUTS = "。！？；…!?;.\n"
+        /** 后台角色扫描失败/暂停后的短冷却节流（不永久封杀同章新发现说话人的定向补扫） */
+        private const val SCAN_RETRY_COOLDOWN_MS = 10_000L
 
         /**
          * 将单段文本按标点切出不超过 [maxLen] 的前缀与余段（保证前缀非空且严格变短）。
@@ -191,13 +196,206 @@ class GenerationScheduler(
     private var readyCacheKey: String = ""
     private var readyCacheSet: Set<Int> = emptySet()
 
-    /** 已触发后台角色表预热的书/章，避免重复启动协程 */
-    private val warmupLaunchedBooks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    /** 按书单飞锁：同一本书同时只允许一个后台 NER/定向性别扫描协程 */
+    /** 失败/暂停后的短冷却节流时间戳（按 bookId），防止异常时高频空转但不封杀新说话人补扫 */
+    private val lastFailedScanAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** 按书单飞锁：同一本书同时只允许一个后台 NER/定向性别扫描或手动全书扫描协程 */
     private val activeBookScans = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** 当前在途的后台角色/性别扫描任务，供 [quiesce] 在删模型前等其安全退出 */
     @Volatile
     private var activeScanJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var activeScanBookId: String = ""
+
+    internal fun tryAcquireBookScan(bookId: String): Boolean =
+        bookId.isNotBlank() && activeBookScans.add(bookId)
+
+    internal fun releaseBookScan(bookId: String) {
+        if (bookId.isNotBlank()) activeBookScans.remove(bookId)
+    }
+
+    internal fun clearWarmupThrottle(bookId: String = "") {
+        if (bookId.isBlank()) lastFailedScanAt.clear() else lastFailedScanAt.remove(bookId)
+    }
+
+    /** 取消并等待指定书正在进行的自动后台角色扫描（供手动全书分析接管单飞锁） */
+    internal suspend fun cancelAndAwaitActiveScanForBook(bookId: String) {
+        if (bookId.isBlank() || activeScanBookId != bookId) return
+        val scanJob = activeScanJob ?: return
+        if (scanJob.isActive) {
+            scanJob.cancel()
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) { scanJob.join() }
+        }
+    }
+
+    private fun flushDirtyCharacterCache(t: HearBookTts, r: HearBookRepository, bid: String) {
+        if (bid.isBlank() || !t.isBookCharacterCacheDirty(bid)) return
+        val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
+        runCatching { t.saveBookCharacterCache(bid, cacheFile) }
+    }
+
+    /** 按需启动单飞后台角色扫描：自动路径仅跑 3 章 NER（不叠加 103MB Gender）+ 批量读盘全书 3 桶定向性别采样 */
+    private fun launchBackgroundCharacterScanIfNeeded(
+        t: HearBookTts,
+        r: HearBookRepository,
+        bid: String,
+        ch: Int,
+        curContent: String,
+    ) {
+        if (bid.isBlank() || deps.characterScanPaused || !deps.hearOn || deps.bookId != bid) return
+        val needWarmup = t.needsBookCharacterWarmup(bid)
+        val needNer = t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch)
+        val needTargeted = t.isRoleModelsReady() && t.untargetedConfirmedSpeakers(bid, limit = 1).isNotEmpty()
+        if (!needWarmup && !needNer && !needTargeted) return
+
+        val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
+        val cacheHit = t.loadBookCharacterCache(bid, cacheFile)
+        val stillNeedNer = t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch)
+        val stillNeedTargeted = t.isRoleModelsReady() && t.untargetedConfirmedSpeakers(bid, limit = 1).isNotEmpty()
+        if (cacheHit && !stillNeedNer && !stillNeedTargeted) {
+            val chars = t.listBookCharacters(bid)
+            val femCnt = chars.count { it.gender == CharacterGender.FEMALE }
+            val manCnt = chars.count { it.gender == CharacterGender.MALE }
+            val unkCnt = chars.count { it.gender == CharacterGender.UNKNOWN }
+            val manualCnt = chars.count { it.isManual }
+            HearBookLog.info("角色", "载入角色表：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 待确认 $unkCnt / 手动 $manualCnt，已分析 ${t.nerScannedChapterCount(bid)} 章）")
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val lastFail = lastFailedScanAt[bid] ?: 0L
+        if (lastFail > 0L && now - lastFail < SCAN_RETRY_COOLDOWN_MS) return
+
+        val count = deps.chapterCount
+        if (count <= 0 || !activeBookScans.add(bid)) return
+
+        activeScanBookId = bid
+        val job = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val modelScanMode = t.isRoleModelsReady()
+            val shouldPauseScan = {
+                deps.characterScanPaused || (modelScanMode && !t.isRoleModelsReady()) || deps.bookId != bid || !deps.hearOn
+            }
+            var pausedOrFailed = false
+            try {
+                if (modelScanMode) {
+                    // 1. 仅扫描当前章及紧邻章（最多 3 章）运行 NER-only 抽角色（不加载 103MB Gender，扫完立即释放 60MB NER）
+                    val nearIndices = LinkedHashSet<Int>(3)
+                    nearIndices.add(ch)
+                    if (ch + 1 < count) nearIndices.add(ch + 1)
+                    if (ch - 1 >= 0) nearIndices.add(ch - 1)
+                    val bookScript = runCatching { r.bookScript(bid) }.getOrDefault(ScriptConverter.ORIG)
+                    val missingNear = nearIndices.filter { !t.isNerChapterScanned(bid, it) }
+                    val nearContents = if (missingNear.any { it != ch }) {
+                        runCatching { r.readChapterContents(bid, missingNear.filter { it != ch }, bookScript) }.getOrDefault(emptyMap())
+                    } else emptyMap()
+                    val todo = ArrayList<Pair<Int, String>>(missingNear.size)
+                    for (idx in missingNear) {
+                        if (shouldPauseScan()) {
+                            pausedOrFailed = true
+                            break
+                        }
+                        val content = if (idx == ch) curContent else nearContents[idx]
+                        if (!content.isNullOrBlank()) todo.add(idx to content)
+                    }
+                    var dirty = t.isBookCharacterCacheDirty(bid)
+                    if (!pausedOrFailed && todo.isNotEmpty()) {
+                        runCatching {
+                            val n = t.scanChaptersWithModels(
+                                bookId = bid,
+                                chapters = todo,
+                                shouldPause = shouldPauseScan,
+                                runGenderPass = false,
+                                externalBusy = { deps.isForegroundWaiting },
+                            )
+                            if (n > 0) dirty = true
+                        }.onFailure {
+                            if (it is CancellationException) throw it
+                            pausedOrFailed = true
+                        }
+                    }
+                    if (shouldPauseScan()) pausedOrFailed = true
+
+                    // 2. 释放 NER 后再加载 Gender 跑批量读盘全书 3 桶定向采样（优先当前章出场说话人）
+                    val rawSpeakers = if (!pausedOrFailed) t.untargetedConfirmedSpeakers(bid, limit = 15) else emptyList()
+                    val todoSpeakers = if (rawSpeakers.size > 1 && curContent.isNotEmpty()) {
+                        rawSpeakers.sortedByDescending { it in curContent }
+                    } else rawSpeakers
+                    if (todoSpeakers.isNotEmpty()) {
+                        runCatching {
+                            val scannedCnt = t.targetedScanSpeakersStreaming(
+                                bookId = bid,
+                                speakerNames = todoSpeakers,
+                                chapterCount = count,
+                                readChapter = { idx ->
+                                    if (idx == ch) curContent else runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
+                                },
+                                sampleCount = HearBookTts.TARGETED_GENDER_SAMPLE_COUNT,
+                                shouldPause = shouldPauseScan,
+                                readChapterBatch = { idxs ->
+                                    runCatching {
+                                        val map = r.readChapterContents(bid, idxs, bookScript)
+                                        if (ch in idxs && curContent.isNotEmpty() && ch !in map) {
+                                            map + (ch to curContent)
+                                        } else {
+                                            map
+                                        }
+                                    }.getOrDefault(emptyMap())
+                                },
+                                externalBusy = { deps.isForegroundWaiting },
+                            )
+                            if (scannedCnt > 0) dirty = true
+                        }.onFailure {
+                            if (it is CancellationException) throw it
+                            pausedOrFailed = true
+                        }
+                    }
+                    if (dirty && !deps.characterScanPaused) {
+                        runCatching { t.saveBookCharacterCache(bid, cacheFile) }
+                    }
+                } else {
+                    // 纯规则兜底模式极快，使用批量读正文轻量滑窗预热
+                    val indices = LinkedHashSet<Int>(42)
+                    for (idx in 0 until minOf(count, 10)) indices.add(idx)
+                    for (idx in (ch - 15).coerceAtLeast(0)..minOf(ch + 15, count - 1)) indices.add(idx)
+                    val bookScript = runCatching { r.bookScript(bid) }.getOrDefault(ScriptConverter.ORIG)
+                    val contentMap = runCatching { r.readChapterContents(bid, indices.toList(), bookScript) }.getOrDefault(emptyMap())
+                    val warmupChapters = ArrayList<Pair<String, String>>(indices.size)
+                    for (idx in indices) {
+                        if (deps.characterScanPaused || deps.bookId != bid || !deps.hearOn) {
+                            pausedOrFailed = true
+                            break
+                        }
+                        val content = if (idx == ch) curContent else contentMap[idx]
+                        if (!content.isNullOrBlank()) warmupChapters.add("$bid#$idx" to content)
+                    }
+                    if (!pausedOrFailed) {
+                        runCatching {
+                            t.warmupBookCharacters(bid, warmupChapters)
+                            t.saveBookCharacterCache(bid, cacheFile)
+                            val chars = t.listBookCharacters(bid)
+                            val femCnt = chars.count { it.gender == CharacterGender.FEMALE }
+                            val manCnt = chars.count { it.gender == CharacterGender.MALE }
+                            val unkCnt = chars.count { it.gender == CharacterGender.UNKNOWN }
+                            val manualCnt = chars.count { it.isManual }
+                            HearBookLog.info("角色", "滑窗预热完成（规则）：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 待确认 $unkCnt / 手动 $manualCnt）")
+                        }.onFailure {
+                            if (it is CancellationException) throw it
+                            pausedOrFailed = true
+                        }
+                    }
+                }
+            } finally {
+                if (pausedOrFailed || shouldPauseScan()) {
+                    lastFailedScanAt[bid] = SystemClock.elapsedRealtime()
+                } else {
+                    lastFailedScanAt.remove(bid)
+                }
+                activeScanJob = null
+                activeScanBookId = ""
+                activeBookScans.remove(bid)
+            }
+        }
+        activeScanJob = job
+    }
 
     /** 池维护丢到后台，不挡界面；30 秒内最多跑一次（批量生成时避免 O(N²)） */
     private var lastPoolAt = 0L
@@ -503,117 +701,7 @@ class GenerationScheduler(
             }
 
             playback.publishTask(ch, saved?.count { it.durMs > 0 } ?: 0, total, HearBookSession.TaskState.RUNNING)
-            val needTargeted = t.isRoleModelsReady() && t.untargetedConfirmedSpeakers(bid, limit = 1).isNotEmpty()
-            if (t.needsBookCharacterWarmup(bid) || (t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch)) || needTargeted) {
-                val cacheFile = File(r.bookDir(bid), BookCharacterGenderStore.CACHE_FILE_NAME)
-                val cacheHit = t.loadBookCharacterCache(bid, cacheFile)
-                val stillNeedNer = t.isRoleModelsReady() && !t.isNerChapterScanned(bid, ch)
-                val stillNeedTargeted = t.isRoleModelsReady() && t.untargetedConfirmedSpeakers(bid, limit = 1).isNotEmpty()
-                if (cacheHit && !stillNeedNer && !stillNeedTargeted) {
-                    val chars = t.listBookCharacters(bid)
-                    val femCnt = chars.count { it.gender == CharacterGender.FEMALE }
-                    val manCnt = chars.count { it.gender == CharacterGender.MALE }
-                    val unkCnt = chars.count { it.gender == CharacterGender.UNKNOWN }
-                    val manualCnt = chars.count { it.isManual }
-                    HearBookLog.info("角色", "载入角色表：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 待确认 $unkCnt / 手动 $manualCnt，已分析 ${t.nerScannedChapterCount(bid)} 章）")
-                } else if (activeBookScans.add(bid)) {
-                    val count = deps.chapterCount
-                    val curContent = chapter.content
-                    if (count <= 0 || !warmupLaunchedBooks.add("$bid#$ch")) {
-                        activeBookScans.remove(bid)
-                    } else {
-                        val job = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val shouldPauseScan = {
-                                deps.characterScanPaused || !t.isRoleModelsReady() || deps.bookId != bid || !deps.hearOn
-                            }
-                            var pausedOrFailed = false
-                            try {
-                                if (t.isRoleModelsReady()) {
-                                    // 仅扫描当前章及紧邻章（最多 3 章）发现说话人；性别判定改由单遍流式全书 3 桶定向抽样完成
-                                    val nearIndices = LinkedHashSet<Int>(3)
-                                    nearIndices.add(ch)
-                                    if (ch + 1 < count) nearIndices.add(ch + 1)
-                                    if (ch - 1 >= 0) nearIndices.add(ch - 1)
-                                    val todo = ArrayList<Pair<Int, String>>(nearIndices.size)
-                                    for (idx in nearIndices) {
-                                        if (shouldPauseScan()) {
-                                            pausedOrFailed = true
-                                            break
-                                        }
-                                        if (t.isNerChapterScanned(bid, idx)) continue
-                                        val content = if (idx == ch) {
-                                            curContent
-                                        } else {
-                                            runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
-                                        }
-                                        if (!content.isNullOrBlank()) todo.add(idx to content)
-                                    }
-                                    var dirty = false
-                                    if (!pausedOrFailed && todo.isNotEmpty()) {
-                                        runCatching {
-                                            t.scanChaptersWithModels(bid, todo, shouldPause = shouldPauseScan)
-                                            dirty = true
-                                        }.onFailure { pausedOrFailed = true }
-                                    }
-                                    if (shouldPauseScan()) pausedOrFailed = true
-                                    val todoSpeakers = if (!pausedOrFailed) t.untargetedConfirmedSpeakers(bid, limit = 15) else emptyList()
-                                    if (todoSpeakers.isNotEmpty()) {
-                                        runCatching {
-                                            val scannedCnt = t.targetedScanSpeakersStreaming(
-                                                bookId = bid,
-                                                speakerNames = todoSpeakers,
-                                                chapterCount = count,
-                                                readChapter = { idx ->
-                                                    if (idx == ch) curContent else runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
-                                                },
-                                                sampleCount = HearBookTts.TARGETED_GENDER_SAMPLE_COUNT,
-                                                shouldPause = shouldPauseScan,
-                                            )
-                                            if (scannedCnt > 0) dirty = true
-                                        }.onFailure { pausedOrFailed = true }
-                                    }
-                                    if (dirty && !shouldPauseScan()) runCatching { t.saveBookCharacterCache(bid, cacheFile) }
-                                } else {
-                                    // 纯规则兜底模式极快，保留轻量滑窗预热
-                                    val indices = LinkedHashSet<Int>(42)
-                                    for (idx in 0 until minOf(count, 10)) indices.add(idx)
-                                    for (idx in (ch - 15).coerceAtLeast(0)..minOf(ch + 15, count - 1)) indices.add(idx)
-                                    val warmupChapters = ArrayList<Pair<String, String>>(indices.size)
-                                    for (idx in indices) {
-                                        if (deps.characterScanPaused || deps.bookId != bid || !deps.hearOn) {
-                                            pausedOrFailed = true
-                                            break
-                                        }
-                                        val content = if (idx == ch) {
-                                            curContent
-                                        } else {
-                                            runCatching { r.readChapter(bid, idx)?.content }.getOrNull()
-                                        }
-                                        if (!content.isNullOrBlank()) warmupChapters.add("$bid#$idx" to content)
-                                    }
-                                    if (!pausedOrFailed) {
-                                        runCatching {
-                                            t.warmupBookCharacters(bid, warmupChapters)
-                                            t.saveBookCharacterCache(bid, cacheFile)
-                                            val chars = t.listBookCharacters(bid)
-                                            val femCnt = chars.count { it.gender == CharacterGender.FEMALE }
-                                            val manCnt = chars.count { it.gender == CharacterGender.MALE }
-                                            val unkCnt = chars.count { it.gender == CharacterGender.UNKNOWN }
-                                            val manualCnt = chars.count { it.isManual }
-                                            HearBookLog.info("角色", "滑窗预热完成（规则）：共 ${chars.size} 人（女 $femCnt / 男 $manCnt / 待确认 $unkCnt / 手动 $manualCnt）")
-                                        }.onFailure { pausedOrFailed = true }
-                                    }
-                                }
-                            } finally {
-                                if (pausedOrFailed || shouldPauseScan()) warmupLaunchedBooks.remove("$bid#$ch")
-                                activeScanJob = null
-                                activeBookScans.remove(bid)
-                            }
-                        }
-                        activeScanJob = job
-                    }
-                }
-            }
+            launchBackgroundCharacterScanIfNeeded(t, r, bid, ch, chapter.content)
             val metas = mutableListOf<GroupMeta>()
             var haveAudio = 0
             val chapterT0 = SystemClock.elapsedRealtime()
@@ -624,6 +712,7 @@ class GenerationScheduler(
                         "第${ch + 1}章 中断于第 ${i + 1}/$total 段，已完成 $haveAudio 段"
                     )
                     if (metas.isNotEmpty()) r.writeGroups(bid, ch, metas, bucket)
+                    flushDirtyCharacterCache(t, r, bid)
                     playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.QUEUED)
                     // 被更高优先级抢占：把本章按原优先级放回队列，从断点继续；
                     // 会话重置/切书则不回队（gen 或 bookId 已变）
@@ -809,8 +898,12 @@ class GenerationScheduler(
                 }
             }
 
-            // 章末兜底落盘（配合循环里每 5 组的增量写）
+            // 章末兜底落盘（配合循环里每 15 组的增量写）+ 同步落盘本章新发现的说话人计数并按需补扫定向性别
             r.writeGroups(bid, ch, metas, bucket)
+            flushDirtyCharacterCache(t, r, bid)
+            if (taskQueue.generation() == myGen && deps.bookId == bid) {
+                launchBackgroundCharacterScanIfNeeded(t, r, bid, ch, chapter.content)
+            }
 
             val allDone = haveAudio >= total
             if (allDone) {

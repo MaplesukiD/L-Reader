@@ -186,9 +186,8 @@ class DialogScriptEngineTest {
         // 安全查表验证：再加入同后缀女性角色“苏青舟”，验证截短 span="青舟" 绝不子串误命中
         store.ingestChapter("book-1", "book-1#1", "少女苏青舟笑道：“本姑娘来了。”")
         assertEquals(DialogRole.FEMALE, store.lookupRole("book-1", "苏青舟"))
-        assertEquals(
-            "截短 span 青舟在无前字时不得子串误命中苏青舟，应安全回退 MALE",
-            DialogRole.MALE,
+        assertNull(
+            "截短 span 青舟在无前字时不得子串误命中苏青舟，应诚实返回 null（UNKNOWN）",
             store.resolveSpeakerRole("book-1", rawSpan = "青舟"),
         )
         assertEquals(
@@ -275,7 +274,7 @@ class DialogScriptEngineTest {
         val q2 = pieces.first { "这里很安静" in it.text }
         val q3 = pieces.first { "系统提示" in it.text }
         assertEquals("男女同场宾语她+呼语郡主下，说话人洛青舟应稳判 MALE", DialogRole.MALE, q1.role)
-        assertEquals("低于 margin 阈值必须保守回退 MALE，防止误切女声", DialogRole.MALE, q2.role)
+        assertEquals("低于 margin 阈值的低分 span 不得捡漏称谓，应保守回退 NARRATION", DialogRole.NARRATION, q2.role)
         assertEquals("高旁白概率应降级为 NARRATION", DialogRole.NARRATION, q3.role)
     }
 
@@ -551,7 +550,7 @@ class DialogScriptEngineTest {
                 return DialogSpeakerPredictor.Prediction(
                     narrationProb = 0.02f,
                     speakerSpan = "阿宝叔",
-                    spanMargin = 3.5f,
+                    spanMargin = 6.5f,
                 )
             }
         }

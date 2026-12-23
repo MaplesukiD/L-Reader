@@ -27,6 +27,7 @@ import com.github.maplesukid.lreader.core.data.BookMeta
 import com.github.maplesukid.lreader.hearbook.audio.GenerationScheduler
 import java.io.File
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.github.maplesukid.lreader.core.data.AppSettings
 import com.github.maplesukid.lreader.core.data.HearBookLog
 import com.github.maplesukid.lreader.hearbook.audio.HearBookPlaybackService
@@ -207,7 +208,8 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     override val curSentences: List<String> get() = reading.curSentences
     override val curRanges: List<IntRange> get() = reading.curRanges
     override val chapterCount: Int get() = _book.value?.chapters?.size ?: 0
-    override val characterScanPaused: Boolean get() = fullScanPauseRequested
+    override val characterScanPaused: Boolean get() = modelTeardownInProgress
+    override val isForegroundWaiting: Boolean get() = isForegroundPlaybackWaiting()
     private val curParagraphs: List<IntRange> get() = reading.curParagraphs
     override var curDurations: List<Int>
         get() = playback.durations
@@ -360,6 +362,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
                 this@HearBookSession.consumeChapterEnd()
             override fun applyHearFlag(on: Boolean) = this@HearBookSession.applyHearFlag(on)
             override fun stopAll() = this@HearBookSession.stopAll()
+            override fun onBookContextChanged(newBookId: String) = this@HearBookSession.onBookContextChanged(newBookId)
             override fun reportStatus(text: String) {
                 _status.value = text
             }
@@ -576,13 +579,44 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         }
     }
 
-    /** 端侧 ONNX 对白分类小模型下载或删除后：先停止在途任务，立即刷新剧本引擎并释放旧 native 会话 */
-    fun onDialogClassifierChanged() {
-        scope.launch {
-            scheduler.quiesce()
-            tts?.refreshScriptEngine()
+    /** 移除模型包前调用：封锁新扫描并等待全部在途自动/手动扫描与合成退出，杜绝删文件与 ORT 推理竞态 */
+    suspend fun beginModelPackTeardown() {
+        modelTeardownInProgress = true
+        manualFullScanPaused = true
+        quiesceAudioTasks()
+    }
+
+    /** 端侧 ONNX 模型包下载或删除后：等待在途任务退出、刷新剧本引擎、按模型包指纹清理旧自动证据并复位封锁状态 */
+    suspend fun applyDialogClassifierChange() {
+        modelTeardownInProgress = true
+        try {
+            quiesceAudioTasks()
+            val t = tts
+            t?.refreshScriptEngine()
+            val bid = bookId
+            if (t != null && bid.isNotBlank()) {
+                val cleared = t.ensureBookModelPack(bid)
+                t.invalidateBookScriptCache(bid)
+                scheduler.clearWarmupThrottle(bid)
+                if (cleared) {
+                    characterTableFile(bid)?.let { f ->
+                        withContext(Dispatchers.IO) { t.saveBookCharacterCache(bid, f) }
+                    }
+                    HearBookLog.info("角色", "模型包已更新，已清空旧自动证据并保留手动设置")
+                }
+            } else {
+                scheduler.clearWarmupThrottle()
+            }
             HearBookLog.info("对白", "已同步刷新对白剧本引擎状态")
+        } finally {
+            modelTeardownInProgress = false
+            manualFullScanPaused = false
         }
+    }
+
+    /** 非挂起兼容入口 */
+    fun onDialogClassifierChanged() {
+        scope.launch { applyDialogClassifierChange() }
     }
 
     data class CharacterScanProgress(
@@ -597,9 +631,27 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
 
     private val _charScanProgress = MutableStateFlow(CharacterScanProgress())
     internal val charScanProgress: StateFlow<CharacterScanProgress> = _charScanProgress
+    /** 仅控制手动「全书分析」的暂停状态，绝不锁死自动后台扫描 */
     @Volatile
-    private var fullScanPauseRequested: Boolean = false
+    private var manualFullScanPaused: Boolean = false
+    /** 仅在移除/切换模型包期间置 true，完成后在 [applyDialogClassifierChange] 的 finally 中强制复位 */
+    @Volatile
+    private var modelTeardownInProgress: Boolean = false
+    @Volatile
+    private var fullScanBookId: String = ""
+    @Volatile
     private var fullScanJob: kotlinx.coroutines.Job? = null
+
+    override fun onBookContextChanged(newBookId: String) {
+        val prevJob = fullScanJob
+        if (prevJob != null && prevJob.isActive && fullScanBookId != newBookId) {
+            manualFullScanPaused = true
+            prevJob.cancel()
+            _charScanProgress.update { if (it.active) it.copy(active = false, paused = true) else it }
+        } else if (prevJob?.isActive != true) {
+            manualFullScanPaused = false
+        }
+    }
 
     private fun characterTableFile(bid: String): File? {
         val r = repo ?: return null
@@ -626,7 +678,11 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
         }
 
-    /** 手动触发全书断点续扫（每 50 章一个大 Batch，减少 createSession 抖动，TTS 合成繁忙时主动让路） */
+    /**
+     * 手动触发全书断点续扫（与自动扫描共用按书单飞锁）：
+     * - 模型就绪时：每 20 章用批量 SQLite 读盘跑 NER-only 抽角色，释放 NER 后再对本批新确认且未定向的说话人跑全书 3 桶定向性别采样；
+     * - 避免 MiniRBT 时代每章 80 次 100M 性别滑窗推理与 NER+Gender 双模型内存叠加，并在前台起播/合成时真正让路。
+     */
     internal fun startFullBookCharacterScan(
         bid: String,
         includeUnspoken: Boolean = false,
@@ -634,74 +690,133 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     ) {
         val t = tts ?: return
         val r = repo ?: return
-        if (bid.isBlank() || fullScanJob?.isActive == true) return
-        fullScanPauseRequested = false
+        if (bid.isBlank() || modelTeardownInProgress || fullScanJob?.isActive == true) return
+        manualFullScanPaused = false
+        fullScanBookId = bid
         fullScanJob = scope.launch(Dispatchers.IO) {
-            val file = characterTableFile(bid)
-            if (file != null) t.loadBookCharacterCache(bid, file)
-            val meta = _book.value?.takeIf { it.id == bid } ?: r.readMeta(bid)
-            val count = meta?.chapters?.size ?: 0
-            if (count <= 0) return@launch
+            scheduler.cancelAndAwaitActiveScanForBook(bid)
+            if (manualFullScanPaused || modelTeardownInProgress) return@launch
+            if (!scheduler.tryAcquireBookScan(bid)) return@launch
+            var processed = 0
+            var count = 0
             val usingModels = t.isRoleModelsReady()
-            val pending = (0 until count).filter { !usingModels || !t.isNerChapterScanned(bid, it) }
-            val alreadyDone = count - pending.size
-            _charScanProgress.value = CharacterScanProgress(
-                bookId = bid,
-                active = true,
-                paused = false,
-                done = alreadyDone,
-                total = count,
-                scannedChapters = t.nerScannedChapterCount(bid),
-                usingM1 = usingModels,
-            )
-            var processed = alreadyDone
-            val batchSize = 50
-            for (batch in pending.chunked(batchSize)) {
-                if (fullScanPauseRequested) break
-                val pairs = ArrayList<Pair<Int, String>>(batch.size)
-                for (ci in batch) {
-                    val content = runCatching { r.readChapter(bid, ci)?.content }.getOrNull()
-                    if (!content.isNullOrBlank()) pairs.add(ci to content)
+            try {
+                val file = characterTableFile(bid)
+                if (file != null) t.loadBookCharacterCache(bid, file)
+                val meta = _book.value?.takeIf { it.id == bid } ?: r.readMeta(bid)
+                count = meta?.chapters?.size ?: 0
+                if (count <= 0) return@launch
+                val bookScript = runCatching { r.bookScript(bid) }.getOrDefault(ScriptConverter.ORIG)
+                val pending = (0 until count).filter { !usingModels || !t.isNerChapterScanned(bid, it) }
+                val alreadyDone = count - pending.size
+                _charScanProgress.value = CharacterScanProgress(
+                    bookId = bid,
+                    active = true,
+                    paused = false,
+                    done = alreadyDone,
+                    total = count,
+                    scannedChapters = t.nerScannedChapterCount(bid),
+                    usingM1 = usingModels,
+                )
+                processed = alreadyDone
+                val shouldStop = {
+                    manualFullScanPaused || modelTeardownInProgress || (usingModels && !t.isRoleModelsReady())
                 }
-                if (usingModels) {
-                    val batchStart = processed
-                    t.scanChaptersWithModels(
-                        bookId = bid,
-                        chapters = pairs,
-                        onProgress = { d, _ ->
-                            _charScanProgress.update {
-                                it.copy(
-                                    done = (batchStart + d).coerceAtMost(count),
-                                    total = count,
-                                    scannedChapters = t.nerScannedChapterCount(bid),
+                val batchSize = if (usingModels) 20 else 50
+                for (batch in pending.chunked(batchSize)) {
+                    if (shouldStop()) break
+                    val contentMap = runCatching { r.readChapterContents(bid, batch, bookScript) }.getOrDefault(emptyMap())
+                    val pairs = ArrayList<Pair<Int, String>>(batch.size)
+                    for (ci in batch) {
+                        val content = contentMap[ci]
+                        if (!content.isNullOrBlank()) pairs.add(ci to content)
+                    }
+                    if (usingModels) {
+                        val batchStart = processed
+                        t.scanChaptersWithModels(
+                            bookId = bid,
+                            chapters = pairs,
+                            onProgress = { d, _ ->
+                                _charScanProgress.update {
+                                    it.copy(
+                                        done = (batchStart + d).coerceAtMost(count),
+                                        total = count,
+                                        scannedChapters = t.nerScannedChapterCount(bid),
+                                    )
+                                }
+                            },
+                            shouldPause = shouldStop,
+                            runGenderPass = false,
+                            externalBusy = { isForegroundPlaybackWaiting() },
+                        )
+                        if (!shouldStop()) {
+                            val todoSpeakers = t.untargetedConfirmedSpeakers(bid, limit = 15)
+                            if (todoSpeakers.isNotEmpty()) {
+                                t.targetedScanSpeakersStreaming(
+                                    bookId = bid,
+                                    speakerNames = todoSpeakers,
+                                    chapterCount = count,
+                                    readChapter = { ci -> runCatching { r.readChapter(bid, ci)?.content }.getOrNull() },
+                                    sampleCount = HearBookTts.TARGETED_GENDER_SAMPLE_COUNT,
+                                    shouldPause = shouldStop,
+                                    readChapterBatch = { idxs ->
+                                        runCatching { r.readChapterContents(bid, idxs, bookScript) }.getOrDefault(emptyMap())
+                                    },
+                                    externalBusy = { isForegroundPlaybackWaiting() },
                                 )
                             }
-                        },
-                        shouldPause = { fullScanPauseRequested },
-                    )
-                } else {
-                    t.warmupBookCharacters(bid, pairs.map { (ci, txt) -> "$bid#$ci" to txt })
-                    t.invalidateBookScriptCache(bid)
+                        }
+                    } else {
+                        t.warmupBookCharacters(bid, pairs.map { (ci, txt) -> "$bid#$ci" to txt })
+                        t.invalidateBookScriptCache(bid)
+                    }
+                    processed = (processed + batch.size).coerceAtMost(count)
+                    if (file != null && !modelTeardownInProgress) t.saveBookCharacterCache(bid, file)
+                    val updated = t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+                    withContext(Dispatchers.Main) { onUpdated(updated) }
                 }
-                processed = (processed + batch.size).coerceAtMost(count)
-                if (file != null) t.saveBookCharacterCache(bid, file)
-                val updated = t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
-                withContext(Dispatchers.Main) { onUpdated(updated) }
+                // 全书 NER 完成后，对剩余尚未做 3 桶定向采样的确认说话人做一次收尾补齐
+                if (usingModels && !shouldStop()) {
+                    repeat(3) {
+                        if (shouldStop()) return@repeat
+                        val remSpeakers = t.untargetedConfirmedSpeakers(bid, limit = 15)
+                        if (remSpeakers.isEmpty()) return@repeat
+                        val cnt = t.targetedScanSpeakersStreaming(
+                            bookId = bid,
+                            speakerNames = remSpeakers,
+                            chapterCount = count,
+                            readChapter = { ci -> runCatching { r.readChapter(bid, ci)?.content }.getOrNull() },
+                            sampleCount = HearBookTts.TARGETED_GENDER_SAMPLE_COUNT,
+                            shouldPause = shouldStop,
+                            readChapterBatch = { idxs ->
+                                runCatching { r.readChapterContents(bid, idxs, bookScript) }.getOrDefault(emptyMap())
+                            },
+                            externalBusy = { isForegroundPlaybackWaiting() },
+                        )
+                        if (cnt <= 0) return@repeat
+                        if (file != null && !modelTeardownInProgress) t.saveBookCharacterCache(bid, file)
+                        val updated = t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+                        withContext(Dispatchers.Main) { onUpdated(updated) }
+                    }
+                }
+            } finally {
+                scheduler.releaseBookScan(bid)
+                if (fullScanBookId == bid) fullScanBookId = ""
+                _charScanProgress.value = CharacterScanProgress(
+                    bookId = bid,
+                    active = false,
+                    paused = manualFullScanPaused || modelTeardownInProgress,
+                    done = processed,
+                    total = count,
+                    scannedChapters = t.nerScannedChapterCount(bid),
+                    usingM1 = usingModels,
+                )
             }
-            _charScanProgress.value = CharacterScanProgress(
-                bookId = bid,
-                active = false,
-                paused = fullScanPauseRequested,
-                done = processed,
-                total = count,
-                scannedChapters = t.nerScannedChapterCount(bid),
-                usingM1 = usingModels,
-            )
         }
     }
 
     internal fun pauseFullBookCharacterScan() {
-        fullScanPauseRequested = true
+        manualFullScanPaused = true
         _charScanProgress.update { if (it.active) it.copy(paused = true) else it }
     }
 
@@ -794,8 +909,18 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 让在途合成任务全部作废：清空音频、改朗读选项时用 */
     override fun invalidateWorkers() = scheduler.invalidate()
 
-    /** 清缓存前调用：作废在途任务并等它退出，避免删完又被写回 */
-    suspend fun quiesceAudioTasks() = scheduler.quiesce()
+    /** 清缓存/删模型前调用：作废在途音频任务并等待自动扫描与手动全书扫描全部安全退出，避免删完又被写回或边删边推理 */
+    suspend fun quiesceAudioTasks() {
+        scheduler.quiesce()
+        val job = fullScanJob
+        if (job != null && job.isActive) {
+            val done = withTimeoutOrNull(3_000L) { job.join(); true } ?: false
+            if (!done) {
+                job.cancel()
+                withTimeoutOrNull(1_000L) { job.join() }
+            }
+        }
+    }
 
     /** 清空音频文件后，把内存里的"任务/已完成"状态也清掉，避免界面还显示已完成 */
     fun clearAudioState() {
