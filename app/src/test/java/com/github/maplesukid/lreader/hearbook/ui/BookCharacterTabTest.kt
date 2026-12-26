@@ -107,7 +107,6 @@ class BookCharacterTabTest {
     fun unknownTabSortsBySpeakerCountAndAliasDialogWorks() {
         val mergedCalls = mutableListOf<Pair<String, String>>()
         val splitCalls = mutableListOf<String>()
-        var unspokenToggled = false
         val chars = listOf(
             BookCharacterEntry(
                 name = "路人甲",
@@ -139,7 +138,6 @@ class BookCharacterTabTest {
                     onSetRole = { _, _ -> },
                     onClearOverride = {},
                     onRemove = {},
-                    onToggleIncludeUnspoken = { unspokenToggled = it },
                     onMergeAlias = { a, t -> mergedCalls.add(a to t) },
                     onSplitAlias = { a -> splitCalls.add(a) },
                 )
@@ -152,10 +150,7 @@ class BookCharacterTabTest {
         val passerNode = composeRule.onNodeWithText("路人甲").fetchSemanticsNode()
         assertTrue("高频待确认角色必须排在低频角色之前", chuNode.boundsInRoot.top < passerNode.boundsInRoot.top)
         assertEquals(0, composeRule.onAllNodesWithText("阿宝叔").fetchSemanticsNodes().size)
-
-        // 点击「显示未开口」开关
-        composeRule.onNodeWithText("显示未开口").performClick()
-        assertTrue(unspokenToggled)
+        assertEquals("不再展示冗余的显示未开口开关", 0, composeRule.onAllNodesWithText("显示未开口").fetchSemanticsNodes().size)
 
         // 打开别名管理弹窗并拆分「阿澈」
         composeRule.onNodeWithText("褚澈").performClick()

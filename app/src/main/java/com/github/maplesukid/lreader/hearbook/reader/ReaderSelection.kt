@@ -25,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +51,112 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.github.maplesukid.lreader.core.data.HearAnnotation
 import com.github.maplesukid.lreader.core.data.TextPos
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+/** 跨章选区位置：支持滚动模式在连续章节流中跨屏、跨章拖拽选字 */
+internal data class StreamTextPos(
+    val chapter: Int,
+    val paragraph: Int,
+    val char: Int,
+) : Comparable<StreamTextPos> {
+    override fun compareTo(other: StreamTextPos): Int = when {
+        chapter != other.chapter -> chapter - other.chapter
+        paragraph != other.paragraph -> paragraph - other.paragraph
+        else -> char - other.char
+    }
+
+    fun toTextPos(): TextPos = TextPos(paragraph, char)
+}
+
+/** 跨章选区映射到各章各段字符区间，供滚动流正文高亮与跨章划线复用 */
+internal fun streamSelectionRanges(
+    start: StreamTextPos,
+    end: StreamTextPos,
+    stream: List<StreamChapter>,
+): Map<Int, Map<Int, List<IntRange>>> {
+    val (lo, hi) = if (start <= end) start to end else end to start
+    val out = LinkedHashMap<Int, Map<Int, List<IntRange>>>()
+    for (sc in stream) {
+        val ch = sc.chapter
+        if (ch < lo.chapter || ch > hi.chapter) continue
+        val lastPi = sc.paras.lastIndex
+        if (lastPi < 0) continue
+        val lastLen = paragraphLength(sc.paras[lastPi], sc.sentences)
+        val chStart = if (ch == lo.chapter) lo.toTextPos() else TextPos(0, 0)
+        val chEnd = if (ch == hi.chapter) hi.toTextPos() else TextPos(lastPi, lastLen)
+        val grouped = posRangesInParas(chStart, chEnd, sc.paras, sc.sentences)
+            .groupBy({ it.first }, { it.second })
+        if (grouped.isNotEmpty()) out[ch] = grouped
+    }
+    return out
+}
+
+/** 提取滚动流选区正文（单章与跨章共用；段间保留换行，跨章自动附带下一章标题） */
+internal fun extractStreamSelectionText(
+    start: StreamTextPos,
+    end: StreamTextPos,
+    stream: List<StreamChapter>,
+    titleOf: (StreamChapter) -> String = { it.title },
+): String {
+    val (lo, hi) = if (start <= end) start to end else end to start
+    val sb = StringBuilder()
+    for (sc in stream) {
+        val ch = sc.chapter
+        if (ch < lo.chapter || ch > hi.chapter) continue
+        val lastPi = sc.paras.lastIndex
+        if (lastPi < 0) continue
+        if (sb.isNotEmpty()) {
+            if (!sb.endsWith('\n')) sb.append('\n')
+            val t = titleOf(sc).trim()
+            if (t.isNotEmpty()) {
+                sb.append(t).append('\n')
+            }
+        }
+        val pStart = (if (ch == lo.chapter) lo.paragraph else 0).coerceIn(0, lastPi)
+        val pEnd = (if (ch == hi.chapter) hi.paragraph else lastPi).coerceIn(0, lastPi)
+        for (pi in pStart..pEnd) {
+            val text = sc.paras.getOrNull(pi)
+                ?.joinToString("") { sc.sentences.getOrNull(it) ?: "" }
+                ?: continue
+            val from = if (ch == lo.chapter && pi == lo.paragraph) lo.char.coerceIn(0, text.length) else 0
+            val to = if (ch == hi.chapter && pi == hi.paragraph) hi.char.coerceIn(0, text.length) else text.length
+            if (to > from) {
+                if (sb.isNotEmpty() && !sb.endsWith('\n')) sb.append('\n')
+                sb.append(text, from, to)
+            }
+        }
+    }
+    return sb.toString()
+}
+
+/**
+ * 拖动手柄接近视口上/下边缘热区时的单帧自动滚动像素增量（负=向上滚，正=向下滚）：
+ * 在热区边界缓起步，越贴近边缘越平滑加速，避免一碰边就猛窜。
+ */
+internal fun computeEdgeAutoScrollDelta(
+    fingerY: Float,
+    viewportTop: Float,
+    viewportBottom: Float,
+    edgeZonePx: Float,
+    maxStepPx: Float,
+): Float {
+    if (viewportBottom <= viewportTop || edgeZonePx <= 0f || maxStepPx <= 0f) return 0f
+    val topBoundary = viewportTop + edgeZonePx
+    val bottomBoundary = viewportBottom - edgeZonePx
+    return when {
+        fingerY < topBoundary -> {
+            val ratio = ((topBoundary - fingerY) / edgeZonePx).coerceIn(0f, 1.5f)
+            -(maxStepPx * (0.18f + 0.82f * ratio))
+        }
+        fingerY > bottomBoundary -> {
+            val ratio = ((fingerY - bottomBoundary) / edgeZonePx).coerceIn(0f, 1.5f)
+            maxStepPx * (0.18f + 0.82f * ratio)
+        }
+        else -> 0f
+    }
+}
 
 /** 一个已注册的文本块：root 坐标 + 布局 + 块首在所属段落内的绝对字符偏移 */
 data class BlockLayout(
@@ -262,6 +370,43 @@ internal fun hitTestText(
     TextPos(pi, v.startAbs + absInBlock)
 }.getOrNull()
 
+/** 滚动流全局命中测试：跨当前流内全部可见章寻找垂直最近的段落与精确字符偏移 */
+internal fun hitTestStreamText(
+    point: Offset,
+    stream: List<StreamChapter>,
+    layoutsByChapter: Map<Int, Map<Int, BlockLayout>>,
+): StreamTextPos? = runCatching {
+    var bestCh = -1
+    var bestPi = -1
+    var bestBlock: BlockLayout? = null
+    var bestDist = Float.MAX_VALUE
+    for (sc in stream) {
+        val layouts = layoutsByChapter[sc.chapter] ?: continue
+        for ((pi, v) in layouts) {
+            if (pi !in sc.paras.indices) continue
+            val top = v.root.y
+            val bottom = v.root.y + v.layout.size.height
+            val dist = when {
+                point.y < top -> top - point.y
+                point.y > bottom -> point.y - bottom
+                else -> 0f
+            }
+            if (dist < bestDist) {
+                bestDist = dist
+                bestCh = sc.chapter
+                bestPi = pi
+                bestBlock = v
+                if (dist == 0f) break
+            }
+        }
+        if (bestDist == 0f) break
+    }
+    val v = bestBlock ?: return null
+    val local = Offset(point.x - v.root.x, point.y - v.root.y)
+    val absInBlock = v.layout.getOffsetForPosition(local).coerceIn(0, v.length)
+    StreamTextPos(bestCh, bestPi, v.startAbs + absInBlock)
+}.getOrNull()
+
 /**
  * 选区端点 → root 坐标（该段当前不可见则返回 null，不画手柄）。
  *
@@ -396,51 +541,82 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWavyUnderlines
     }
 }
 
+internal fun startAnchorOfStream(
+    pos: StreamTextPos,
+    stream: List<StreamChapter>,
+    layoutsByChapter: Map<Int, Map<Int, BlockLayout>>,
+    layerRoot: Offset = Offset.Zero,
+): HandleAnchor? {
+    val sc = stream.firstOrNull { it.chapter == pos.chapter } ?: return null
+    val layouts = layoutsByChapter[pos.chapter] ?: return null
+    return startAnchorOf(pos.toTextPos(), layouts, sc.paras, layerRoot)
+}
+
+internal fun endAnchorOfStream(
+    pos: StreamTextPos,
+    stream: List<StreamChapter>,
+    layoutsByChapter: Map<Int, Map<Int, BlockLayout>>,
+    layerRoot: Offset = Offset.Zero,
+): HandleAnchor? {
+    val sc = stream.firstOrNull { it.chapter == pos.chapter } ?: return null
+    val layouts = layoutsByChapter[pos.chapter] ?: return null
+    return endAnchorOf(pos.toTextPos(), layouts, sc.paras, layerRoot)
+}
+
 /**
  * 选区浮层：有选区时盖在正文之上。
  *
  * 交互（对齐 Kindle / iBooks / 微信读书）：
- *  - 按住手柄拖动 = 连续调整选区两端（字符级）——调整范围只能靠拖手柄
- *  - 点其他地方（正文或空白）= 取消选区；不做“点哪跳到哪”
- *  - 调整完松手选区保持，操作栏还在，可以直接点划线
+ *  - 按住手柄拖动 = 连续调整选区两端（字符级），拖动到视口上/下边缘热区时平滑自动滚动并持续扩选；
+ *  - 点其他地方（正文或空白）= 取消选区；不做“点哪跳到哪”；
+ *  - 调整完松手选区保持，操作栏恢复显示；
  * 只有真正抓到手柄才消费事件：选区激活时仍然可以滚动/翻页（看完再拖手柄扩选），
  * 点空白取消时抬手事件会被吞掉，不会误触发正文点击。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SelectionLayer(
-    layouts: Map<Int, BlockLayout>,
-    paras: List<IntRange>,
-    sentences: List<String>,
-    selStart: TextPos,
-    selEnd: TextPos,
+    startAnchorProvider: (layerRoot: Offset) -> HandleAnchor?,
+    endAnchorProvider: (layerRoot: Offset) -> HandleAnchor?,
     handleColor: Color,
     modifier: Modifier = Modifier,
-    onDragHandle: (isStart: Boolean, pos: TextPos) -> Unit,
+    viewportTopRoot: Float = 0f,
+    viewportBottomRoot: Float = 0f,
+    onAutoScrollStep: (suspend (deltaPx: Float) -> Float)? = null,
+    onDragStart: (isStart: Boolean) -> Unit = {},
+    onDragMove: (textRoot: Offset) -> Unit,
+    onDragEnd: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val autoScrollScope = rememberCoroutineScope()
     val touchRadius = with(density) { 30.dp.toPx() }
     val knobR = with(density) { 7.5.dp.toPx() }
     val knobGap = with(density) { 2.dp.toPx() }
+    val edgeZonePx = with(density) { 64.dp.toPx() }
+    val maxStepPx = with(density) { 18.dp.toPx() }
     var layerRoot by remember { mutableStateOf(Offset.Zero) }
-    val layerRootNow = androidx.compose.runtime.rememberUpdatedState(layerRoot)
+    var layerHeight by remember { mutableStateOf(0f) }
+    val layerRootNow = rememberUpdatedState(layerRoot)
+    val layerHeightNow = rememberUpdatedState(layerHeight)
+    val viewportTopRootNow = rememberUpdatedState(viewportTopRoot)
+    val viewportBottomRootNow = rememberUpdatedState(viewportBottomRoot)
 
-    val startAnchor = startAnchorOf(selStart, layouts, paras, layerRoot)
-    val endAnchor = endAnchorOf(selEnd, layouts, paras, layerRoot)
+    val startAnchor = startAnchorProvider(layerRoot)
+    val endAnchor = endAnchorProvider(layerRoot)
     val startKnob = startAnchor?.let { Offset(it.x - knobR * 0.35f, it.top - knobGap - knobR) }
     val endKnob = endAnchor?.let { Offset(it.x + knobR * 0.35f, it.bottom + knobGap + knobR) }
-    // 手势协程 key 是 Unit，必须通过 updatedState 读最新手柄位置，否则拖一次后命中判定失效
-    val startAnchorNow = androidx.compose.runtime.rememberUpdatedState(startAnchor)
-    val endAnchorNow = androidx.compose.runtime.rememberUpdatedState(endAnchor)
-    val startKnobNow = androidx.compose.runtime.rememberUpdatedState(startKnob)
-    val endKnobNow = androidx.compose.runtime.rememberUpdatedState(endKnob)
-    val layoutsNow = androidx.compose.runtime.rememberUpdatedState(layouts)
-    val parasNow = androidx.compose.runtime.rememberUpdatedState(paras)
-    val sentencesNow = androidx.compose.runtime.rememberUpdatedState(sentences)
-    val onDragHandleNow = androidx.compose.runtime.rememberUpdatedState(onDragHandle)
-    val onDismissNow = androidx.compose.runtime.rememberUpdatedState(onDismiss)
+    // 手势协程 key 是 Unit，必须通过 updatedState 读最新手柄位置与回调，否则拖一次后命中判定失效
+    val startAnchorNow = rememberUpdatedState(startAnchor)
+    val endAnchorNow = rememberUpdatedState(endAnchor)
+    val startKnobNow = rememberUpdatedState(startKnob)
+    val endKnobNow = rememberUpdatedState(endKnob)
+    val onAutoScrollStepNow = rememberUpdatedState(onAutoScrollStep)
+    val onDragStartNow = rememberUpdatedState(onDragStart)
+    val onDragMoveNow = rememberUpdatedState(onDragMove)
+    val onDragEndNow = rememberUpdatedState(onDragEnd)
+    val onDismissNow = rememberUpdatedState(onDismiss)
     // 放大镜跟随手指：只在拖手柄时出现，API 28 以下直接不挂（minSdk 26）
     val spyglass = remember { mutableStateOf<Offset?>(null) }
     val spyglassModifier =
@@ -454,7 +630,10 @@ internal fun SelectionLayer(
     Canvas(
         modifier
             .fillMaxSize()
-            .onGloballyPositioned { coords -> layerRoot = coords.positionInRoot() }
+            .onGloballyPositioned { coords ->
+                layerRoot = coords.positionInRoot()
+                layerHeight = coords.size.height.toFloat()
+            }
             // key 固定为 Unit 且必须在 spyglassModifier 之前：
             // 否则按下瞬间动态拼接 Modifier.magnifier 会重建 pointerInput 节点导致拖拽中断
             .pointerInput(Unit) {
@@ -490,33 +669,69 @@ internal fun SelectionLayer(
                         return@awaitEachGesture
                     }
                     down.consume()
-                    if (which >= 0) {
-                        haptic.performHapticFeedback(
-                            androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
-                        )
-                        spyglass.value = down.position
+                    haptic.performHapticFeedback(
+                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
+                    )
+                    fun toTextLocal(finger: Offset): Offset = if (which == 0) {
+                        finger + Offset(knobR * 0.35f, knobGap + knobR + startLineHalfH)
+                    } else {
+                        finger - Offset(knobR * 0.35f, knobGap + knobR + endLineHalfH)
                     }
+                    var curFingerLocal = down.position
+                    var curTextLocal = toTextLocal(down.position)
+                    spyglass.value = curTextLocal
+                    onDragStartNow.value(which == 0)
 
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        ch.consume()
-                        if (!ch.pressed) break
-                        if (which >= 0) {
-                            // 将手指从角标圆球中心补偿回对应正文行中心，避免拖动时误选中上一行/下一行
-                            val textLocal = if (which == 0) {
-                                ch.position + Offset(knobR * 0.35f, knobGap + knobR + startLineHalfH)
-                            } else {
-                                ch.position - Offset(knobR * 0.35f, knobGap + knobR + endLineHalfH)
-                            }
-                            spyglass.value = textLocal
-                            val textRoot = textLocal + layerRootNow.value
-                            hitTestText(textRoot, layoutsNow.value, parasNow.value, sentencesNow.value)?.let {
-                                onDragHandleNow.value(which == 0, it)
+                    val scrollStepFn = onAutoScrollStepNow.value
+                    val autoScrollJob = if (scrollStepFn != null) {
+                        autoScrollScope.launch {
+                            while (true) {
+                                delay(16L)
+                                val lr = layerRootNow.value
+                                val vpTop = if (viewportBottomRootNow.value > viewportTopRootNow.value) {
+                                    viewportTopRootNow.value - lr.y
+                                } else {
+                                    0f
+                                }
+                                val vpBottom = if (viewportBottomRootNow.value > viewportTopRootNow.value) {
+                                    viewportBottomRootNow.value - lr.y
+                                } else {
+                                    layerHeightNow.value
+                                }
+                                val delta = computeEdgeAutoScrollDelta(
+                                    fingerY = curFingerLocal.y,
+                                    viewportTop = vpTop,
+                                    viewportBottom = vpBottom,
+                                    edgeZonePx = edgeZonePx,
+                                    maxStepPx = maxStepPx,
+                                )
+                                if (delta != 0f) {
+                                    val scrolled = scrollStepFn(delta)
+                                    if (abs(scrolled) > 0.1f) {
+                                        onDragMoveNow.value(curTextLocal + layerRootNow.value)
+                                    }
+                                }
                             }
                         }
+                    } else null
+
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            ch.consume()
+                            if (!ch.pressed) break
+                            curFingerLocal = ch.position
+                            // 将手指从角标圆球中心补偿回对应正文行中心，避免拖动时误选中上一行/下一行
+                            curTextLocal = toTextLocal(ch.position)
+                            spyglass.value = curTextLocal
+                            onDragMoveNow.value(curTextLocal + layerRootNow.value)
+                        }
+                    } finally {
+                        autoScrollJob?.cancel()
+                        spyglass.value = null
+                        onDragEndNow.value()
                     }
-                    spyglass.value = null
                 }
             }
             .then(spyglassModifier)

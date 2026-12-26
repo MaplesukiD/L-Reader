@@ -272,6 +272,9 @@ class HearBookTts(context: Context) {
     private var skipBrackets: Boolean = true
 
     @Volatile
+    private var speakerPreset: SpeakerV5ClusterDecoder.Preset = SpeakerV5ClusterDecoder.Preset.DEFAULT
+
+    @Volatile
     private var loadFailedLogged = false
 
     internal val characterStore = BookCharacterGenderStore()
@@ -292,11 +295,18 @@ class HearBookTts(context: Context) {
 
     internal val isSynthesizing: Boolean get() = activeSynthCount.get() > 0
 
+    /**
+     * 前台紧急起播/低缓冲让路：
+     * - 当调用方传入精确紧急判定 [externalBusy]（起播 Preparing/WaitingAudio 或当前章超前缓冲 < 2 段）时，
+     *   仅在紧急窗口内挂起让路，一旦进入正常播放且缓冲充足立即放行，避免冷启动整章合成期间把后台 NER/性别扫描彻底饿死；
+     * - 未传 [externalBusy] 时退化为检查 [isSynthesizing]。
+     */
     private suspend fun awaitForegroundIdle(
         shouldPause: () -> Boolean,
-        externalBusy: () -> Boolean = { false },
+        externalBusy: (() -> Boolean)? = null,
     ): Boolean {
-        while (!shouldPause() && (isSynthesizing || externalBusy())) {
+        val isBusy = externalBusy ?: { isSynthesizing }
+        while (!shouldPause() && isBusy()) {
             delay(150L)
         }
         return !shouldPause()
@@ -314,7 +324,7 @@ class HearBookTts(context: Context) {
 
     fun activeDialogModelLabel(): String = if (onnxActive) "已启用" else "内置规则"
 
-    /** 按本地 4 文件模型包就绪状态自动装配策略（speaker-100M-NarrBal dev 标定阈值：narr=0.30f, margin=4.0f） */
+    /** 按本地 4 文件模型包就绪状态自动装配策略（Speaker v5.4 B-Lite 100M，默认 Strict93 听书安全档） */
     fun refreshScriptEngine() {
         val ready = DialogClassifierStorage.isReady(appContext)
         if (ready == onnxActive) return
@@ -331,32 +341,29 @@ class HearBookTts(context: Context) {
                     onError = { err -> HearBookLog.error("ONNX", err) },
                 )
                 onnxClassifier = clf
-                scriptEngine = OnnxDialogScriptEngine(
-                    predictor = object : DialogSpeakerPredictor {
-                        override fun predict(
-                            prevCtx: String,
-                            quote: String,
-                            nextCtx: String,
-                        ): DialogSpeakerPredictor.Prediction? {
-                            val enc = vocab.encode(prevCtx, quote, nextCtx)
-                            val out = clf.predictSpan(
-                                inputIds = enc.inputIds,
-                                attentionMask = enc.attentionMask,
-                                tokenTypeIds = enc.tokenTypeIds,
-                                spanMask = enc.spanMask,
-                            ) ?: return null
-                            return OnnxDialogScriptEngine.decodeBestSpan(enc, out)
-                        }
+                scriptEngine = SpeakerV5DialogScriptEngine(
+                    tokenizer = vocab,
+                    predictor = object : DialogWindowPredictor {
+                        override fun predictWindow(
+                            window: SpeakerV5WindowEncoder.EncodedWindow,
+                        ): OnnxDialogClassifier.WindowOutput? = clf.predictWindow(
+                            inputIds = window.inputIds,
+                            attentionMask = window.attentionMask,
+                            tokenTypeIds = window.tokenTypeIds,
+                            quoteStartPos = window.quoteStartPos,
+                            quoteEndPos = window.quoteEndPos,
+                            quoteMask = window.quoteMask,
+                            spanMask = window.spanMask,
+                        )
                     },
                     bookGenderStore = characterStore,
                     fallback = onnxFallbackRuleEngine,
-                    marginThreshold = OnnxDialogScriptEngine.DEFAULT_MARGIN_THRESHOLD,
-                    narrationThreshold = OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD,
-                    engineTag = "RoleModel",
+                    config = speakerPreset.config,
+                    engineTag = "SpeakerV5.4",
                 )
                 onnxActive = true
                 lastPreparedChapterKey = ""
-                HearBookLog.info("对白", "已切换对白模型：角色识别模型")
+                HearBookLog.info("对白", "已切换对白模型：角色识别模型 (Speaker v5.4)")
                 return
             }
         }
@@ -366,7 +373,7 @@ class HearBookTts(context: Context) {
         HearBookLog.info("对白", "已切换对白模型：内置规则")
     }
 
-    /** 切换剧本解析策略（默认规则引擎；下载 ONNX 小模型后可热切换为 OnnxDialogScriptEngine） */
+    /** 切换剧本解析策略（默认规则引擎；下载角色识别模型包后热切换为 [SpeakerV5DialogScriptEngine]） */
     internal fun setScriptEngine(engine: DialogScriptEngine) {
         scriptEngine = engine
         lastPreparedChapterKey = ""
@@ -424,8 +431,8 @@ class HearBookTts(context: Context) {
         characterStore.saveToFile(bookId, file)
     }
 
-    /** 获取当前书的角色性别表快照（默认仅展示已确认说话人/手动项，[includeUnspoken]=true 包含 M1 未发言池） */
-    internal fun listBookCharacters(bookId: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> =
+    /** 获取当前书的角色性别表快照（展示全部已确认角色与手动项） */
+    internal fun listBookCharacters(bookId: String, includeUnspoken: Boolean = true): List<BookCharacterEntry> =
         characterStore.listCharacters(bookId, includeUnspoken = includeUnspoken)
 
     internal fun nerScannedChapterCount(bookId: String): Int =
@@ -450,7 +457,7 @@ class HearBookTts(context: Context) {
         sampleCount: Int = TARGETED_GENDER_SAMPLE_COUNT,
         shouldPause: () -> Boolean = { false },
         readChapterBatch: (suspend (List<Int>) -> Map<Int, String>)? = null,
-        externalBusy: () -> Boolean = { false },
+        externalBusy: (() -> Boolean)? = null,
     ): Int {
         val names = speakerNames.filter { it.isNotBlank() }.distinct()
         if (bookId.isBlank() || names.isEmpty() || chapterCount <= 0 || !DialogClassifierStorage.isReady(appContext)) return 0
@@ -552,7 +559,7 @@ class HearBookTts(context: Context) {
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         shouldPause: () -> Boolean = { false },
         runGenderPass: Boolean = true,
-        externalBusy: () -> Boolean = { false },
+        externalBusy: (() -> Boolean)? = null,
     ): Int {
         if (bookId.isBlank() || chapters.isEmpty() || !DialogClassifierStorage.isReady(appContext)) return 0
         if (!awaitForegroundIdle(shouldPause, externalBusy)) return 0
@@ -737,6 +744,15 @@ class HearBookTts(context: Context) {
         lastPreparedChapterKey = ""
     }
 
+    /** 热切换 Speaker v5.4 多角色识别档位（复用已缓存窗口 logits，零重跑 ONNX） */
+    internal fun setSpeakerPreset(preset: SpeakerV5ClusterDecoder.Preset) {
+        if (preset == speakerPreset) return
+        speakerPreset = preset
+        (scriptEngine as? SpeakerV5DialogScriptEngine)?.updateConfig(preset.config)
+        lastPreparedChapterKey = ""
+        HearBookLog.info("对白", "已切换角色识别档位：${preset.label} (${preset.id})")
+    }
+
     /** 由 [HearBookSession] 在每次合成前同步当前设置 */
     fun configure(
         model: String,
@@ -744,6 +760,7 @@ class HearBookTts(context: Context) {
         skip: Boolean,
         dialogVoice: Int = DIALOG_VOICE_OFF,
         dialogFemaleVoice: Int = DIALOG_VOICE_OFF,
+        presetId: String? = null,
     ) {
         val norm = TtsModels.normalizeId(model)
         if (modelId != norm) loadFailedLogged = false
@@ -752,6 +769,9 @@ class HearBookTts(context: Context) {
         dialogVoiceId = dialogVoice
         dialogFemaleVoiceId = dialogFemaleVoice
         skipBrackets = skip
+        if (presetId != null) {
+            setSpeakerPreset(SpeakerV5ClusterDecoder.Preset.fromId(presetId))
+        }
         refreshScriptEngine()
     }
 

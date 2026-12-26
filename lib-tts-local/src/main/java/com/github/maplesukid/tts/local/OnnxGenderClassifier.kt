@@ -9,7 +9,7 @@ import android.util.Log
 import java.io.File
 
 /**
- * 端侧叙述句实体性别判断推理器（对应 gender.int8.onnx，`A1-Clean-Drop` 103.0 MB，marker 条件模型，opset 14）：
+ * 端侧叙述句实体性别判断推理器（对应 `gender.int8.onnx`，marker 条件模型，opset 14）：
  * - 输入（int64）：
  *   - input_ids `[1, seqLen]`
  *   - attention_mask `[1, seqLen]`
@@ -18,7 +18,6 @@ import java.io.File
  *   - gender_logits `[1, 3]`（`0=UNKNOWN, 1=MALE, 2=FEMALE`）
  *
  * 与 [OnnxDialogClassifier] / [OnnxNerClassifier] 保持一致的 ORT 1.28.2 轻量配置与互斥关闭锁。
- * `DEFAULT_INTRA_OP_THREADS = 2` 为桌面 ORT 1.28.0 实测提速值（77.4→47.6ms），待真机核验内存与耗时。
  */
 class OnnxGenderClassifier(
     private val context: Context,

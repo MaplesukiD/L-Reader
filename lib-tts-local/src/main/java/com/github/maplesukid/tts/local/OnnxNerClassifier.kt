@@ -9,13 +9,12 @@ import android.util.Log
 import java.io.File
 
 /**
- * 端侧角色与称谓 BIO NER 推理器（对应 ner.int8.onnx，`ner-6L` 59.8 MB，opset 14）：
+ * 端侧角色与称谓 BIO NER 推理器（对应 `ner.int8.onnx`，opset 14）：
  * - 输入（int64，[1, seqLen]）：input_ids / attention_mask
  * - 输出（float32，[1, seqLen, 5]）：bio_logits（0=O, 1=B-PER, 2=I-PER, 3=B-ROLE, 4=I-ROLE）
  *
  * 与 [OnnxDialogClassifier] / [OnnxGenderClassifier] 保持一致的 ORT 1.28.2 轻量配置
  * （无自旋、BASIC_OPT），且推理全程持锁与 [close] 互斥。
- * `DEFAULT_INTRA_OP_THREADS = 2` 为桌面 ORT 1.28.0 实测提速值（36.1→21.7ms），待真机核验内存与耗时。
  */
 class OnnxNerClassifier(
     private val context: Context,

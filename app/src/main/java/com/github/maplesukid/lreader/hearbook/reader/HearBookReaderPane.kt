@@ -370,19 +370,21 @@ internal fun ReaderPane(
     /** 搜索跳转后短暂锁住锚点：别让滚动位置的段首立刻覆盖精确句号 */
     var holdAnchor by remember(bookId, reader.chapter) { mutableStateOf(false) }
 
-    // ===== 选区：长按选一句，拖两端手柄精确到字 =====
-    var selStart by remember { mutableStateOf<TextPos?>(null) }
-    var selEnd by remember { mutableStateOf<TextPos?>(null) }
-    var selChapter by remember { mutableStateOf(reader.chapter) }
+    // ===== 选区：长按选一句，拖两端手柄精确到字（滚动模式支持边缘自动滚动与跨章连选） =====
+    var selStart by remember { mutableStateOf<StreamTextPos?>(null) }
+    var selEnd by remember { mutableStateOf<StreamTextPos?>(null) }
+    var draggingSelHandle by remember { mutableStateOf(false) }
+    var dragSelAnchor by remember { mutableStateOf<StreamTextPos?>(null) }
     val selectionActive = selStart != null && selEnd != null
-    // 可见文本块注册表：分页模式存 blockLayouts；滚动模式按章分桶存 streamBlockLayouts（支持听书期间跨章选区）
+    // 可见文本块注册表：分页模式存 blockLayouts；滚动模式按章分桶存快照表 streamBlockLayouts（新增章与重排均可实时触发选区角标更新）
     val blockLayouts = remember { mutableStateMapOf<Int, BlockLayout>() }
-    val streamBlockLayouts = remember { HashMap<Int, MutableMap<Int, BlockLayout>>() }
+    val streamBlockLayouts = remember { mutableStateMapOf<Int, MutableMap<Int, BlockLayout>>() }
 
     fun clearSelection() {
         selStart = null
         selEnd = null
-        selChapter = reader.chapter
+        draggingSelHandle = false
+        dragSelAnchor = null
     }
 
     LaunchedEffect(bookId) {
@@ -542,8 +544,9 @@ internal fun ReaderPane(
         }
     }
 
-    /** 只保留 reader.chapter 与可见章 ±1；删掉头部的旧章后按精确下标与像素偏移补偿 */
+    /** 只保留 reader.chapter 与可见章 ±1；选区激活期间暂缓裁切防止跨章选区被截断或列表下标突变 */
     fun trimStream(vis: Int) {
+        if (selectionActive) return
         val plan = ReaderStreamLogic.planTrim(
             stream = stream,
             anchorChapter = reader.chapter,
@@ -601,6 +604,7 @@ internal fun ReaderPane(
     val prefetchMeasurer = rememberTextMeasurer()
     var viewportW by remember { mutableStateOf(0f) }
     var viewportH by remember { mutableStateOf(0f) }
+    var scrollRootPos by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
     // 真实每页字数估算：优先取已真实排版章节均值，其次按当前视口尺寸/字号/行距推算
     val estCharsPerPage = remember(bookMeta, pageCountTick, viewportW, viewportH, fontSize, lineHeight) {
@@ -861,14 +865,13 @@ internal fun ReaderPane(
     }
 
     // 跨过章界：正在播音时只看上下文不抢切会话章节（否则 curCh 漂移导致下一波跟读乱跳）；
-    // 纯阅读或暂停时先切会话章号并同步偏移表再落盘。
+    // 纯阅读或暂停时先切会话章号并同步偏移表再落盘；选区激活时保留选区以支持跨章拖拽复制。
     LaunchedEffect(streamChapter, bookId) {
         if (isPaged || streamChapter == reader.chapter) return@LaunchedEffect
-        clearSelection()
         if (play.playing && play.chapter >= 0) return@LaunchedEffect
         vm.setChapterWithoutReload(streamChapter, streamSentence)
         vm.saveReadingPosition(streamChapter, streamSentence)
-        trimStream(streamChapter)
+        if (!selectionActive) trimStream(streamChapter)
     }
 
     // 退出阅读页 / App 退到后台（ON_PAUSE）立即兜底落盘一次，防止刚翻页 <500ms 未触发防抖时退出丢失进度
@@ -1210,15 +1213,18 @@ internal fun ReaderPane(
     val scrollTextStyle = remember(fontSize, lineHeight, fontFamily) {
         readerTextStyle(fontSize, lineHeight, fontFamily)
     }
-    val selSc = if (!isPaged) stream.firstOrNull { it.chapter == selChapter } else null
-    val selParas = selSc?.paras ?: paras
-    val selSentences = selSc?.sentences ?: reader.sentences
-    // 选区 -> 段落下标 -> 段内绝对字符区间（同一函数，同一条路径，按 selChapter 对齐）
-    val selPartsByPara = remember(selStart, selEnd, selChapter, selParas, selSentences) {
+    // 选区 -> 各章各段字符区间（分页模式单章，滚动模式支持跨章连选）
+    val streamSelPartsByCh = remember(selStart, selEnd, isPaged, stream) {
         val s = selStart
         val e = selEnd
-        if (s == null || e == null) emptyMap()
-        else posRangesInParas(s, e, selParas, selSentences)
+        if (s == null || e == null || isPaged) emptyMap()
+        else streamSelectionRanges(s, e, stream)
+    }
+    val selPartsByPara = remember(selStart, selEnd, isPaged, reader.chapter, paras, reader.sentences) {
+        val s = selStart
+        val e = selEnd
+        if (s == null || e == null || !isPaged || s.chapter != reader.chapter || e.chapter != reader.chapter) emptyMap()
+        else posRangesInParas(s.toTextPos(), e.toTextPos(), paras, reader.sentences)
             .groupBy({ it.first }, { it.second })
     }
     // 选区底色：固定肉色（主题色 16% 透明度在纸白背景上淡到看不见）
@@ -1280,9 +1286,8 @@ internal fun ReaderPane(
         val targetSentences = targetSc?.sentences ?: reader.sentences
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         val (lo, hi) = sentenceSelectionAt(paraIdx, absChar, targetParas, targetSentences)
-        selChapter = chapter
-        selStart = lo
-        selEnd = hi
+        selStart = StreamTextPos(chapter, lo.paragraph, lo.char)
+        selEnd = StreamTextPos(chapter, hi.paragraph, hi.char)
     }
 
     var chapterNavDir by remember { mutableStateOf(0) }
@@ -1469,7 +1474,6 @@ internal fun ReaderPane(
                 }
             } else {
             // 滚动模式仅靠上下滑动浏览内容，单击正文任意区域只呼出菜单，不触发翻屏滚动
-            var scrollRootPos by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
             val scrollRootPosNow = rememberUpdatedState(scrollRootPos)
             val scrollStreamNow = rememberUpdatedState(stream)
             val scrollLongPressNow = rememberUpdatedState(::handleLongPress)
@@ -1616,8 +1620,8 @@ internal fun ReaderPane(
                                 Int.MIN_VALUE
                             else -> -1
                         }
-                        // 本段的选区区间（按选区所在章命中）；划线走波浪线
-                        val selRanges = if (ch == selChapter) selPartsByPara[pi] ?: emptyList() else emptyList()
+                        // 本段的选区区间（支持跨章连选）；划线走波浪线
+                        val selRanges = streamSelPartsByCh[ch]?.get(pi) ?: emptyList()
                         val annotSegments = streamAnnotByCh[ch]?.get(pi) ?: emptyList()
                         val chLayouts = streamBlockLayouts.getOrPut(ch) { mutableStateMapOf() }
                         val paraAbsBase = 0
@@ -1808,122 +1812,201 @@ internal fun ReaderPane(
         }
 
         // ===== 选区浮层 + 操作条 =====
-        // 浮层在最上层且消费所有点击/拖动：选中状态下不会误触发翻页或呼出抽屉
+        // 浮层在最上层且消费手柄拖动：滚动模式下拖至边缘自动平滑滚动并支持跨章连选，拖动期间自动隐藏底部操作条不遮挡末行
         val s0 = selStart
         val e0 = selEnd
         if (s0 != null && e0 != null) {
-            val selLayouts = if (isPaged) blockLayouts else (streamBlockLayouts[selChapter] ?: blockLayouts)
-            val selText = remember(s0, e0, selChapter, selParas, selSentences) {
-                val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
-                val sb = StringBuilder()
-                for (pi in lo.paragraph..hi.paragraph) {
-                    val text = selParas.getOrNull(pi)
-                        ?.joinToString("") { selSentences.getOrNull(it) ?: "" }
-                        ?: continue
-                    val from = if (pi == lo.paragraph) lo.char.coerceIn(0, text.length) else 0
-                    val to = if (pi == hi.paragraph) hi.char.coerceIn(0, text.length) else text.length
-                    if (to > from) sb.append(text, from, to)
-                }
-                sb.toString()
-            }
-            SelectionLayer(
-                layouts = selLayouts,
-                paras = selParas,
-                sentences = selSentences,
-                selStart = s0,
-                selEnd = e0,
-                handleColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.align(Alignment.TopStart),
-                onDragHandle = { isStart, pos ->
-                    val curS = selStart
-                    val curE = selEnd
-                    if (curS != null && curE != null) {
-                        if (isStart) {
-                            // 左手柄不许越过右手柄：越界就交换（拖着走）
-                            if (pos <= curE) selStart = pos else { selStart = curE; selEnd = pos }
-                        } else {
-                            if (pos >= curS) selEnd = pos else { selEnd = curS; selStart = pos }
+            val (loPos, hiPos) = if (s0 <= e0) s0 to e0 else e0 to s0
+            val selText = remember(loPos, hiPos, isPaged, stream, catalog, paras, reader.sentences) {
+                if (!isPaged) {
+                    extractStreamSelectionText(loPos, hiPos, stream) { sc ->
+                        catalog?.displayTitle(sc.chapter) ?: splitChapterTitle(sc.title)
+                    }
+                } else {
+                    val sb = StringBuilder()
+                    for (pi in loPos.paragraph..hiPos.paragraph) {
+                        val text = paras.getOrNull(pi)
+                            ?.joinToString("") { reader.sentences.getOrNull(it) ?: "" }
+                            ?: continue
+                        val from = if (pi == loPos.paragraph) loPos.char.coerceIn(0, text.length) else 0
+                        val to = if (pi == hiPos.paragraph) hiPos.char.coerceIn(0, text.length) else text.length
+                        if (to > from) {
+                            if (sb.isNotEmpty() && !sb.endsWith('\n')) sb.append('\n')
+                            sb.append(text, from, to)
                         }
                     }
+                    sb.toString()
+                }
+            }
+            SelectionLayer(
+                startAnchorProvider = { lr ->
+                    if (isPaged) startAnchorOf(s0.toTextPos(), blockLayouts, paras, lr)
+                    else startAnchorOfStream(s0, stream, streamBlockLayouts, lr)
+                },
+                endAnchorProvider = { lr ->
+                    if (isPaged) endAnchorOf(e0.toTextPos(), blockLayouts, paras, lr)
+                    else endAnchorOfStream(e0, stream, streamBlockLayouts, lr)
+                },
+                handleColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopStart),
+                viewportTopRoot = if (isPaged) 0f else scrollRootPos.y,
+                viewportBottomRoot = if (isPaged) 0f else (scrollRootPos.y + viewportH),
+                onAutoScrollStep = if (isPaged) null else { deltaPx ->
+                    val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    if (deltaPx > 0f && lastVis >= streamItems.size - 6) {
+                        loadNextIntoStream()
+                    }
+                    listState.scrollBy(deltaPx)
+                },
+                onDragStart = { isStart ->
+                    draggingSelHandle = true
+                    dragSelAnchor = if (isStart) selEnd else selStart
+                    if (hearMode) {
+                        followOk = false
+                        lastUserScrollAt = SystemClock.elapsedRealtime()
+                    }
+                },
+                onDragMove = { textRoot ->
+                    val hit = if (isPaged) {
+                        hitTestText(textRoot, blockLayouts, paras, reader.sentences)
+                            ?.let { StreamTextPos(reader.chapter, it.paragraph, it.char) }
+                    } else {
+                        hitTestStreamText(textRoot, stream, streamBlockLayouts)
+                    }
+                    val anchor = dragSelAnchor
+                    if (hit != null && anchor != null) {
+                        if (hit <= anchor) {
+                            selStart = hit
+                            selEnd = anchor
+                        } else {
+                            selStart = anchor
+                            selEnd = hit
+                        }
+                    }
+                },
+                onDragEnd = {
+                    draggingSelHandle = false
+                    dragSelAnchor = null
                 },
                 // 点正文/空白 = 取消选区（调整范围只能靠拖手柄）
                 onDismiss = { clearSelection() },
             )
-            SelectionActionBar(
-                charCount = selText.length,
-                hearMode = hearMode,
-                modifier = Modifier.align(Alignment.BottomCenter),
-                onSelectAll = {
-                    // 全选当前选区所在章：起点第 0 段第 0 字，终点最后一段末尾
-                    val lastPi = selParas.lastIndex.coerceAtLeast(0)
-                    val lastLen = selParas.getOrNull(lastPi)
-                        ?.sumOf { selSentences.getOrNull(it)?.length ?: 0 } ?: 0
-                    selStart = TextPos(0, 0)
-                    selEnd = TextPos(lastPi, lastLen)
-                },
-                onShare = {
-                    runCatching {
-                        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(android.content.Intent.EXTRA_TEXT, selText)
+            if (!draggingSelHandle) {
+                SelectionActionBar(
+                    charCount = selText.length,
+                    hearMode = hearMode,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onSelectAll = {
+                        // 全选起点所在章：起点第 0 段第 0 字，终点最后一段末尾
+                        val targetCh = loPos.chapter
+                        val targetSc = if (!isPaged) stream.firstOrNull { it.chapter == targetCh } else null
+                        val targetParas = targetSc?.paras ?: paras
+                        val targetSents = targetSc?.sentences ?: reader.sentences
+                        val lastPi = targetParas.lastIndex.coerceAtLeast(0)
+                        val lastLen = targetParas.getOrNull(lastPi)
+                            ?.sumOf { targetSents.getOrNull(it)?.length ?: 0 } ?: 0
+                        selStart = StreamTextPos(targetCh, 0, 0)
+                        selEnd = StreamTextPos(targetCh, lastPi, lastLen)
+                    },
+                    onShare = {
+                        runCatching {
+                            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_TEXT, selText)
+                            }
+                            context.startActivity(
+                                android.content.Intent.createChooser(intent, "分享选区")
+                            )
                         }
-                        context.startActivity(
-                            android.content.Intent.createChooser(intent, "分享选区")
-                        )
-                    }
-                    clearSelection()
-                },
-                onUnderline = {
-                    val (lo, hi) = if (s0 <= e0) s0 to e0 else e0 to s0
-                    val an = HearAnnotation(
-                        chapter = selChapter,
-                        startParagraph = lo.paragraph, startChar = lo.char,
-                        endParagraph = hi.paragraph, endChar = hi.char,
-                        text = selText,
-                        time = System.currentTimeMillis(),
-                    )
-                    // 划了多少、存在哪：反馈划线位置不对时，直接对照这条日志
-                    HearBookLog.info(
-                        "标注",
-                        "划线 第${selChapter + 1}章 " +
-                                "段${lo.paragraph} 字${lo.char} → 段${hi.paragraph} 字${hi.char}" +
-                                "（共${selText.length}字）"
-                    )
-                    paneScope.launch {
-                        progress.addAnnotation(bookId, an)
-                        annotations = progress.annotationsOf(bookId)
-                    }
-                    clearSelection()
-                },
-                onCopy = {
-                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(selText))
-                    clearSelection()
-                },
-                onBookmark = {
-                    // 书签记在"选区起点所在句"：跳转时按句落位，和搜索/目录行为一致
-                    val lo = if (s0 <= e0) s0 else e0
-                    val firstSent = selParas.getOrNull(lo.paragraph)?.first ?: 0
-                    val off = selSentences.take(firstSent).sumOf { it.length } + lo.char
-                    val snip = selSentences.getOrNull(firstSent).orEmpty()
-                    paneScope.launch {
-                        progress.addBookmark(
-                            bookId,
-                            HearBookmark(selChapter, off, snip, System.currentTimeMillis()),
-                        )
-                        withContext(Dispatchers.Main) {
-                            android.widget.Toast.makeText(context, "已添加书签", android.widget.Toast.LENGTH_SHORT).show()
+                        clearSelection()
+                    },
+                    onUnderline = {
+                        val nowMs = System.currentTimeMillis()
+                        val toAdd = mutableListOf<HearAnnotation>()
+                        if (isPaged || loPos.chapter == hiPos.chapter) {
+                            toAdd.add(
+                                HearAnnotation(
+                                    chapter = loPos.chapter,
+                                    startParagraph = loPos.paragraph, startChar = loPos.char,
+                                    endParagraph = hiPos.paragraph, endChar = hiPos.char,
+                                    text = selText,
+                                    time = nowMs,
+                                )
+                            )
+                        } else {
+                            for (sc in stream) {
+                                val ch = sc.chapter
+                                if (ch < loPos.chapter || ch > hiPos.chapter) continue
+                                val lastPi = sc.paras.lastIndex
+                                if (lastPi < 0) continue
+                                val lastLen = paragraphLength(sc.paras[lastPi], sc.sentences)
+                                val chLo = if (ch == loPos.chapter) loPos else StreamTextPos(ch, 0, 0)
+                                val chHi = if (ch == hiPos.chapter) hiPos else StreamTextPos(ch, lastPi, lastLen)
+                                val chText = extractStreamSelectionText(chLo, chHi, listOf(sc))
+                                if (chText.isNotEmpty()) {
+                                    toAdd.add(
+                                        HearAnnotation(
+                                            chapter = ch,
+                                            startParagraph = chLo.paragraph, startChar = chLo.char,
+                                            endParagraph = chHi.paragraph, endChar = chHi.char,
+                                            text = chText,
+                                            time = nowMs,
+                                        )
+                                    )
+                                }
+                            }
                         }
-                    }
-                    clearSelection()
-                },
-                onPlayFrom = {
-                    val lo = if (s0 <= e0) s0 else e0
-                    val si = sentenceIndexAt(lo.paragraph, lo.char, selParas, selSentences)
-                    vm.playFromChapterSentence(selChapter, si)
-                    clearSelection()
-                },
-                onCancel = { clearSelection() },
-            )
+                        // 划了多少、存在哪：反馈划线位置不对时，直接对照这条日志
+                        for (an in toAdd) {
+                            HearBookLog.info(
+                                "标注",
+                                "划线 第${an.chapter + 1}章 " +
+                                    "段${an.startParagraph} 字${an.startChar} → 段${an.endParagraph} 字${an.endChar}" +
+                                    "（共${an.text.length}字）"
+                            )
+                        }
+                        paneScope.launch {
+                            for (an in toAdd) progress.addAnnotation(bookId, an)
+                            annotations = progress.annotationsOf(bookId)
+                        }
+                        clearSelection()
+                    },
+                    onCopy = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(selText))
+                        clearSelection()
+                    },
+                    onBookmark = {
+                        // 书签记在"选区起点所在句"：跳转时按句落位，和搜索/目录行为一致
+                        val targetCh = loPos.chapter
+                        val targetSc = if (!isPaged) stream.firstOrNull { it.chapter == targetCh } else null
+                        val targetParas = targetSc?.paras ?: paras
+                        val targetSents = targetSc?.sentences ?: reader.sentences
+                        val firstSent = targetParas.getOrNull(loPos.paragraph)?.first ?: 0
+                        val off = targetSents.take(firstSent).sumOf { it.length } + loPos.char
+                        val snip = targetSents.getOrNull(firstSent).orEmpty()
+                        paneScope.launch {
+                            progress.addBookmark(
+                                bookId,
+                                HearBookmark(targetCh, off, snip, System.currentTimeMillis()),
+                            )
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(context, "已添加书签", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        clearSelection()
+                    },
+                    onPlayFrom = {
+                        val targetCh = loPos.chapter
+                        val targetSc = if (!isPaged) stream.firstOrNull { it.chapter == targetCh } else null
+                        val targetParas = targetSc?.paras ?: paras
+                        val targetSents = targetSc?.sentences ?: reader.sentences
+                        val si = sentenceIndexAt(loPos.paragraph, loPos.char, targetParas, targetSents)
+                        vm.playFromChapterSentence(targetCh, si)
+                        clearSelection()
+                    },
+                    onCancel = { clearSelection() },
+                )
+            }
         }
 
         // ===== 阅读器沉浸式菜单浮层（顶栏 + 底部面板联动动画，不挤压正文导致重排）=====

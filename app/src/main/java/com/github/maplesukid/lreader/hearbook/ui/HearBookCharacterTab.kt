@@ -72,8 +72,6 @@ internal fun BookCharacterTab(
     fullScanActive: Boolean = false,
     fullScanDone: Int = 0,
     fullScanTotal: Int = 0,
-    includeUnspoken: Boolean = false,
-    onToggleIncludeUnspoken: (Boolean) -> Unit = {},
     onFullScan: () -> Unit = {},
     onPauseFullScan: () -> Unit = {},
     onMergeAlias: (alias: String, targetCanonical: String) -> Unit = { _, _ -> },
@@ -264,13 +262,6 @@ internal fun BookCharacterTab(
                         selected = filter == CharacterFilter.MANUAL,
                         onClick = { filter = CharacterFilter.MANUAL },
                         label = { Text("已更正 $manualCount") },
-                    )
-                }
-                if (m1Ready) {
-                    FilterChip(
-                        selected = includeUnspoken,
-                        onClick = { onToggleIncludeUnspoken(!includeUnspoken) },
-                        label = { Text("显示未开口") },
                     )
                 }
             }

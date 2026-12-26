@@ -78,6 +78,7 @@ private val KEY_AUTO_PAGE_SEC = intPreferencesKey("auto_page_sec")
 private val KEY_AUTO_SCROLL_SPEED = floatPreferencesKey("auto_scroll_speed")
 private val KEY_SKIP_BRACKETS = booleanPreferencesKey("skip_brackets")
 private val KEY_AUTO_NEXT = booleanPreferencesKey("auto_next")
+private val KEY_SPEAKER_PRESET = stringPreferencesKey("speaker_preset")
 private val KEY_SHELF_SCROLL = intPreferencesKey("shelf_scroll")
 private val KEY_ORIENTATION = intPreferencesKey("orientation")
 
@@ -104,6 +105,8 @@ class AppSettings private constructor(context: Context) {
         /** 行距 sp 范围：唯一来源 */
         const val LINE_MIN = 20
         const val LINE_MAX = 56
+        /** Speaker v5.4 默认多角色识别档位（strict93 / strict92 / balanced91） */
+        const val DEFAULT_SPEAKER_PRESET = "strict93"
 
         @Volatile
         private var instance: AppSettings? = null
@@ -204,6 +207,11 @@ class AppSettings private constructor(context: Context) {
 
     val autoNext = MutableStateFlow(initial[KEY_AUTO_NEXT] ?: true)
     fun setAutoNext(v: Boolean) = setBool(KEY_AUTO_NEXT, v, autoNext)
+
+    /** 多角色识别档位（strict93 保守 / strict92 均衡 / balanced91 积极） */
+    val speakerPreset: MutableStateFlow<String> =
+        MutableStateFlow(initial[KEY_SPEAKER_PRESET] ?: DEFAULT_SPEAKER_PRESET)
+    fun setSpeakerPreset(v: String) = setString(KEY_SPEAKER_PRESET, v, speakerPreset)
 
 
 

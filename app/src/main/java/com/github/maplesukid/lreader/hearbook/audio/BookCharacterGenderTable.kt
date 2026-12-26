@@ -757,7 +757,7 @@ internal class BookCharacterGenderStore {
             addAll(membersByCanon[canon].orEmpty())
         }
 
-    /** 返回已确认（含手动/ONNX 说话人）但尚未做全书 3 桶定向性别采样的角色名（按热度排序） */
+    /** 返回已确认角色（含 NER 合格实体 / 手动项 / 高置信 ONNX 说话人，排除纯泛称）中尚未做全书 3 桶定向性别采样的角色名（按热度排序） */
     fun untargetedConfirmedSpeakers(bookId: String, limit: Int = 15): List<String> {
         if (bookId.isBlank() || limit <= 0) return emptyList()
         synchronized(lock) {
@@ -773,7 +773,8 @@ internal class BookCharacterGenderStore {
                 .distinct()
                 .filter { canon ->
                     val members = membersOfLocked(membersByCanon, canon)
-                    canon !in entry.ignoredNames &&
+                    !isPureGenericTitle(canon) &&
+                        canon !in entry.ignoredNames &&
                         canon !in entry.manualOverrides &&
                         members.none { it in entry.manualOverrides } &&
                         canon !in entry.targetedGenderScanned &&
@@ -838,7 +839,7 @@ internal class BookCharacterGenderStore {
     ): String? {
         if (bookId.isBlank()) return null
         val span = sanitizeName(rawSpan)
-        if (span.isEmpty() || span == "她" || span == "他") return null
+        if (span.isEmpty() || span == "她" || span == "他" || span == "她们" || span == "他们" || span == "它们") return null
 
         val useWhitelistFree = synchronized(lock) { books[bookId]?.nerScannedChapters?.isNotEmpty() == true }
         var candidate: String? = null
@@ -860,7 +861,10 @@ internal class BookCharacterGenderStore {
                     if (books[bookId]?.nerEntities?.get(span)?.kind == "ROLE") NerChunkTokenizer.EntityKind.ROLE
                     else NerChunkTokenizer.EntityKind.PER
                 }
-                candidate = NerChunkTokenizer.cleanEntityName(span, knownKind)
+                val cleaned = NerChunkTokenizer.cleanEntityName(span, knownKind)
+                if (cleaned != null && !isPureGenericTitle(cleaned)) {
+                    candidate = cleaned
+                }
             }
         } else {
             if (span.length in 2..3 && spanCharStart > 0 && spanCharStart <= contextText.length) {
@@ -950,15 +954,7 @@ internal class BookCharacterGenderStore {
         return true
     }
 
-    internal fun directTitleRole(name: String): DialogRole? {
-        val isMale = DIRECT_MALE_TITLE_REGEX.containsMatchIn(name)
-        val isFemale = DIRECT_FEMALE_TITLE_REGEX.containsMatchIn(name)
-        return when {
-            isFemale && !isMale -> DialogRole.FEMALE
-            isMale && !isFemale -> DialogRole.MALE
-            else -> null
-        }
-    }
+    internal fun directTitleRole(name: String): DialogRole? = directTitleRoleStatic(name)
 
     private fun followManualAliasLocked(entry: BookEntry, start: String): String {
         var cur = start
@@ -1141,22 +1137,34 @@ internal class BookCharacterGenderStore {
         return if (entry.nerScannedChapters.isNotEmpty()) onnxSc else (entry.regexSpeakerCounts[name] ?: 0) + onnxSc
     }
 
-    /** NER 交集分层门槛：speakerCount >= 2 用 0.85f，speakerCount == 1 用 0.90f，未发言实体须 >= 0.90f 且跨 >= 2 章 */
+    /**
+     * NER 合格门槛（`ner-6L` 泛称误收仅 0.82%，无需强等角色先开口翻车才入表）：
+     * - 说话 >= 2 次：`maxAvgProb >= 0.85f`；
+     * - 说话 == 1 次：`maxAvgProb >= 0.90f`，或 `PER` 且提及 >= 2 次且 `>= 0.85f`；
+     * - 尚未开口（`speakerCount == 0`）：`PER` 满足单次 `>= 0.90f` 或高频提及（`mentionCount >= 2`）`>= 0.85f` 即入表；
+     *   `ROLE` 保持严格 `>= 0.90f` 且跨 >= 2 章或提及 >= 2 次。
+     */
     private fun isNerQualified(entry: BookEntry, name: String, speakerCount: Int): Boolean {
         val rec = entry.nerEntities[name] ?: return false
         return when {
             speakerCount >= 2 -> rec.maxAvgProb >= NerChunkTokenizer.HIGH_FREQ_PROB_THRESHOLD
-            speakerCount == 1 -> rec.maxAvgProb >= NerChunkTokenizer.SINGLE_SHOT_PROB_THRESHOLD
-            else -> rec.maxAvgProb >= NerChunkTokenizer.SINGLE_SHOT_PROB_THRESHOLD && rec.chapters.size >= 2
+            speakerCount == 1 -> rec.maxAvgProb >= NerChunkTokenizer.SINGLE_SHOT_PROB_THRESHOLD ||
+                (rec.kind == "PER" && rec.mentionCount >= 2 && rec.maxAvgProb >= NerChunkTokenizer.HIGH_FREQ_PROB_THRESHOLD)
+            rec.kind == "PER" ->
+                (rec.mentionCount >= 2 && rec.maxAvgProb >= NerChunkTokenizer.HIGH_FREQ_PROB_THRESHOLD) ||
+                    rec.maxAvgProb >= NerChunkTokenizer.SINGLE_SHOT_PROB_THRESHOLD
+            else -> rec.maxAvgProb >= NerChunkTokenizer.SINGLE_SHOT_PROB_THRESHOLD &&
+                (rec.chapters.size >= 2 || rec.mentionCount >= 2)
         }
     }
 
-    /** 只有“手动项 / 经 NER 或真实 speaker ONNX 确认的说话人”才进入角色页展示（NER 启用后严禁 regex-only 绕过） */
+    /** 只有“手动项 / 经 NER 合格确认的角色 / 高置信 speaker ONNX 说话人”才进入角色表与定向采样（排除纯泛称；NER 启用后严禁 regex-only 绕过） */
     private fun isConfirmedCharacter(entry: BookEntry, name: String): Boolean {
         if (name in entry.manualOverrides) return true
         if (entry.nerScannedChapters.isNotEmpty()) {
+            if (isPureGenericTitle(name)) return false
             val onnxSc = entry.onnxSpeakerCounts[name] ?: 0
-            if (isNerQualified(entry, name, onnxSc) && onnxSc >= 1) return true
+            if (isNerQualified(entry, name, onnxSc)) return true
             if (onnxSc >= 1 && name !in entry.nerEntities && NerChunkTokenizer.cleanEntityName(name) != null) return true
             return false
         }
@@ -1169,8 +1177,8 @@ internal class BookCharacterGenderStore {
         return false
     }
 
-    /** 获取当前书维护的角色性别表快照：默认仅展示确认过的真实说话人与手动项（[includeUnspoken]=true 可查看未发言池） */
-    fun listCharacters(bookId: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> {
+    /** 获取当前书维护的角色性别表快照：展示全部确认角色（NER 合格角色 + 高置信说话人 + 手动项） */
+    fun listCharacters(bookId: String, includeUnspoken: Boolean = true): List<BookCharacterEntry> {
         if (bookId.isBlank()) return emptyList()
         synchronized(lock) {
             val entry = books[bookId] ?: return emptyList()
@@ -1183,23 +1191,23 @@ internal class BookCharacterGenderStore {
             val allNames = LinkedHashSet<String>()
             allNames.addAll(entry.manualOverrides.keys)
             allNames.addAll(entry.onnxSpeakerCounts.keys)
+            allNames.addAll(entry.nerEntities.keys)
             if (!nerActive) {
                 allNames.addAll(entry.regexSpeakerCounts.keys)
                 allNames.addAll(entry.explicitlyNamed)
             }
-            if (includeUnspoken) allNames.addAll(entry.nerEntities.keys)
 
             val result = ArrayList<BookCharacterEntry>(allNames.size)
+            val mentionWeight = HashMap<String, Int>(allNames.size)
             for (name in allNames) {
                 if (name in entry.ignoredNames) continue
                 if (name in aliasMap) continue
                 val members = listOf(name) + (groupedAliases[name]?.sorted().orEmpty())
                 val totalSpeakerCount = members.sumOf { effectiveSpeakerCountLocked(entry, it) }
                 val isManual = name in entry.manualOverrides
-                val qualified = isManual ||
-                    members.any { isConfirmedCharacter(entry, it) } ||
-                    (includeUnspoken && members.any { isNerQualified(entry, it, totalSpeakerCount) })
+                val qualified = isManual || members.any { isConfirmedCharacter(entry, it) }
                 if (!qualified) continue
+                mentionWeight[name] = members.sumOf { entry.nerEntities[it]?.mentionCount ?: 0 }
 
                 val manual = entry.manualOverrides[name]
                 var sf = 0
@@ -1255,7 +1263,7 @@ internal class BookCharacterGenderStore {
             }
             result.sortWith(
                 compareByDescending<BookCharacterEntry> { it.isManual }
-                    .thenByDescending { it.speakerCount * 2 + it.strongFemale + it.weakFemale + it.strongMale }
+                    .thenByDescending { it.speakerCount * 4 + (mentionWeight[it.name] ?: 0) + it.strongFemale + it.weakFemale + it.strongMale }
                     .thenBy { it.name }
             )
             return result
@@ -1314,6 +1322,8 @@ internal class BookCharacterGenderStore {
             if (canon in entry.ignoredNames) return null
             entry.manualOverrides[name]?.let { return it }
             entry.manualOverrides[canon]?.let { return it }
+            // 纯泛称不是角色表项；实时称谓由 resolveSpeakerWithTrace 的 title 兜底给出
+            if (isPureGenericTitle(name)) return null
             val members = LinkedHashSet<String>(4).apply {
                 add(canon)
                 for ((a, c) in aliasMap) {
@@ -1350,6 +1360,53 @@ internal class BookCharacterGenderStore {
         }
     }
 
+    /** 返回某角色在同一别名簇下的全部已知名称（规范名 + 全部别名），供 Speaker v5.4 Fix-1 防自呼守卫使用 */
+    internal fun aliasesOf(bookId: String, rawName: String): Set<String> {
+        val name = sanitizeName(rawName)
+        if (bookId.isBlank() || name.isEmpty()) return emptySet()
+        return synchronized(lock) {
+            val entry = books[bookId] ?: return@synchronized setOf(name)
+            val aliasMap = buildAliasMapLocked(entry)
+            val canon = aliasMap[name] ?: name
+            val out = LinkedHashSet<String>(4)
+            out.add(canon)
+            out.add(name)
+            for ((a, c) in aliasMap) {
+                if (c == canon) out.add(a)
+            }
+            out
+        }
+    }
+
+    /** 唯一 2 字尾名安全解析（仅当全书仅存在 1 个未屏蔽的 3 字规范角色以 `span` 结尾且未被 `cannotLink` 拆分时返回） */
+    private fun findUniqueTail2Candidate(bookId: String, span: String): String? {
+        if (bookId.isBlank() || span.length != 2) return null
+        return synchronized(lock) {
+            val entry = books[bookId] ?: return@synchronized null
+            if (span in entry.ignoredNames) return@synchronized null
+            val aliasMap = buildAliasMapLocked(entry)
+            val allCanon = LinkedHashSet<String>()
+            fun collect(keys: Iterable<String>) {
+                for (raw in keys) {
+                    if (raw in entry.ignoredNames) continue
+                    val c = aliasMap[raw] ?: raw
+                    if (c !in entry.ignoredNames) allCanon.add(c)
+                }
+            }
+            collect(entry.manualOverrides.keys)
+            collect(entry.nerEntities.keys)
+            collect(entry.onnxSpeakerCounts.keys)
+            collect(entry.regexSpeakerCounts.keys)
+            collect(entry.explicitlyNamed)
+            collect(entry.votes.keys)
+            val cands = allCanon.filter { it.length == 3 && it.endsWith(span) }
+            if (cands.size != 1) return@synchronized null
+            val matched = cands[0]
+            if (cannotLinkKey(span, matched) in entry.cannotLink) return@synchronized null
+            matched
+        }
+    }
+
     internal fun hasKnownCharacter(bookId: String, rawName: String): Boolean {
         val name = sanitizeName(rawName)
         if (bookId.isBlank() || name.isEmpty()) return false
@@ -1382,8 +1439,9 @@ internal class BookCharacterGenderStore {
         val span = rawSpan.trim()
         if (span.isEmpty()) return Resolution(null, "empty", "")
 
-        if (span == "她") return Resolution(DialogRole.FEMALE, "pronoun", "")
-        if (span == "他") return Resolution(DialogRole.MALE, "pronoun", "")
+        if (span == "她" || span == "她们") return Resolution(DialogRole.FEMALE, "pronoun", "")
+        if (span == "他" || span == "他们") return Resolution(DialogRole.MALE, "pronoun", "")
+        if (span == "它们") return Resolution(null, "pronoun", "")
 
         // 手动更正最高优先（即使角色名含称谓字样，用户手动指定也绝对生效）
         lookupManualOverride(bookId, span)?.let {
@@ -1423,6 +1481,19 @@ internal class BookCharacterGenderStore {
             }
             lookupRole(bookId, stripped)?.let {
                 return Resolution(it, "table_strip", canonicalName(bookId, stripped))
+            }
+        }
+
+        // 3.5 唯一 2 字尾名安全查表（如全书仅有 1 个 3 字名“周晓晓”以“晓晓”结尾；多候选歧义时严格拒判）
+        if (span.length == 2 && !isPureGenericTitle(span) && directTitleRole(span) == null) {
+            val unique3 = findUniqueTail2Candidate(bookId, span)
+            if (unique3 != null) {
+                lookupManualOverride(bookId, unique3)?.let {
+                    return Resolution(it, "tail2", unique3)
+                }
+                lookupRole(bookId, unique3)?.let {
+                    return Resolution(it, "tail2", unique3)
+                }
             }
         }
 
@@ -1549,6 +1620,19 @@ internal class BookCharacterGenderStore {
             """(?:少年|男子|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师|大叔|大哥|老弟|男孩|男生|[\u4e00-\u9fff](?:叔|伯|爷|哥))$"""
         )
         private val NEUTRAL_TITLE_SUFFIX_REGEX = Regex("""(?:等人|身影|本人|峰主|宗主|掌门|阁主|城主|殿主|大人|前辈|道友|同学|队长|老板)$""")
+
+        internal fun directTitleRoleStatic(name: String): DialogRole? {
+            val isMale = DIRECT_MALE_TITLE_REGEX.containsMatchIn(name)
+            val isFemale = DIRECT_FEMALE_TITLE_REGEX.containsMatchIn(name)
+            return when {
+                isFemale && !isMale -> DialogRole.FEMALE
+                isMale && !isFemale -> DialogRole.MALE
+                else -> null
+            }
+        }
+
+        internal fun stripNeutralTitleSuffix(name: String): String =
+            NEUTRAL_TITLE_SUFFIX_REGEX.replace(name, "")
 
         // Rule 1: 显式称谓与命名（不跨逗号，姓名止于常见动词/助词边界，且严格要求姓氏锚定）
         private const val NAME_ATOM =

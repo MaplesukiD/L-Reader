@@ -226,6 +226,8 @@ class HearBookProgress(context: Context) {
 
     fun skipBrackets(): Boolean = settings.skipBrackets.value
 
+    fun speakerPreset(): String = settings.speakerPreset.value
+
     /** 后台播放（前台服务 + 通知栏控制 + 锁屏继续） */
     fun bgPlay(): Boolean = sp.getBoolean("bg_play", true)
 

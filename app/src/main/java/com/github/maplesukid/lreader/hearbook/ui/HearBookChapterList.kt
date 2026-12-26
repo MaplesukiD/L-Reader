@@ -183,10 +183,9 @@ internal fun ChapterPane(
     var editingNote by remember { mutableStateOf<HearAnnotation?>(null) }
     val paneScope = rememberCoroutineScope()
 
-    var includeUnspoken by remember { mutableStateOf(false) }
     val charScanProgress by vm.charScanProgress.collectAsState()
-    LaunchedEffect(book.id, textProgress, includeUnspoken) {
-        characters = vm.loadBookCharacters(book.id, includeUnspoken = includeUnspoken)
+    LaunchedEffect(book.id, textProgress) {
+        characters = vm.loadBookCharacters(book.id)
         annotations = progress.annotationsOf(book.id)
         bookmarks = progress.bookmarksOf(book.id)
         // 一次查询拿整本真实百分比，不再按章轮询
@@ -318,17 +317,17 @@ internal fun ChapterPane(
                 characters = characters,
                 onSetRole = { name, role ->
                     paneScope.launch {
-                        characters = vm.setBookCharacterRole(book.id, name, role, includeUnspoken = includeUnspoken)
+                        characters = vm.setBookCharacterRole(book.id, name, role)
                     }
                 },
                 onClearOverride = { name ->
                     paneScope.launch {
-                        characters = vm.clearBookCharacterOverride(book.id, name, includeUnspoken = includeUnspoken)
+                        characters = vm.clearBookCharacterOverride(book.id, name)
                     }
                 },
                 onRemove = { name ->
                     paneScope.launch {
-                        characters = vm.removeBookCharacter(book.id, name, includeUnspoken = includeUnspoken)
+                        characters = vm.removeBookCharacter(book.id, name)
                     }
                 },
                 m1Ready = vm.isRoleModelsReady(),
@@ -337,12 +336,8 @@ internal fun ChapterPane(
                 fullScanActive = scanForBook?.active == true,
                 fullScanDone = scanForBook?.done ?: 0,
                 fullScanTotal = scanForBook?.total ?: book.chapters.size,
-                includeUnspoken = includeUnspoken,
-                onToggleIncludeUnspoken = { next ->
-                    includeUnspoken = next
-                },
                 onFullScan = {
-                    vm.startFullBookCharacterScan(book.id, includeUnspoken = includeUnspoken) { updated ->
+                    vm.startFullBookCharacterScan(book.id) { updated ->
                         characters = updated
                     }
                 },
@@ -351,12 +346,12 @@ internal fun ChapterPane(
                 },
                 onMergeAlias = { alias, target ->
                     paneScope.launch {
-                        characters = vm.mergeBookCharacterAlias(book.id, alias, target, includeUnspoken = includeUnspoken)
+                        characters = vm.mergeBookCharacterAlias(book.id, alias, target)
                     }
                 },
                 onSplitAlias = { alias ->
                     paneScope.launch {
-                        characters = vm.splitBookCharacterAlias(book.id, alias, includeUnspoken = includeUnspoken)
+                        characters = vm.splitBookCharacterAlias(book.id, alias)
                     }
                 },
                 modifier = Modifier.weight(1f),

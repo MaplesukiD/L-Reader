@@ -4,7 +4,6 @@ import com.github.maplesukid.lreader.hearbook.audio.CharacterGender
 import com.github.maplesukid.lreader.hearbook.audio.GenderScorer
 import com.github.maplesukid.lreader.hearbook.audio.NerChunkTokenizer
 import com.github.maplesukid.lreader.hearbook.audio.NerChunkTokenizer.EntityKind
-import com.github.maplesukid.lreader.hearbook.audio.OnnxDialogScriptEngine
 import com.github.maplesukid.lreader.hearbook.audio.WordPieceTokenizer
 import com.github.maplesukid.tts.local.DialogClassifierStorage
 import kotlinx.serialization.json.Json
@@ -19,7 +18,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import kotlin.math.exp
 
 class M1NerAndStorageTest {
 
@@ -79,18 +77,25 @@ class M1NerAndStorageTest {
 
     @Test
     fun storageManifestConstantsMatchPublishedPackAndSha256HelperWorks() {
-        assertEquals("MaplesukiD/lreader-dialog-gender-onnx", DialogClassifierStorage.MODEL_REPO)
+        assertEquals("MaplesukiD/lreader-role-models", DialogClassifierStorage.MODEL_REPO)
         assertEquals(4, DialogClassifierStorage.PACK_FILES.size)
         assertEquals(59_823_160L, DialogClassifierStorage.NER_BYTES)
         assertEquals("5dfacc6b230380476a22142c4c5f96ed251c9a5458b8f8b8f81de6dfb168a8c8", DialogClassifierStorage.NER_SHA256)
         assertEquals(102_992_402L, DialogClassifierStorage.GENDER_BYTES)
         assertEquals("3a06e567bc9261c6a5da43d648b37e169041e16cb2fdcdf583ea47b6d8f1fdad", DialogClassifierStorage.GENDER_SHA256)
-        assertEquals(102_997_517L, DialogClassifierStorage.SPEAKER_BYTES)
-        assertEquals("72b89fceb2b85a904b5f24c2ff12169313b9876658c7f2ceda79473f47abf06a", DialogClassifierStorage.SPEAKER_SHA256)
+        assertEquals(113_520_114L, DialogClassifierStorage.SPEAKER_BYTES)
+        assertEquals("b394fd4d4d0ddac3e351cc6ed7ac0d2ca9f08a1c365c6db30e3a586ea606b788", DialogClassifierStorage.SPEAKER_SHA256)
         assertEquals(109_540L, DialogClassifierStorage.VOCAB_BYTES)
         assertEquals("45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c", DialogClassifierStorage.VOCAB_SHA256)
-        assertEquals(265_922_619L, DialogClassifierStorage.TOTAL_PACK_BYTES)
-        assertEquals("5dfacc6b_3a06e567_72b89fce", DialogClassifierStorage.MODEL_PACK_ID)
+        assertEquals(276_445_216L, DialogClassifierStorage.TOTAL_PACK_BYTES)
+        assertEquals("5dfacc6b_3a06e567_b394fd4d", DialogClassifierStorage.MODEL_PACK_ID)
+
+        for (spec in DialogClassifierStorage.PACK_FILES) {
+            assertEquals(
+                "https://modelscope.cn/models/MaplesukiD/lreader-role-models/resolve/master/${spec.name}",
+                DialogClassifierStorage.downloadUrl(spec),
+            )
+        }
 
         val tmp = File.createTempFile("lreader_sha_test", ".bin")
         try {
@@ -253,56 +258,6 @@ class M1NerAndStorageTest {
             } else {
                 assertEquals("大头村长（他点了点头）应判 MALE", CharacterGender.MALE, g)
                 assertTrue(delta.scoreDelta < 0f)
-            }
-        }
-
-        // 3. Speaker 黄金向量：4 输入对齐，softmax(type_logits)[1] 口径核对
-        val speakerArr = root["speaker_cases"]!!.jsonArray
-        assertEquals(2, speakerArr.size)
-        for ((idx, elem) in speakerArr.withIndex()) {
-            val obj = elem.jsonObject
-            val ids = obj["input_ids"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
-            val mask = obj["attention_mask"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
-            val types = obj["token_type_ids"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
-            val spanMask = obj["span_mask"]!!.jsonArray.map { it.jsonPrimitive.int.toLong() }
-            val typeLogits = obj["type_logits"]!!.jsonArray.map { it.jsonPrimitive.float }
-            val startLogits = obj["start_logits"]!!.jsonArray.map { it.jsonPrimitive.float }
-            val endLogits = obj["end_logits"]!!.jsonArray.map { it.jsonPrimitive.float }
-            assertEquals(ids.size, mask.size)
-            assertEquals(ids.size, types.size)
-            assertEquals(ids.size, spanMask.size)
-            assertEquals(ids.size, startLogits.size)
-            assertEquals(ids.size, endLogits.size)
-            assertEquals(101L, ids.first())
-            assertEquals(102L, ids.last())
-            val u1 = ids.indexOf(1L)
-            val u2 = ids.indexOf(2L)
-            assertTrue(u1 in 1 until u2)
-            for (i in ids.indices) {
-                assertEquals("仅 [unused1]..[unused2] token_type_ids 为 1", if (i in u1..u2) 1L else 0L, types[i])
-            }
-            val maxV = maxOf(typeLogits[0], typeLogits[1])
-            val e0 = exp((typeLogits[0] - maxV).toDouble())
-            val e1 = exp((typeLogits[1] - maxV).toDouble())
-            val narrProb = (e1 / (e0 + e1)).toFloat()
-            assertTrue("样本 #$idx 旁白概率应在 [0,1]", narrProb in 0f..1f)
-            val clsLogit = startLogits[0] + endLogits[0]
-            var bestSpanScore = Float.NEGATIVE_INFINITY
-            for (s in 1 until ids.size) {
-                if (spanMask[s] != 1L) continue
-                val maxE = minOf(ids.size - 1, s + OnnxDialogScriptEngine.MAX_SPAN_TOKENS - 1)
-                for (e in s..maxE) {
-                    if (spanMask[e] != 1L) break
-                    val sc = startLogits[s] + endLogits[e]
-                    if (sc > bestSpanScore) bestSpanScore = sc
-                }
-            }
-            val margin = bestSpanScore - clsLogit
-            if (idx == 0) {
-                assertTrue("第 0 条显式对话旁白概率应低于 0.30f，实际=$narrProb", narrProb < OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD)
-                assertTrue("第 0 条显式对话 margin 应 >= 4.0f，实际=$margin", margin >= OnnxDialogScriptEngine.DEFAULT_MARGIN_THRESHOLD)
-            } else {
-                assertTrue("第 1 条旁白引语旁白概率应 >= 0.30f，实际=$narrProb", narrProb >= OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD)
             }
         }
     }

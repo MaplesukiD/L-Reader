@@ -14,15 +14,15 @@ import java.security.MessageDigest
 
 /**
  * 端侧离线角色识别模型包（ner / gender / speaker / vocab）的存储与按需下载器。
- * 托管于用户公开 ModelScope 仓库：MaplesukiD/lreader-dialog-gender-onnx（合计 253.6 MB）：
- * - `ner.int8.onnx` = `ner-6L`（59.8 MB，40 章泛称误报 0/183）
- * - `gender.int8.onnx` = `A1-Clean-Drop`（103.0 MB，6 本书 40/40，换名反转 56.79%→17.16%）
- * - `speaker.int8.onnx` = `speaker-100M-NarrBal`（103.0 MB，3 章交替对话 margin=4.0 跳戏 18.27%）
- * - `vocab.txt` 与旧版 Round 2 逐行一致
+ * 统一托管于单一正式发布仓 `MaplesukiD/lreader-role-models`（总计 263.6 MB）：
+ * - `speaker.int8.onnx`：Speaker v5.4 B-Lite 100M（108.26 MiB / 113,520,114 bytes，7 输入 / 4 输出）；
+ * - `ner.int8.onnx`：`ner-6L` 角色/称谓 5 类 BIO NER（59,823,160 bytes）；
+ * - `gender.int8.onnx`：`A1-Clean-Drop` 叙述句实体 3 类性别分类（102,992,402 bytes，配套 `GenderScorer.TEMPERATURE = 1.2f`）；
+ * - `vocab.txt`：冻结 WordPiece 词表（109,540 bytes，含 `[unused1/2/3/4/5/8/9]`）。
  */
 object DialogClassifierStorage {
 
-    const val MODEL_REPO = "MaplesukiD/lreader-dialog-gender-onnx"
+    const val MODEL_REPO = "MaplesukiD/lreader-role-models"
     private const val DIR_NAME = "dialog_gender_onnx"
 
     const val NER_FILE = "ner.int8.onnx"
@@ -34,8 +34,8 @@ object DialogClassifierStorage {
     const val GENDER_SHA256 = "3a06e567bc9261c6a5da43d648b37e169041e16cb2fdcdf583ea47b6d8f1fdad"
 
     const val SPEAKER_FILE = "speaker.int8.onnx"
-    const val SPEAKER_BYTES = 102_997_517L
-    const val SPEAKER_SHA256 = "72b89fceb2b85a904b5f24c2ff12169313b9876658c7f2ceda79473f47abf06a"
+    const val SPEAKER_BYTES = 113_520_114L
+    const val SPEAKER_SHA256 = "b394fd4d4d0ddac3e351cc6ed7ac0d2ca9f08a1c365c6db30e3a586ea606b788"
 
     const val VOCAB_FILE = "vocab.txt"
     const val VOCAB_BYTES = 109_540L
@@ -45,8 +45,6 @@ object DialogClassifierStorage {
 
     /** 当前 4 文件模型包指纹（任一模型升级后角色表自动清理旧自动证据，严格保留手动项） */
     val MODEL_PACK_ID: String = "${NER_SHA256.take(8)}_${GENDER_SHA256.take(8)}_${SPEAKER_SHA256.take(8)}"
-
-    private const val MS_BASE = "https://modelscope.cn/models/$MODEL_REPO/resolve/master"
 
     data class ModelFileSpec(
         val name: String,
@@ -60,6 +58,11 @@ object DialogClassifierStorage {
         ModelFileSpec(GENDER_FILE, GENDER_BYTES, GENDER_SHA256),
         ModelFileSpec(SPEAKER_FILE, SPEAKER_BYTES, SPEAKER_SHA256),
     )
+
+    fun downloadUrl(fileName: String): String =
+        "https://modelscope.cn/models/$MODEL_REPO/resolve/master/$fileName"
+
+    fun downloadUrl(spec: ModelFileSpec): String = downloadUrl(spec.name)
 
     fun modelDir(context: Context): File =
         File(File(context.filesDir, "tts_models"), DIR_NAME)
@@ -115,7 +118,7 @@ object DialogClassifierStorage {
     ) {
         val target = File(dir, spec.name)
         val part = File(dir, "${spec.name}.part")
-        val conn = (URL("$MS_BASE/${spec.name}").openConnection() as HttpURLConnection).apply {
+        val conn = (URL(downloadUrl(spec)).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
             instanceFollowRedirects = true

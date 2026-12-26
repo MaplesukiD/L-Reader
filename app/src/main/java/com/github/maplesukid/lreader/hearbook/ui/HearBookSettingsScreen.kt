@@ -1,6 +1,7 @@
 package com.github.maplesukid.lreader.hearbook.ui
 
 import com.github.maplesukid.lreader.core.data.AppSettings
+import com.github.maplesukid.lreader.hearbook.audio.SpeakerV5ClusterDecoder
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -195,8 +196,13 @@ fun HearBookSettingsPane(
         SettingsSectionHeader("听书与音频")
         SettingsGroupCard {
             val voiceState by vm.voice.collectAsState()
+            val speakerPresetId by settings.speakerPreset.collectAsState()
             val engineLabel = TtsModels.shortName(voiceState.modelId)
-            val roleModelStatus = if (DialogClassifierStorage.isReady(context)) "已启用" else "内置规则"
+            val roleModelStatus = if (DialogClassifierStorage.isReady(context)) {
+                "已启用 · ${SpeakerV5ClusterDecoder.Preset.fromId(speakerPresetId).label}"
+            } else {
+                "内置规则"
+            }
             NavRow(
                 title = "当前朗读语音",
                 subtitle = "$engineLabel · 点击切换已就绪语音",

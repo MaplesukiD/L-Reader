@@ -3,13 +3,19 @@ package com.github.maplesukid.lreader.hearbook
 import com.github.maplesukid.lreader.hearbook.audio.BookCharacterGenderStore
 import com.github.maplesukid.lreader.hearbook.audio.CharacterGender
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
-import com.github.maplesukid.lreader.hearbook.audio.DialogSpeakerPredictor
+import com.github.maplesukid.lreader.hearbook.audio.DialogWindowPredictor
 import com.github.maplesukid.lreader.hearbook.audio.GenderScorer
 import com.github.maplesukid.lreader.hearbook.audio.NerChunkTokenizer
 import com.github.maplesukid.lreader.hearbook.audio.NerChunkTokenizer.EntityKind
-import com.github.maplesukid.lreader.hearbook.audio.OnnxDialogScriptEngine
+import com.github.maplesukid.lreader.hearbook.audio.SfxQuoteFilter
+import com.github.maplesukid.lreader.hearbook.audio.SpeakerV5ClusterDecoder
+import com.github.maplesukid.lreader.hearbook.audio.SpeakerV5DialogScriptEngine
+import com.github.maplesukid.lreader.hearbook.audio.SpeakerV5WindowEncoder
+import com.github.maplesukid.lreader.hearbook.audio.WordPieceTokenizer
 import com.github.maplesukid.tts.local.DialogClassifierStorage
+import com.github.maplesukid.tts.local.OnnxDialogClassifier
 import com.github.maplesukid.tts.local.TtsModels
+import kotlin.math.ln
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,7 +133,9 @@ class CharacterTableV5Test {
                 NerChunkTokenizer.BioSpan("亚历山大", "亚历山大", 0, 4, 0.87f, 4, EntityKind.PER),
                 NerChunkTokenizer.BioSpan("冷星河", "冷星河", 10, 13, 0.87f, 3, EntityKind.PER),
                 NerChunkTokenizer.BioSpan("方明月", "方明月", 20, 23, 0.92f, 3, EntityKind.PER),
-                NerChunkTokenizer.BioSpan("未发言路人", "未发言路人", 30, 35, 0.95f, 5, EntityKind.ROLE),
+                NerChunkTokenizer.BioSpan("周晓晓", "周晓晓", 24, 27, 0.86f, 3, EntityKind.PER),
+                NerChunkTokenizer.BioSpan("周晓晓", "周晓晓", 28, 31, 0.87f, 3, EntityKind.PER),
+                NerChunkTokenizer.BioSpan("未发言路人", "未发言路人", 32, 37, 0.95f, 5, EntityKind.ROLE),
             ),
         )
         store.recordNerChapterEntities(
@@ -140,7 +148,23 @@ class CharacterTableV5Test {
             chapterKey = "book-sep#0",
             rawText = "陈野愣了一下，说道：“走吧。”\n冷星河说道：“来。”\n冷星河问道：“去吗？”",
         )
-        assertTrue("NER 启用后正则脏词与正则次数不得入表", store.listCharacters("book-sep").isEmpty())
+        val preSpeakNames = store.listCharacters("book-sep").map { it.name }.toSet()
+        assertFalse("NER 启用后 regex-only 角色不得绕过入表", "陈野" in preSpeakNames)
+        assertFalse("单次低分 0.87 且未高频提及的冷星河不得入表", "冷星河" in preSpeakNames)
+        assertTrue("高置信 NER PER 方明月(0.92) 开口前即应入表", "方明月" in preSpeakNames)
+        assertTrue("高频提及 NER PER 周晓晓(2次,0.87) 开口前即应入表", "周晓晓" in preSpeakNames)
+        assertTrue("跨 2 章高置信 NER ROLE 未发言路人应直接入表", "未发言路人" in preSpeakNames)
+
+        val preSpeakUntargeted = store.untargetedConfirmedSpeakers("book-sep").toSet()
+        assertTrue("开口前 NER 合格主角 方明月 必须进入 3 桶定向性别采样队列", "方明月" in preSpeakUntargeted)
+        assertTrue("开口前 NER 合格主角 周晓晓 必须进入 3 桶定向性别采样队列", "周晓晓" in preSpeakUntargeted)
+
+        // 纯泛称（如 少女/老者）不得混入角色表或白跑全书 3 桶定向性别采样，但实时查表仍直接按称谓判女声
+        assertNull("纯泛称 少女 不应录入 onnxSpeakerCounts", store.recordOnnxSpeaker("book-sep", "少女"))
+        assertFalse("纯泛称 少女 不得进入定向采样队列", "少女" in store.untargetedConfirmedSpeakers("book-sep"))
+        val genericRes = store.resolveSpeakerWithTrace("book-sep", "少女")
+        assertEquals(DialogRole.FEMALE, genericRes.role)
+        assertEquals("title", genericRes.source)
 
         store.recordOnnxSpeaker("book-sep", "亚历山大")
         store.recordOnnxSpeaker("book-sep", "亚历山大")
@@ -148,20 +172,17 @@ class CharacterTableV5Test {
         store.recordOnnxSpeaker("book-sep", "方明月")
         store.recordOnnxSpeaker("book-sep", "克里斯")
 
-        val defaultMap = store.listCharacters("book-sep", includeUnspoken = false).associateBy { it.name }
-        assertTrue("高频 0.87 >= 0.85 应入表", "亚历山大" in defaultMap)
+        val defaultMap = store.listCharacters("book-sep").associateBy { it.name }
+        assertTrue("高频发言 0.87 >= 0.85 应入表", "亚历山大" in defaultMap)
         assertTrue("单次 0.92 >= 0.90 应入表", "方明月" in defaultMap)
         assertTrue("高置信 speaker 反向补链应入表", "克里斯" in defaultMap)
         assertFalse("单次 0.87 < 0.90 不得入表（正则次数不得降门槛）", "冷星河" in defaultMap)
-        assertFalse("默认不展示未发言角色", "未发言路人" in defaultMap)
+        assertTrue("角色表直接展示全部合格角色，不再藏在未开口开关后", "未发言路人" in defaultMap)
         assertNull("UNKNOWN 数据层 role 必须为 null", defaultMap["亚历山大"]?.role)
 
         val res = store.resolveSpeakerWithTrace("book-sep", "亚历山大")
         assertNull("UNKNOWN 角色三态查表 role 必须诚实返回 null", res.role)
         assertEquals("unknown", res.source)
-
-        val withUnspoken = store.listCharacters("book-sep", includeUnspoken = true).map { it.name }.toSet()
-        assertTrue("开启显示未开口应包含跨 2 章高置信未发言角色", "未发言路人" in withUnspoken)
     }
 
     @Test
@@ -203,128 +224,126 @@ class CharacterTableV5Test {
     }
 
     @Test
-    fun strictConversationStateMachineResolvesCh40VocativeAndBlocksLowMarginGarbage() {
-        assertEquals(0.30f, OnnxDialogScriptEngine.DEFAULT_NARRATION_THRESHOLD, 1e-6f)
-        assertEquals(4.0f, OnnxDialogScriptEngine.DEFAULT_MARGIN_THRESHOLD, 1e-6f)
+    fun speakerV5EngineEnforcesMarginVocativeAndConservativeFallback() {
+        assertEquals(0.30f, SpeakerV5ClusterDecoder.Config.STRICT_93.narrTh, 1e-6f)
+        assertEquals(1.5f, SpeakerV5ClusterDecoder.Config.STRICT_93.marginTh, 1e-6f)
 
-        // 1. 复现第 40 章真实三人链路：褚澈(M) -> 周晓晓(F):“姐，…” -> “小声点儿…”(m=-8.86, span="姐姐")
-        //    必须靠上句显式呼语“姐，”判 FEMALE（即使 m=-8.86 的 raw_span 是完全无关垃圾词也依然稳判 FEMALE！）
-        fun runCh40(lowMarginRawSpan: String?): Pair<List<com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.ScriptPiece>, BookCharacterGenderStore> {
-            val store = BookCharacterGenderStore()
-            store.setManualRole("book-ch40", "褚澈", DialogRole.MALE)
-            store.setManualRole("book-ch40", "周晓晓", DialogRole.FEMALE)
-            val predictor = object : DialogSpeakerPredictor {
-                override fun predict(prevCtx: String, quote: String, nextCtx: String) = when {
-                    "香烟和酒" in quote -> DialogSpeakerPredictor.Prediction(0.21f, "褚澈", 4.73f)
-                    "这些烟又不能吃" in quote -> DialogSpeakerPredictor.Prediction(0.20f, "周晓晓", 22.61f)
-                    "小声点儿" in quote -> DialogSpeakerPredictor.Prediction(0.21f, lowMarginRawSpan, -8.86f)
-                    "垃圾超长" in quote -> DialogSpeakerPredictor.Prediction(
-                        0.05f,
-                        "任芊芊小跑追上杜奕非，将另一只冰淇淋递给他",
-                        5.0f,
-                    )
-                    "旁白提示" in quote -> DialogSpeakerPredictor.Prediction(0.35f, "褚澈", 4.0f)
-                    "低分路人" in quote -> DialogSpeakerPredictor.Prediction(0.05f, "路人甲", -0.5f)
-                    else -> DialogSpeakerPredictor.Prediction(0.20f, "陌生人", 23.07f)
+        val vocab = HashMap<String, Int>(25_000)
+        javaClass.getResourceAsStream("/vocab.txt")
+            ?.bufferedReader(Charsets.UTF_8)
+            ?.useLines { lines ->
+                lines.forEachIndexed { idx, line ->
+                    val tok = line.trimEnd('\r', '\n')
+                    if (tok.isNotEmpty()) vocab[tok] = idx
                 }
             }
-            val engine = OnnxDialogScriptEngine(predictor = predictor, bookGenderStore = store)
-            val raw = """
-                褚澈道：“香烟和酒，都是好东西啊。”
-                周晓晓道：“姐，这些烟又不能吃又不能喝的。”
-                “小声点儿，你看看周围人的眼神。”
-                外面的风雨越来越大，远处传来一阵沉闷的雷声，众人在路边沉默了许久，谁也没有再开口说话。
-                “垃圾超长span。”
-                “这是旁白提示音。”
-                “低分路人。”
-            """.trimIndent()
-            val sents = raw.lines()
-            engine.prepareChapter("book-ch40#0", sents, raw)
-            return engine.parseGroup("book-ch40#0", sents, 110, true, true) { t, _ -> listOf(t) } to store
+            ?: error("missing test resource /vocab.txt")
+        val tokenizer = WordPieceTokenizer(vocab)
+
+        data class QuoteMock(
+            val narrProb: Float,
+            val span: String?,
+            val margin: Float,
+            val corefParentLocalIdx: Int? = null,
+        )
+
+        fun buildWindowOutput(
+            window: SpeakerV5WindowEncoder.EncodedWindow,
+            specFor: (quoteText: String) -> QuoteMock,
+        ): OnnxDialogClassifier.WindowOutput {
+            val k = window.k
+            val s = window.seqLen
+            val typeLogits = Array(k) { FloatArray(2) }
+            val narrProbs = FloatArray(k)
+            val startLogits = Array(k) { FloatArray(s) { -20f } }
+            val endLogits = Array(k) { FloatArray(s) { -20f } }
+            val corefLogits = Array(k) { r -> FloatArray(k) { c -> if (c > r) -1e4f else if (c == r) 2.0f else -5.0f } }
+
+            for (i in 0 until k) {
+                val u1 = window.quoteStartPos[i].toInt()
+                val u2 = window.quoteEndPos[i].toInt()
+                val innerRangeStart = window.absCharStarts.slice((u1 + 1) until u2).firstOrNull { it >= 0 } ?: 0
+                val innerRangeEnd = window.absCharEnds.slice((u1 + 1) until u2).lastOrNull { it >= 0 } ?: innerRangeStart
+                val qText = window.sourceText.substring(innerRangeStart, innerRangeEnd)
+                val spec = specFor(qText)
+                val p = spec.narrProb.coerceIn(1e-4f, 1f - 1e-4f)
+                typeLogits[i][0] = 0f
+                typeLogits[i][1] = ln((p / (1f - p)).toDouble()).toFloat()
+                narrProbs[i] = OnnxDialogClassifier.softmaxNarrationProb(typeLogits[i][0], typeLogits[i][1])
+                startLogits[i][u1] = 0f
+                endLogits[i][u1] = 0f
+
+                if (spec.span != null) {
+                    for (pos in 1 until s - 1) {
+                        if (window.spanMask[i][pos] != 1L || pos == u1) continue
+                        val cs = window.absCharStarts[pos]
+                        if (cs < 0 || cs + spec.span.length > window.sourceText.length) continue
+                        if (window.sourceText.regionMatches(cs, spec.span, 0, spec.span.length)) {
+                            val endPos = (pos until minOf(s - 1, pos + 6)).firstOrNull { ep ->
+                                window.spanMask[i][ep] == 1L && window.absCharEnds[ep] == cs + spec.span.length
+                            }
+                            if (endPos != null) {
+                                startLogits[i][pos] = spec.margin / 2f
+                                endLogits[i][endPos] = spec.margin / 2f
+                                break
+                            }
+                        }
+                    }
+                }
+                val parent = spec.corefParentLocalIdx
+                if (parent != null && parent in 0 until i) {
+                    corefLogits[i][parent] = 6.0f
+                    corefLogits[i][i] = 0.0f
+                }
+            }
+            return OnnxDialogClassifier.WindowOutput(typeLogits, narrProbs, startLogits, endLogits, corefLogits)
         }
 
-        val (piecesReal, storeReal) = runCh40("姐姐")
-        assertEquals(DialogRole.MALE, piecesReal.first { "香烟和酒" in it.text }.role)
-        assertEquals(DialogRole.FEMALE, piecesReal.first { "这些烟又不能吃" in it.text }.role)
-        assertEquals("上句呼语“姐，”应让紧邻隐式应答稳判 FEMALE", DialogRole.FEMALE, piecesReal.first { "小声点儿" in it.text }.role)
-        assertEquals("超长脏 span 应拦截并保守回退 NARRATION", DialogRole.NARRATION, piecesReal.first { "垃圾超长" in it.text }.role)
-        assertEquals("narr=0.35 >= 0.30 应判旁白", DialogRole.NARRATION, piecesReal.first { "旁白提示" in it.text }.role)
-        assertEquals("低分非称谓候选应保守回退 NARRATION", DialogRole.NARRATION, piecesReal.first { "低分路人" in it.text }.role)
-
-        val names = storeReal.listCharacters("book-ch40").map { it.name }.toSet()
-        assertFalse("超长脏 span 不得入表", names.any { it.length > 8 })
-        assertFalse("低分候选 路人甲 不得入表", "路人甲" in names)
-        assertFalse("低分称谓 姐姐 不得入表", "姐姐" in names)
-
-        val (piecesGarbage, _) = runCh40("路人甲")
-        assertEquals("即便 m=-8.86 raw_span 是垃圾词，仍应由上句呼语“姐，”稳判 FEMALE", DialogRole.FEMALE, piecesGarbage.first { "小声点儿" in it.text }.role)
-
-        // 2. 反例验证（彻底封杀 low_margin_title）：无上句呼语且无搭档时，m=-8.86 哪怕 span="少女" 也必须退 NARRATION
-        val counterEngine = OnnxDialogScriptEngine(
-            predictor = object : DialogSpeakerPredictor {
-                override fun predict(prevCtx: String, quote: String, nextCtx: String) =
-                    DialogSpeakerPredictor.Prediction(0.15f, "少女", -8.86f)
-            },
-            bookGenderStore = BookCharacterGenderStore(),
-        )
-        val counterRaw = "路边站着一名少女，远处传来脚步声。\n“这里很安静。”"
-        counterEngine.prepareChapter("book-cnt#0", counterRaw.lines(), counterRaw)
-        val counterPieces = counterEngine.parseGroup("book-cnt#0", counterRaw.lines(), 110, true, true) { t, _ -> listOf(t) }
-        assertEquals("无呼语无搭档时 m=-8.86 绝不可信 raw_span 少女，必须退 NARRATION", DialogRole.NARRATION, counterPieces.first { "这里很安静" in it.text }.role)
-
-        // 3. 严格状态机：紧邻双人交替 + 话语词“好了，”不误阻断 + 代词“他”不顶掉搭档 + 长旁白熔断 + 未知第三人呼语阻断误弹回
-        val turnStore = BookCharacterGenderStore()
-        turnStore.setManualRole("book-turn", "杜奕非", DialogRole.MALE)
-        turnStore.setManualRole("book-turn", "任芊芊", DialogRole.FEMALE)
-        val turnPredictor = object : DialogSpeakerPredictor {
-            override fun predict(prevCtx: String, quote: String, nextCtx: String) = when {
-                "去哪儿" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "任芊芊", 14.0f)
-                "买杯咖啡" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "杜奕非", 15.0f)
-                "别走太远" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "他", 12.0f)
-                "走吧" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "杜奕非", 12.0f)
-                "好了，别吵了" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "任芊芊", 12.0f)
-                "崔秘书，你过来" in quote -> DialogSpeakerPredictor.Prediction(0.10f, "任芊芊", 12.0f)
-                else -> DialogSpeakerPredictor.Prediction(0.12f, null, -5.0f)
+        // 1. 低分 span (margin < 1.5)、高旁白概率 (>= 0.30)、未入表陌生人（主路径与兜底路径一致）均诚实回退 NARRATION；
+        //    同时校验低分/旁白候选绝不写入 BookCharacterGenderStore。
+        val store = BookCharacterGenderStore()
+        store.setManualRole("book-v5chk", "褚澈", DialogRole.MALE)
+        store.setManualRole("book-v5chk", "周晓晓", DialogRole.FEMALE)
+        val raw = """
+            褚澈道：“香烟和酒，都是好东西啊。”
+            周晓晓道：“姐，这些烟又不能吃又不能喝的。”
+            “小声点儿，你看看周围人的眼神。”
+            “这是旁白提示音。”
+            路边站着一名少女和路人甲，气氛很安静。
+            “低分路人不能入表。”
+            陌生人开口道：“怎么都是这些啊！”
+        """.trimIndent()
+        val predictor = object : DialogWindowPredictor {
+            override fun predictWindow(window: SpeakerV5WindowEncoder.EncodedWindow) = buildWindowOutput(window) { q ->
+                when {
+                    "香烟和酒" in q -> QuoteMock(0.05f, "褚澈", 6.0f)
+                    "这些烟又不能吃" in q -> QuoteMock(0.05f, "周晓晓", 12.0f)
+                    "小声点儿" in q -> QuoteMock(0.05f, null, -5.0f, corefParentLocalIdx = 1)
+                    "旁白提示" in q -> QuoteMock(0.45f, "褚澈", 6.0f)
+                    "低分路人" in q -> QuoteMock(0.05f, "路人甲", 0.4f) // < marginTh(1.5)
+                    else -> QuoteMock(0.05f, "陌生人", 10.0f)
+                }
             }
         }
-        val turnEngine = OnnxDialogScriptEngine(predictor = turnPredictor, bookGenderStore = turnStore)
-        val turnRaw = """
-            任芊芊笑道：“去哪儿？”
-            杜奕非道：“买杯咖啡。”
-            他皱眉补充道：“别走太远。”
-            “就在前面那家店。”
-            “那好，我等你。”
-            两人穿过长长的商业街，路灯一盏盏亮起，行人步履匆匆，空气中飘来一阵淡淡的雨味。
-            “我们回家吧。”
-            杜奕非冷声道：“走吧。”
-            任芊芊笑道：“好了，别吵了。”
-            “那你听我的。”
-            任芊芊转头道：“崔秘书，你过来一下。”
-            “好的，马上到。”
-        """.trimIndent()
-        val turnSents = turnRaw.lines()
-        turnEngine.prepareChapter("book-turn#0", turnSents, turnRaw)
-        val turnPieces = turnEngine.parseGroup("book-turn#0", turnSents, 110, true, true) { t, _ -> listOf(t) }
-        assertEquals("同性别代词 他 不应顶掉搭档 任芊芊，紧邻隐式句应稳判 FEMALE", DialogRole.FEMALE, turnPieces.first { "就在前面" in it.text }.role)
-        assertEquals("紧邻双人第二轮交替应稳判 MALE", DialogRole.MALE, turnPieces.first { "那好，我等你" in it.text }.role)
-        assertEquals("隔长旁白换场后必须熔断清空状态机，退回 NARRATION", DialogRole.NARRATION, turnPieces.first { "我们回家吧" in it.text }.role)
-        assertEquals("普通话语词“好了，”绝不应误判为呼语阻断双人交替", DialogRole.MALE, turnPieces.first { "那你听我的" in it.text }.role)
-        assertEquals("上句明确喊了未知性别第三人“崔秘书，”时，必须阻断弹回杜奕非并诚实退 NARRATION", DialogRole.NARRATION, turnPieces.first { "好的，马上到" in it.text }.role)
+        val engine = SpeakerV5DialogScriptEngine(tokenizer = tokenizer, predictor = predictor, bookGenderStore = store)
+        val sents = raw.lines()
+        engine.prepareChapter("book-v5chk#0", sents, raw)
+        val pieces = engine.parseGroup("book-v5chk#0", sents, 110, true, true) { t, _ -> listOf(t) }
 
-        // 4. 未入表高置信说话人在主路径与兜底路径均统一诚实回退 NARRATION（不再硬锁 MALE）
-        val unkPredictor = object : DialogSpeakerPredictor {
-            override fun predict(prevCtx: String, quote: String, nextCtx: String) =
-                DialogSpeakerPredictor.Prediction(0.20f, "陌生人", 23.07f)
-        }
-        val unkEngine = OnnxDialogScriptEngine(predictor = unkPredictor, bookGenderStore = BookCharacterGenderStore())
-        val unkLine = "“怎么都是这些啊！”"
-        unkEngine.prepareChapter("book-unk#0", listOf(unkLine), unkLine)
-        val unkPrimary = unkEngine.parseGroup("book-unk#0", listOf(unkLine), 110, true, true) { t, _ -> listOf(t) }
-        assertEquals("主路径未知说话人应诚实回退 NARRATION", DialogRole.NARRATION, unkPrimary.first { "怎么都是这些" in it.text }.role)
+        assertEquals(DialogRole.MALE, pieces.first { "香烟和酒" in it.text }.role)
+        assertEquals(DialogRole.FEMALE, pieces.first { "这些烟又不能吃" in it.text }.role)
+        assertEquals("隐式句经 Coref 并入周晓晓簇应判 FEMALE", DialogRole.FEMALE, pieces.first { "小声点儿" in it.text }.role)
+        assertEquals("narr=0.45 >= 0.30 应判旁白", DialogRole.NARRATION, pieces.first { "旁白提示" in it.text }.role)
+        assertEquals("低分候选 (m=0.4 < 1.5) 应保守回退 NARRATION", DialogRole.NARRATION, pieces.first { "低分路人" in it.text }.role)
+        assertEquals("主路径未知性别角色 陌生人 应诚实回退 NARRATION", DialogRole.NARRATION, pieces.first { "怎么都是这些" in it.text }.role)
 
-        // 不调 prepareChapter 直接走兜底路径，口径必须与主路径完全一致
-        val unkFallback = unkEngine.parseGroup("book-unk#1", listOf(unkLine), 110, true, true) { t, _ -> listOf(t) }
-        assertEquals("兜底路径未知说话人应诚实回退 NARRATION", DialogRole.NARRATION, unkFallback.first { "怎么都是这些" in it.text }.role)
+        val names = store.listCharacters("book-v5chk").map { it.name }.toSet()
+        assertFalse("低分候选 路人甲 绝不得入表", "路人甲" in names)
+
+        // 2. 不调 prepareChapter 直接走单组兜底路径，未知性别角色口径与主路径完全一致
+        val unkLine = "陌生人开口道：“怎么都是这些啊！”"
+        val unkFallback = engine.parseGroup("book-v5chk#1", listOf(unkLine), 110, true, true) { t, _ -> listOf(t) }
+        assertEquals("兜底路径未知角色应诚实回退 NARRATION", DialogRole.NARRATION, unkFallback.first { "怎么都是这些" in it.text }.role)
     }
 
     @Test
@@ -564,34 +583,34 @@ class CharacterTableV5Test {
     @Test
     fun physicalConstraintsBlockSelfVocativePureSfxAndWeakTitleFlip() {
         // 1. 纯标点/纯拟声三层拦截拆清日志标签（仅判旁白不删字），且不误伤“嗯/好/哦”等真实短对白
-        assertEquals("sfx_punct", OnnxDialogScriptEngine.classifySfxOrPunctReason("", "……", ""))
-        assertEquals("sfx_frame", OnnxDialogScriptEngine.classifySfxOrPunctReason("门口传来“", "滋啦", "”的响声。"))
-        assertEquals("sfx_fallback", OnnxDialogScriptEngine.classifySfxOrPunctReason("", "呼——", ""))
-        assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("……"))
-        assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("呼——"))
-        assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("呼呼——"))
-        assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("呜呜"))
+        assertEquals("sfx_punct", SfxQuoteFilter.classifySfxOrPunctReason("", "……", ""))
+        assertEquals("sfx_frame", SfxQuoteFilter.classifySfxOrPunctReason("门口传来“", "滋啦", "”的响声。"))
+        assertEquals("sfx_fallback", SfxQuoteFilter.classifySfxOrPunctReason("", "呼——", ""))
+        assertTrue(SfxQuoteFilter.isPurePunctOrSfxQuote("……"))
+        assertTrue(SfxQuoteFilter.isPurePunctOrSfxQuote("呼——"))
+        assertTrue(SfxQuoteFilter.isPurePunctOrSfxQuote("呼呼——"))
+        assertTrue(SfxQuoteFilter.isPurePunctOrSfxQuote("呜呜"))
         // 纯 JVM 测试没有 Android assets，核心拟声词由 LexiconAssetsTest 注入并单独验证；此处临时注入后验证词表路径
-        OnnxDialogScriptEngine.setSfxWordsForTest(setOf("哗啦啦"))
+        SfxQuoteFilter.setSfxWordsForTest(setOf("哗啦啦"))
         try {
-            assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("哗啦啦"))
+            assertTrue(SfxQuoteFilter.isPurePunctOrSfxQuote("哗啦啦"))
         } finally {
-            OnnxDialogScriptEngine.setSfxWordsForTest(null)
+            SfxQuoteFilter.setSfxWordsForTest(null)
         }
-        assertTrue(OnnxDialogScriptEngine.isFramedSfxQuote("嘴里发出“", "呜呜", "”的声音。"))
-        assertTrue(OnnxDialogScriptEngine.isFramedSfxQuote("门口传来“", "滋啦", "”的响声。"))
-        assertTrue(OnnxDialogScriptEngine.isFramedSfxQuote("“", "砰", "”的一声。"))
-        assertFalse(OnnxDialogScriptEngine.isFramedSfxQuote("杜奕非道：“", "你别走", "”"))
-        assertFalse(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("嗯。"))
-        assertFalse(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("好。"))
-        assertFalse(OnnxDialogScriptEngine.isPurePunctOrSfxQuote("哦！"))
+        assertTrue(SfxQuoteFilter.isFramedSfxQuote("嘴里发出“", "呜呜", "”的声音。"))
+        assertTrue(SfxQuoteFilter.isFramedSfxQuote("门口传来“", "滋啦", "”的响声。"))
+        assertTrue(SfxQuoteFilter.isFramedSfxQuote("“", "砰", "”的一声。"))
+        assertFalse(SfxQuoteFilter.isFramedSfxQuote("杜奕非道：“", "你别走", "”"))
+        assertFalse(SfxQuoteFilter.isPurePunctOrSfxQuote("嗯。"))
+        assertFalse(SfxQuoteFilter.isPurePunctOrSfxQuote("好。"))
+        assertFalse(SfxQuoteFilter.isPurePunctOrSfxQuote("哦！"))
 
         // 2. 呼语排除（拦截“自己喊自己”，不误伤正常喊别人）
-        assertTrue(OnnxDialogScriptEngine.isSelfVocativeMismatch("崔秘书，帮我们照几张相。", "崔子嫣"))
-        assertTrue(OnnxDialogScriptEngine.isSelfVocativeMismatch("禹哥，就交给我吧！", "鳌禹"))
-        assertTrue(OnnxDialogScriptEngine.isSelfVocativeMismatch("林清寒，等等。", "林清寒"))
-        assertFalse(OnnxDialogScriptEngine.isSelfVocativeMismatch("郡主，睡了吗？", "洛青舟"))
-        assertFalse(OnnxDialogScriptEngine.isSelfVocativeMismatch("崔秘书，帮我们照几张相。", "任芊芊"))
+        assertTrue(SpeakerV5ClusterDecoder.isSelfVocativeMismatch("崔秘书，帮我们照几张相。", "崔子嫣"))
+        assertTrue(SpeakerV5ClusterDecoder.isSelfVocativeMismatch("禹哥，就交给我吧！", "鳌禹"))
+        assertTrue(SpeakerV5ClusterDecoder.isSelfVocativeMismatch("林清寒，等等。", "林清寒"))
+        assertFalse(SpeakerV5ClusterDecoder.isSelfVocativeMismatch("郡主，睡了吗？", "洛青舟"))
+        assertFalse(SpeakerV5ClusterDecoder.isSelfVocativeMismatch("崔秘书，帮我们照几张相。", "任芊芊"))
 
         // 3. 名字本身自带明确性别称谓（怀庆公主）在反向模型共识不足 5 条时保持；
         //    达到 >=5 条高置信反向模型共识后才尊重模型聚合；而纯规则模式下“公主怀庆”仍正常走规则兜底判 FEMALE

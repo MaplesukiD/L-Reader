@@ -1,0 +1,1018 @@
+{
+  "schema": "speaker_v5_4_release_manifest_v1",
+  "contract_version": "speaker_v5_4_blite_100m",
+  "created_at": "2026-12-26 09:16:37",
+  "release_dir": "out/release_v5_4_candidate",
+  "model": {
+    "file": "speaker_v5_4_blite.int8.onnx",
+    "format": "dynamic per_channel QInt8 ONLY 72 backbone weight MatMul nodes; all type/span/coref heads & no-weight activation MatMuls FP32",
+    "bytes": 113520114,
+    "mib": 108.26,
+    "sha256": "b394fd4d4d0ddac3e351cc6ed7ac0d2ca9f08a1c365c6db30e3a586ea606b788",
+    "opset": 14,
+    "params": 104302873,
+    "quantized_nodes": 72,
+    "span_mask_dynamic_axes": {
+      "0": "batch",
+      "1": "K",
+      "2": "seq"
+    },
+    "inputs": [
+      [
+        "input_ids",
+        "tensor(int64)",
+        [
+          "batch",
+          "seq"
+        ]
+      ],
+      [
+        "attention_mask",
+        "tensor(int64)",
+        [
+          "batch",
+          "seq"
+        ]
+      ],
+      [
+        "token_type_ids",
+        "tensor(int64)",
+        [
+          "batch",
+          "seq"
+        ]
+      ],
+      [
+        "quote_start_pos",
+        "tensor(int64)",
+        [
+          "batch",
+          "K"
+        ]
+      ],
+      [
+        "quote_end_pos",
+        "tensor(int64)",
+        [
+          "batch",
+          "K"
+        ]
+      ],
+      [
+        "quote_mask",
+        "tensor(int64)",
+        [
+          "batch",
+          "K"
+        ]
+      ],
+      [
+        "span_mask",
+        "tensor(int64)",
+        [
+          "batch",
+          "K",
+          "seq"
+        ]
+      ]
+    ],
+    "outputs": [
+      [
+        "type_logits",
+        "tensor(float)",
+        [
+          "batch",
+          "K",
+          2
+        ]
+      ],
+      [
+        "start_logits",
+        "tensor(float)",
+        [
+          "batch",
+          "K",
+          "seq"
+        ]
+      ],
+      [
+        "end_logits",
+        "tensor(float)",
+        [
+          "batch",
+          "K",
+          "seq"
+        ]
+      ],
+      [
+        "coref_logits",
+        "tensor(float)",
+        [
+          "batch",
+          "K",
+          "K"
+        ]
+      ]
+    ]
+  },
+  "vocab_source": {
+    "path": "out/base_model/vocab.txt",
+    "sha256": "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c"
+  },
+  "thresholds": {
+    "strict92_primary": {
+      "narr_th": 0.3,
+      "margin_th": 1.5,
+      "objective": 2.0309,
+      "dev_explicit_P": 0.9195,
+      "dev_explicit_F1": 0.91,
+      "dev_next_newline_F1": 0.8246,
+      "dev_narration_F1": 0.9224,
+      "dev_noverb_recall": 0.5781,
+      "dev_speaker_equiv_P": 0.954,
+      "dev_strict_equiv_P": 0.9224,
+      "margin_in_1.5_3.0": true,
+      "tier1_P910_seq945": true,
+      "tier2_P910_seq940": true,
+      "speaker_equiv_detail": {
+        "total_pred_explicit": 1044,
+        "exact_match": 960,
+        "same_speaker_equiv": 3,
+        "gold_implicit_but_right_speaker": 33,
+        "true_wrong_span": 48,
+        "speaker_equiv_P": 0.954,
+        "strictly_same_bucket_equiv_P": 0.9224
+      },
+      "coref_th": 0.3,
+      "coref_margin": 1.0,
+      "comp_margin": 1.0,
+      "back_anchor": "strict",
+      "T": 1.0
+    },
+    "strict93": {
+      "narr_th": 0.3,
+      "margin_th": 1.5,
+      "objective": 2.0309,
+      "dev_explicit_P": 0.9195,
+      "dev_explicit_F1": 0.91,
+      "dev_next_newline_F1": 0.8246,
+      "dev_narration_F1": 0.9224,
+      "dev_noverb_recall": 0.5781,
+      "dev_speaker_equiv_P": 0.954,
+      "dev_strict_equiv_P": 0.9224,
+      "margin_in_1.5_3.0": true,
+      "tier1_P910_seq945": true,
+      "tier2_P910_seq940": true,
+      "speaker_equiv_detail": {
+        "total_pred_explicit": 1044,
+        "exact_match": 960,
+        "same_speaker_equiv": 3,
+        "gold_implicit_but_right_speaker": 33,
+        "true_wrong_span": 48,
+        "speaker_equiv_P": 0.954,
+        "strictly_same_bucket_equiv_P": 0.9224
+      },
+      "coref_th": 0.3,
+      "coref_margin": 1.5,
+      "comp_margin": 1.2,
+      "back_anchor": "strict",
+      "T": 1.0
+    },
+    "balanced91": {
+      "narr_th": 0.3,
+      "margin_th": 1.5,
+      "objective": 2.0309,
+      "dev_explicit_P": 0.9195,
+      "dev_explicit_F1": 0.91,
+      "dev_next_newline_F1": 0.8246,
+      "dev_narration_F1": 0.9224,
+      "dev_noverb_recall": 0.5781,
+      "dev_speaker_equiv_P": 0.954,
+      "dev_strict_equiv_P": 0.9224,
+      "margin_in_1.5_3.0": true,
+      "tier1_P910_seq945": true,
+      "tier2_P910_seq940": true,
+      "speaker_equiv_detail": {
+        "total_pred_explicit": 1044,
+        "exact_match": 960,
+        "same_speaker_equiv": 3,
+        "gold_implicit_but_right_speaker": 33,
+        "true_wrong_span": 48,
+        "speaker_equiv_P": 0.954,
+        "strictly_same_bucket_equiv_P": 0.9224
+      },
+      "coref_th": 0.45,
+      "coref_margin": 1.5,
+      "comp_margin": 0.3,
+      "back_anchor": "strict",
+      "T": 1.0
+    },
+    "s0_baseline": {
+      "narr_th": 0.3,
+      "margin_th": 1.5,
+      "objective": 2.0309,
+      "dev_explicit_P": 0.9195,
+      "dev_explicit_F1": 0.91,
+      "dev_next_newline_F1": 0.8246,
+      "dev_narration_F1": 0.9224,
+      "dev_noverb_recall": 0.5781,
+      "dev_speaker_equiv_P": 0.954,
+      "dev_strict_equiv_P": 0.9224,
+      "margin_in_1.5_3.0": true,
+      "tier1_P910_seq945": true,
+      "tier2_P910_seq940": true,
+      "speaker_equiv_detail": {
+        "total_pred_explicit": 1044,
+        "exact_match": 960,
+        "same_speaker_equiv": 3,
+        "gold_implicit_but_right_speaker": 33,
+        "true_wrong_span": 48,
+        "speaker_equiv_P": 0.954,
+        "strictly_same_bucket_equiv_P": 0.9224
+      },
+      "coref_th": 0.3,
+      "coref_margin": 0.5,
+      "comp_margin": null,
+      "back_anchor": "strict",
+      "T": 1.0
+    }
+  },
+  "decoder_spec": {
+    "version": "speaker_v5_4_decoder (= speaker_v5_3_decoder reused)",
+    "Fix1": "iterative filler stripping/no-comma polite/sentence-tail vocative + all-member bidirectional guard intra/cross-window",
+    "Fix2": "plural pronouns vote-only never canonical",
+    "Fix3": "raw gender-vote guard + logsumexp cluster margin",
+    "Fix4": "within-window same real-name explicit instant pre-merge",
+    "Fix5": "back_anchor off/strict for explicit-anchor quote into anchorless pure-implicit cluster; strict P1>=.70, LSE-diag>=2.5, comp>=1.5",
+    "comp_margin": "C1 highest-P eligible; LSE(C1)-max_{C!=C1} LSE(C)>=comp_margin else singleton; no C2 fallback"
+  },
+  "training": {
+    "top1_epoch": 11,
+    "top3": [
+      {
+        "rank": 1,
+        "epoch": 11,
+        "selection_score": 3.6194,
+        "dev_clean": {
+          "explicit_P": 0.9197,
+          "explicit_R": 0.9024,
+          "explicit_F1": 0.911,
+          "speaker_equiv_P": 0.9532,
+          "strictly_same_bucket_equiv_P": 0.9245,
+          "next_newline_F1": 0.821,
+          "noverb_next_newline_recall": 0.5625,
+          "narration_F1": 0.9112,
+          "B3_P": 0.9153,
+          "B3_F1": 0.853,
+          "B3_R": 0.7986,
+          "window_visible_antecedent_acc": 0.7436,
+          "cross_name_scene_antecedent_acc": 0.741,
+          "new_speaker_acc": 0.945,
+          "implicit_cluster_acc": 0.6679,
+          "dev_coref_nll": 0.60665,
+          "max_logit_abs": 7.6235,
+          "speaker_equiv_detail": {
+            "total_pred_explicit": 1046,
+            "exact_match": 962,
+            "same_speaker_equiv": 5,
+            "gold_implicit_but_right_speaker": 30,
+            "true_wrong_span": 49,
+            "speaker_equiv_P": 0.9532,
+            "strictly_same_bucket_equiv_P": 0.9245
+          }
+        }
+      },
+      {
+        "rank": 2,
+        "epoch": 10,
+        "selection_score": 3.5985,
+        "dev_clean": {
+          "explicit_P": 0.9249,
+          "explicit_R": 0.9015,
+          "explicit_F1": 0.9131,
+          "speaker_equiv_P": 0.9557,
+          "strictly_same_bucket_equiv_P": 0.9297,
+          "next_newline_F1": 0.8194,
+          "noverb_next_newline_recall": 0.5625,
+          "narration_F1": 0.9061,
+          "B3_P": 0.9132,
+          "B3_F1": 0.8502,
+          "B3_R": 0.7954,
+          "window_visible_antecedent_acc": 0.737,
+          "cross_name_scene_antecedent_acc": 0.7346,
+          "new_speaker_acc": 0.9419,
+          "implicit_cluster_acc": 0.6509,
+          "dev_coref_nll": 0.60543,
+          "max_logit_abs": 7.605,
+          "speaker_equiv_detail": {
+            "total_pred_explicit": 1039,
+            "exact_match": 961,
+            "same_speaker_equiv": 5,
+            "gold_implicit_but_right_speaker": 27,
+            "true_wrong_span": 46,
+            "speaker_equiv_P": 0.9557,
+            "strictly_same_bucket_equiv_P": 0.9297
+          }
+        }
+      },
+      {
+        "rank": 3,
+        "epoch": 12,
+        "selection_score": 3.5967,
+        "dev_clean": {
+          "explicit_P": 0.9206,
+          "explicit_R": 0.9024,
+          "explicit_F1": 0.9114,
+          "speaker_equiv_P": 0.9541,
+          "strictly_same_bucket_equiv_P": 0.9254,
+          "next_newline_F1": 0.821,
+          "noverb_next_newline_recall": 0.5625,
+          "narration_F1": 0.9138,
+          "B3_P": 0.9093,
+          "B3_F1": 0.8476,
+          "B3_R": 0.7937,
+          "window_visible_antecedent_acc": 0.737,
+          "cross_name_scene_antecedent_acc": 0.7346,
+          "new_speaker_acc": 0.9419,
+          "implicit_cluster_acc": 0.6547,
+          "dev_coref_nll": 0.60754,
+          "max_logit_abs": 7.6226,
+          "speaker_equiv_detail": {
+            "total_pred_explicit": 1045,
+            "exact_match": 962,
+            "same_speaker_equiv": 5,
+            "gold_implicit_but_right_speaker": 30,
+            "true_wrong_span": 48,
+            "speaker_equiv_P": 0.9541,
+            "strictly_same_bucket_equiv_P": 0.9254
+          }
+        }
+      }
+    ],
+    "args": {
+      "name": "speaker_v5_4_blite_100m",
+      "out_dir": "<REPO_ROOT>\\out\\speaker_v5_4_exp\\models",
+      "epochs": 12,
+      "batch_size": 4,
+      "grad_accum": 4,
+      "lr_backbone": 2.5e-05,
+      "lr_head": 0.00012,
+      "wd_backbone": 0.01,
+      "wd_head": 0.01,
+      "warmup_ratio": 0.08,
+      "seed": 42,
+      "max_scenes": 0
+    },
+    "selection_rule": "1.0*ExplicitF1 + 0.8*next_newlineF1 + 1.8*B3F1 + 1.0*implicit_acc - 0.5*max(0,0.90-B3_P) - 0.25*dev_coref_nll",
+    "params": 104302873,
+    "params_heads": 2625817
+  },
+  "calibration": {
+    "dev_only": true,
+    "span": {
+      "narr_th": 0.3,
+      "margin_th": 1.5,
+      "objective": 2.0309,
+      "dev_explicit_P": 0.9195,
+      "dev_explicit_F1": 0.91,
+      "dev_next_newline_F1": 0.8246,
+      "dev_narration_F1": 0.9224,
+      "dev_noverb_recall": 0.5781,
+      "dev_speaker_equiv_P": 0.954,
+      "dev_strict_equiv_P": 0.9224,
+      "margin_in_1.5_3.0": true,
+      "tier1_P910_seq945": true,
+      "tier2_P910_seq940": true,
+      "speaker_equiv_detail": {
+        "total_pred_explicit": 1044,
+        "exact_match": 960,
+        "same_speaker_equiv": 3,
+        "gold_implicit_but_right_speaker": 33,
+        "true_wrong_span": 48,
+        "speaker_equiv_P": 0.954,
+        "strictly_same_bucket_equiv_P": 0.9224
+      }
+    },
+    "span_tiers": {
+      "tier1": 12,
+      "tier2": 12,
+      "eligible": 12
+    },
+    "temperature": {
+      "candidates": [
+        1.0,
+        1.2,
+        1.5,
+        2.0
+      ],
+      "dev_coref_nll": {
+        "1.0": 0.62504,
+        "1.2": 0.58834,
+        "1.5": 0.5707,
+        "2.0": 0.58542
+      },
+      "T_star": 1.5,
+      "improvement_vs_1.0": 0.05434,
+      "allowed_use_T": 1.5,
+      "temps_used": [
+        1.0,
+        1.5
+      ]
+    },
+    "coref_grid_n": 384,
+    "strict93": {
+      "label": "Strict93",
+      "constraint": "dev B3 P>=0.93",
+      "feasible": true,
+      "T": 1.0,
+      "coref_th": 0.3,
+      "coref_margin": 1.5,
+      "comp_margin": 1.2,
+      "back_anchor": "strict",
+      "dev_b3_precision": 0.9305,
+      "dev_b3_recall": 0.7677,
+      "dev_b3_f1": 0.8413,
+      "dev_window_visible_antecedent_acc": 0.6892,
+      "dev_cross_name_scene_antecedent_acc": 0.69,
+      "dev_new_speaker_acc": 0.948,
+      "dev_implicit_cluster_acc": 0.566,
+      "dev_score": 1.8279
+    },
+    "strict92": {
+      "label": "Strict92",
+      "constraint": "dev B3 P>=0.92",
+      "feasible": true,
+      "T": 1.0,
+      "coref_th": 0.3,
+      "coref_margin": 1.0,
+      "comp_margin": 1.0,
+      "back_anchor": "strict",
+      "dev_b3_precision": 0.923,
+      "dev_b3_recall": 0.7833,
+      "dev_b3_f1": 0.8474,
+      "dev_window_visible_antecedent_acc": 0.7159,
+      "dev_cross_name_scene_antecedent_acc": 0.7155,
+      "dev_new_speaker_acc": 0.9419,
+      "dev_implicit_cluster_acc": 0.6094,
+      "dev_score": 1.8805
+    },
+    "balanced91": {
+      "label": "Balanced91",
+      "constraint": "dev B3 P>=0.91",
+      "feasible": true,
+      "T": 1.0,
+      "coref_th": 0.45,
+      "coref_margin": 1.5,
+      "comp_margin": 0.3,
+      "back_anchor": "strict",
+      "dev_b3_precision": 0.9116,
+      "dev_b3_recall": 0.7932,
+      "dev_b3_f1": 0.8483,
+      "dev_window_visible_antecedent_acc": 0.7358,
+      "dev_cross_name_scene_antecedent_acc": 0.7346,
+      "dev_new_speaker_acc": 0.9404,
+      "dev_implicit_cluster_acc": 0.6491,
+      "dev_score": 1.9216
+    },
+    "s0": {
+      "label": "S0_baseline_no_comp",
+      "note": "comp_margin=None; dev max score unconstrained",
+      "T": 1.0,
+      "coref_th": 0.3,
+      "coref_margin": 0.5,
+      "comp_margin": null,
+      "back_anchor": "strict",
+      "dev_b3_precision": 0.8859,
+      "dev_b3_recall": 0.8173,
+      "dev_b3_f1": 0.8502,
+      "dev_window_visible_antecedent_acc": 0.7758,
+      "dev_cross_name_scene_antecedent_acc": 0.7739,
+      "dev_new_speaker_acc": 0.922,
+      "dev_implicit_cluster_acc": 0.7075,
+      "dev_score": 1.9828
+    }
+  },
+  "metrics_strict92": {
+    "test": {
+      "explicit": {
+        "precision": 0.91,
+        "recall": 0.8571,
+        "f1": 0.8828,
+        "tp": 870,
+        "fp": 86,
+        "fn": 145
+      },
+      "speaker_equiv": {
+        "total_pred_explicit": 956,
+        "exact_match": 870,
+        "same_speaker_equiv": 23,
+        "gold_implicit_but_right_speaker": 21,
+        "true_wrong_span": 42,
+        "speaker_equiv_P": 0.9561,
+        "strictly_same_bucket_equiv_P": 0.9341
+      },
+      "coref": {
+        "scene_antecedent_acc": 0.7299,
+        "scene_antecedent_n": 933,
+        "new_speaker_acc": 0.9562,
+        "new_speaker_n": 617,
+        "implicit_cluster_acc": 0.6318,
+        "implicit_n": 535,
+        "b3_precision": 0.9398,
+        "b3_recall": 0.7966,
+        "b3_f1": 0.8623,
+        "window_visible_antecedent_acc": 0.7307,
+        "window_visible_antecedent_n": 880,
+        "cross_name_scene_antecedent_acc": 0.7299,
+        "plain_scene_metrics": {
+          "scene_antecedent_acc": 0.7299,
+          "scene_antecedent_n": 933,
+          "new_speaker_acc": 0.9562,
+          "new_speaker_n": 617,
+          "implicit_cluster_acc": 0.6318,
+          "implicit_n": 535,
+          "b3_precision": 0.9398,
+          "b3_recall": 0.7966,
+          "b3_f1": 0.8623
+        }
+      },
+      "next_newline_F1": 0.8397,
+      "prev_F1": 0.8947,
+      "narration": {
+        "precision": 0.956,
+        "recall": 0.9383,
+        "f1": 0.947,
+        "tp": 608,
+        "fp": 28,
+        "fn": 40
+      }
+    },
+    "10ch": {
+      "n_quotes": 515,
+      "gold_dialog": 486,
+      "gold_dialog_skipped_null_speaker": 1,
+      "gold_dialog_unknown_gender": 3,
+      "gold_narr": 28,
+      "wrong_voice_n": 11,
+      "wrong_voice_rate_over_all": 0.0214,
+      "wrong_voice_rate_over_gold_dialog": 0.0226,
+      "dialog_wrong_gender_n": 10,
+      "narr_as_voice_n": 1,
+      "fallback_narration_n": 91,
+      "fallback_narration_rate": 0.1872,
+      "same_gender_voiced_n": 382,
+      "same_gender_wrong_speaker_n": 11,
+      "same_gender_wrong_speaker_rate": 0.0288,
+      "same_gender_unknown_canonical_n": 2,
+      "gold_narr_correct_rate": 0.9643,
+      "recorded_spans_n": 297,
+      "poison_spans_n": 4,
+      "poison_span_rate": 0.0135,
+      "counts": {
+        "gold_dialog": 486,
+        "dialog_same_gender_voiced": 382,
+        "same_gender_correct_speaker": 369,
+        "recorded_spans": 297,
+        "fallback_narration": 91,
+        "gold_narr": 28,
+        "narr_correct": 27,
+        "same_gender_wrong_speaker": 11,
+        "dialog_wrong_gender": 10,
+        "wrong_voice": 11,
+        "poison_spans": 4,
+        "same_gender_unknown_canonical": 2,
+        "gold_dialog_unknown_gender": 3,
+        "gold_dialog_null_spk_skipped": 1,
+        "narr_as_voice": 1
+      }
+    }
+  },
+  "metrics_strict93": {
+    "test_coref": {
+      "scene_antecedent_acc": 0.7053,
+      "scene_antecedent_n": 933,
+      "new_speaker_acc": 0.966,
+      "new_speaker_n": 617,
+      "implicit_cluster_acc": 0.5869,
+      "implicit_n": 535,
+      "b3_precision": 0.9538,
+      "b3_recall": 0.7836,
+      "b3_f1": 0.8603,
+      "window_visible_antecedent_acc": 0.7045,
+      "window_visible_antecedent_n": 880,
+      "cross_name_scene_antecedent_acc": 0.7053,
+      "plain_scene_metrics": {
+        "scene_antecedent_acc": 0.7053,
+        "scene_antecedent_n": 933,
+        "new_speaker_acc": 0.966,
+        "new_speaker_n": 617,
+        "implicit_cluster_acc": 0.5869,
+        "implicit_n": 535,
+        "b3_precision": 0.9538,
+        "b3_recall": 0.7836,
+        "b3_f1": 0.8603
+      }
+    },
+    "10ch": {
+      "n_quotes": 515,
+      "gold_dialog": 486,
+      "gold_dialog_skipped_null_speaker": 1,
+      "gold_dialog_unknown_gender": 3,
+      "gold_narr": 28,
+      "wrong_voice_n": 8,
+      "wrong_voice_rate_over_all": 0.0155,
+      "wrong_voice_rate_over_gold_dialog": 0.0165,
+      "dialog_wrong_gender_n": 7,
+      "narr_as_voice_n": 1,
+      "fallback_narration_n": 98,
+      "fallback_narration_rate": 0.2016,
+      "same_gender_voiced_n": 378,
+      "same_gender_wrong_speaker_n": 12,
+      "same_gender_wrong_speaker_rate": 0.0317,
+      "same_gender_unknown_canonical_n": 2,
+      "gold_narr_correct_rate": 0.9643,
+      "recorded_spans_n": 297,
+      "poison_spans_n": 4,
+      "poison_span_rate": 0.0135,
+      "counts": {
+        "gold_dialog": 486,
+        "dialog_same_gender_voiced": 378,
+        "same_gender_correct_speaker": 364,
+        "recorded_spans": 297,
+        "fallback_narration": 98,
+        "gold_narr": 28,
+        "narr_correct": 27,
+        "same_gender_wrong_speaker": 12,
+        "dialog_wrong_gender": 7,
+        "wrong_voice": 8,
+        "poison_spans": 4,
+        "same_gender_unknown_canonical": 2,
+        "gold_dialog_unknown_gender": 3,
+        "gold_dialog_null_spk_skipped": 1,
+        "narr_as_voice": 1
+      }
+    }
+  },
+  "artifacts": {
+    "speaker_v5_4_blite.int8.onnx": {
+      "bytes": 113520114,
+      "sha256": "b394fd4d4d0ddac3e351cc6ed7ac0d2ca9f08a1c365c6db30e3a586ea606b788"
+    },
+    "speaker_v5_4_golden_cases.json": {
+      "bytes": 1010978,
+      "sha256": "3488c4e85c3d7fa369b76abb9a98c200c8bb73d17bc2049beedd0f5329e2bb2a"
+    },
+    "eval_full_chapters_v5_4_predictions.jsonl": {
+      "bytes": 227920,
+      "sha256": "a80641e9f9de7c5d3444d0c95d59b3e5b022cc6171ec138a2ea030599783af26"
+    }
+  },
+  "gates": {
+    "strict92": {
+      "PASS": 15,
+      "FAIL": 4
+    },
+    "strict93": {
+      "PASS": 15,
+      "FAIL": 4
+    },
+    "strict92_rows": [
+      {
+        "id": "A-1",
+        "requirement": "100窗 FP32→INT8 有效位 MAE：type<0.15、start<0.25、end<0.25、coref<0.25（决策一致率同步报告）",
+        "actual": "MAE type=0.08683, start=0.16113, end=0.15917, coref=0.29778; decisions type=0.99266, span=0.98349, coref=0.93008",
+        "verdict": "FAIL",
+        "note": "decision_ge_985=False (参考项)"
+      },
+      {
+        "id": "A-2",
+        "requirement": "3组异形输入：0 NaN、PyTorch vs FP32 max_abs<5e-4、quantized_nodes==72",
+        "actual": "B1_K1_S64 max_diff=3.7e-06 finite=True; B2_K5_S128_pad max_diff=5.72e-06 finite=True; B1_K16_S512 max_diff=1.049e-05 finite=True; quantized_nodes=72",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "A-3",
+        "requirement": "INT8 vs FP32：test Explicit F1 与 B3 F1 掉点均 <=0.5pp（同步报 dev/10章）",
+        "actual": "test ExplicitF1=0.29pp, B3F1=1.32pp; dev=0.1/0.2pp; 10章=0.02/0.74pp",
+        "verdict": "FAIL",
+        "note": ""
+      },
+      {
+        "id": "B-1",
+        "requirement": "test Speaker-Equiv P >= 0.945",
+        "actual": "0.9561",
+        "verdict": "PASS",
+        "note": "test Exact P/F1=0.9100/0.8828"
+      },
+      {
+        "id": "B-2",
+        "requirement": "test next_newline F1 >= 0.82",
+        "actual": "0.8397",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "B-3",
+        "requirement": "test prev F1 >= 0.88",
+        "actual": "0.8947",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "B-4",
+        "requirement": "test Narration F1 >= 0.94",
+        "actual": "0.9470",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "B-5",
+        "requirement": "test Q1 steal (Q0=next_newline & Q1=implicit) <= 5.0%",
+        "actual": "0.00%",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "B-6",
+        "requirement": "gold_exam Exact P >= 0.95",
+        "actual": "0.9412",
+        "verdict": "FAIL",
+        "note": ""
+      },
+      {
+        "id": "B-7",
+        "requirement": "gold_exam Speaker-Equiv P >= 0.98",
+        "actual": "0.9853",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "C-1",
+        "requirement": "test B3 Precision >= 0.93",
+        "actual": "0.9398",
+        "verdict": "PASS",
+        "note": "window_visible=0.7307; implicit=0.6318"
+      },
+      {
+        "id": "C-2",
+        "requirement": "test B3 F1 >= 0.855",
+        "actual": "0.8623",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "D-1",
+        "requirement": "10章 Wrong Voice Rate <= 1.50%（over gold dialog）",
+        "actual": "2.26%",
+        "verdict": "FAIL",
+        "note": "over_all=2.14%; wrong_n=11"
+      },
+      {
+        "id": "D-2",
+        "requirement": "10章 同性别串人 <= 5.0%",
+        "actual": "2.88%",
+        "verdict": "PASS",
+        "note": "11/382"
+      },
+      {
+        "id": "D-3",
+        "requirement": "10章 Fallback <= 22.0%（冲刺 <=16%）",
+        "actual": "18.72%",
+        "verdict": "PASS",
+        "note": "91/486"
+      },
+      {
+        "id": "D-4",
+        "requirement": "10章 Poison < 2.0%",
+        "actual": "1.35%",
+        "verdict": "PASS",
+        "note": "4/297"
+      },
+      {
+        "id": "E-1",
+        "requirement": "INT8 体积 <= 112 MiB",
+        "actual": "113,520,114 bytes (108.26 MiB)",
+        "verdict": "PASS",
+        "note": "quantized_nodes=72"
+      },
+      {
+        "id": "E-2",
+        "requirement": "ORT1.28.0 2线程 S=512 p95 <= 300ms",
+        "actual": "p95=287.9ms (p50=286.3ms)",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "E-3",
+        "requirement": "ORT1.28.0 10章均摊 <= 35ms/句",
+        "actual": "33.89 ms/句",
+        "verdict": "PASS",
+        "note": ""
+      }
+    ],
+    "strict93_rows": [
+      {
+        "id": "A-1",
+        "requirement": "100窗 FP32→INT8 有效位 MAE：type<0.15、start<0.25、end<0.25、coref<0.25（决策一致率同步报告）",
+        "actual": "MAE type=0.08683, start=0.16113, end=0.15917, coref=0.29778; decisions type=0.99266, span=0.98349, coref=0.93008",
+        "verdict": "FAIL",
+        "note": "decision_ge_985=False (参考项)"
+      },
+      {
+        "id": "A-2",
+        "requirement": "3组异形输入：0 NaN、PyTorch vs FP32 max_abs<5e-4、quantized_nodes==72",
+        "actual": "B1_K1_S64 max_diff=3.7e-06 finite=True; B2_K5_S128_pad max_diff=5.72e-06 finite=True; B1_K16_S512 max_diff=1.049e-05 finite=True; quantized_nodes=72",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "A-3",
+        "requirement": "INT8 vs FP32：test Explicit F1 与 B3 F1 掉点均 <=0.5pp（同步报 dev/10章）",
+        "actual": "test ExplicitF1=0.29pp, B3F1=1.32pp; dev=0.1/0.2pp; 10章=0.02/0.74pp",
+        "verdict": "FAIL",
+        "note": ""
+      },
+      {
+        "id": "B-1",
+        "requirement": "test Speaker-Equiv P >= 0.945",
+        "actual": "0.9561",
+        "verdict": "PASS",
+        "note": "test Exact P/F1=0.9100/0.8828"
+      },
+      {
+        "id": "B-2",
+        "requirement": "test next_newline F1 >= 0.82",
+        "actual": "0.8397",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "B-3",
+        "requirement": "test prev F1 >= 0.88",
+        "actual": "0.8947",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "B-4",
+        "requirement": "test Narration F1 >= 0.94",
+        "actual": "0.9470",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "B-5",
+        "requirement": "test Q1 steal (Q0=next_newline & Q1=implicit) <= 5.0%",
+        "actual": "0.00%",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "B-6",
+        "requirement": "gold_exam Exact P >= 0.95",
+        "actual": "0.9412",
+        "verdict": "FAIL",
+        "note": ""
+      },
+      {
+        "id": "B-7",
+        "requirement": "gold_exam Speaker-Equiv P >= 0.98",
+        "actual": "0.9853",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "C-1",
+        "requirement": "test B3 Precision >= 0.93",
+        "actual": "0.9538",
+        "verdict": "PASS",
+        "note": "window_visible=0.7045; implicit=0.5869"
+      },
+      {
+        "id": "C-2",
+        "requirement": "test B3 F1 >= 0.855",
+        "actual": "0.8603",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "D-1",
+        "requirement": "10章 Wrong Voice Rate <= 1.50%（over gold dialog）",
+        "actual": "1.65%",
+        "verdict": "FAIL",
+        "note": "over_all=1.55%; wrong_n=8"
+      },
+      {
+        "id": "D-2",
+        "requirement": "10章 同性别串人 <= 5.0%",
+        "actual": "3.17%",
+        "verdict": "PASS",
+        "note": "12/378"
+      },
+      {
+        "id": "D-3",
+        "requirement": "10章 Fallback <= 22.0%（冲刺 <=16%）",
+        "actual": "20.16%",
+        "verdict": "PASS",
+        "note": "98/486"
+      },
+      {
+        "id": "D-4",
+        "requirement": "10章 Poison < 2.0%",
+        "actual": "1.35%",
+        "verdict": "PASS",
+        "note": "4/297"
+      },
+      {
+        "id": "E-1",
+        "requirement": "INT8 体积 <= 112 MiB",
+        "actual": "113,520,114 bytes (108.26 MiB)",
+        "verdict": "PASS",
+        "note": "quantized_nodes=72"
+      },
+      {
+        "id": "E-2",
+        "requirement": "ORT1.28.0 2线程 S=512 p95 <= 300ms",
+        "actual": "p95=287.9ms (p50=286.3ms)",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "E-3",
+        "requirement": "ORT1.28.0 10章均摊 <= 35ms/句",
+        "actual": "33.89 ms/句",
+        "verdict": "PASS",
+        "note": ""
+      }
+    ],
+    "aux_checks": [
+      {
+        "id": "CANON",
+        "requirement": "只读复用 out/speaker_v5_3_exp/data/（字节一致副本）：train 20014/quotes + 488 ignore_span；dev 1818；test 2208 + 9 patches；gold 115；full 515",
+        "actual": "byte_identical=True; train=2292/20014; ignore_span=488",
+        "verdict": "PASS",
+        "note": "未重标/未覆写 Rule6/7；源 out/speaker_v5_3_exp/data/"
+      },
+      {
+        "id": "AUG",
+        "requirement": "v5.3 增广管线不变：35% newline + 40% no-verb；evidence_mismatch=0/quote_offset_errors=0；12 epochs 实际触发",
+        "actual": "triggered=1469; newline_quotes=3881; noverb_replaced=617/1606; mismatch=0; offset_err=0",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "ENC",
+        "requirement": "v5.3 encoder 0 变更复用；tokenizer selftest 全 PASS",
+        "actual": "keys=9; all_pass=True",
+        "verdict": "PASS",
+        "note": "vocab SHA=45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c"
+      },
+      {
+        "id": "TRAIN",
+        "requirement": "12 epochs；backbone lr2.5e-5/wd.01，heads lr1.2e-4/wd.01；batch4×4；warmup .08+cosine；clip1.0；bf16；dropout .10；Top3留存",
+        "actual": "lr_b=2.5e-05, lr_h=0.00012, wd_b=0.01, wd_h=0.01, warmup=0.08, total_steps=2957; params=104,302,873 heads=2,625,817",
+        "verdict": "PASS",
+        "note": "Top3: #1 ep11 score=3.6194; #2 ep10 score=3.5985; #3 ep12 score=3.5967"
+      },
+      {
+        "id": "TEMP",
+        "requirement": "dev coref NLL 温度体检 T∈{1.0,1.2,1.5,2.0}；T* 改善 >0.02 才纳入对比，否则默认 T=1.0",
+        "actual": "NLL={\"1.0\": 0.62504, \"1.2\": 0.58834, \"1.5\": 0.5707, \"2.0\": 0.58542}; T*=1.5; impr=0.05434; use_T=1.5; temps_used=[1.0, 1.5]",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "SPAN_CAL",
+        "requirement": "Span dev-only 标定同 v5.3：margin∈[1.5,3.0] 硬锁；ExactP>=.910 & SeqEquivP>=.945（放宽 .940）；最大化 ExplicitF1+0.5*NarrF1+0.8*nlF1",
+        "actual": "rule=strict tiers: margin∈[1.5,3.0], P>=0.910 & SpeakerEquivP>=0.945; tiers={'tier1': 12, 'tier2': 12, 'eligible': 12}; selected={\"narr_th\": 0.3, \"margin_th\": 1.5, \"objective\": 2.0309, \"dev_explicit_P\": 0.9195, \"dev_explicit_F1\": 0.91, \"dev_next_newline_F1\": 0.8246, \"dev_narration_F1\": 0.9224, \"dev_noverb_recall\": 0.5781, \"dev_speaker_equiv_P\": 0.954, \"dev_strict_equiv_P\": 0.9224, \"margin_in_1.5_3.0\": true, \"tier1_P910_seq945\": true, \"tier2_P910_seq940\": true, \"speaker_equiv_detail\": {\"total_pred_explicit\": 1044, \"exact_match\": 960, \"same_speaker_equiv\": 3, \"gold_implicit_but_right_speaker\": 33, \"true_wrong_span\": 48, \"speaker_equiv_P\": 0.954, \"strictly_same_bucket_equiv_P\": 0.9224}}",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "COREF_CAL",
+        "requirement": "Coref dev-only 标定：Strict93(P>=.93)/Strict92(P>=.92主交付)/Balanced91(P>=.91)/S0(无comp) 均按 1.5*B3F1+1.0*implicit_acc 选优",
+        "actual": "grid_n=384; Strict92={\"label\": \"Strict92\", \"constraint\": \"dev B3 P>=0.92\", \"feasible\": true, \"T\": 1.0, \"coref_th\": 0.3, \"coref_margin\": 1.0, \"comp_margin\": 1.0, \"back_anchor\": \"strict\", \"dev_b3_precision\": 0.923, \"dev_b3_recall\": 0.7833, \"dev_b3_f1\": 0.8474, \"dev_window_visible_antecedent_acc\": 0.7159, \"dev_cross_name_scene_antecedent_acc\": 0.7155, \"dev_new_speaker_acc\": 0.9419, \"dev_implicit_cluster_acc\": 0.6094, \"dev_score\": 1.8805}; Strict93={\"label\": \"Strict93\", \"constraint\": \"dev B3 P>=0.93\", \"feasible\": true, \"T\": 1.0, \"coref_th\": 0.3, \"coref_margin\": 1.5, \"comp_margin\": 1.2, \"back_anchor\": \"strict\", \"dev_b3_precision\": 0.9305, \"dev_b3_recall\": 0.7677, \"dev_b3_f1\": 0.8413, \"dev_window_visible_antecedent_acc\": 0.6892, \"dev_cross_name_scene_antecedent_acc\": 0.69, \"dev_new_speaker_acc\": 0.948, \"dev_implicit_cluster_acc\": 0.566, \"dev_score\": 1.8279}; Balanced91={\"label\": \"Balanced91\", \"constraint\": \"dev B3 P>=0.91\", \"feasible\": true, \"T\": 1.0, \"coref_th\": 0.45, \"coref_margin\": 1.5, \"comp_margin\": 0.3, \"back_anchor\": \"strict\", \"dev_b3_precision\": 0.9116, \"dev_b3_recall\": 0.7932, \"dev_b3_f1\": 0.8483, \"dev_window_visible_antecedent_acc\": 0.7358, \"dev_cross_name_scene_antecedent_acc\": 0.7346, \"dev_new_speaker_acc\": 0.9404, \"dev_implicit_cluster_acc\": 0.6491, \"dev_score\": 1.9216}; S0={\"label\": \"S0_baseline_no_comp\", \"note\": \"comp_margin=None; dev max score unconstrained\", \"T\": 1.0, \"coref_th\": 0.3, \"coref_margin\": 0.5, \"comp_margin\": null, \"back_anchor\": \"strict\", \"dev_b3_precision\": 0.8859, \"dev_b3_recall\": 0.8173, \"dev_b3_f1\": 0.8502, \"dev_window_visible_antecedent_acc\": 0.7758, \"dev_cross_name_scene_antecedent_acc\": 0.7739, \"dev_new_speaker_acc\": 0.922, \"dev_implicit_cluster_acc\": 0.7075, \"dev_score\": 1.9828}",
+        "verdict": "PASS",
+        "note": ""
+      },
+      {
+        "id": "FIX45",
+        "requirement": "Fix-4/Fix-5 dev_clean 消融（Strict92 阈值固定）",
+        "actual": "Fix4_on_back_strict: B3 P=0.923 F1=0.8474 implicit=0.6094 ExactF1=0.91; Fix4_off_back_strict: B3 P=0.9228 F1=0.8466 implicit=0.6132 ExactF1=0.91; Fix4_on_back_off: B3 P=0.9385 F1=0.8341 implicit=0.5472 ExactF1=0.91",
+        "verdict": "PASS",
+        "note": ""
+      }
+    ]
+  },
+  "report": {
+    "file": "out/speaker_v5_4_exp/SPEAKER_V5_4_REPORT.md",
+    "sha256": "3255f2b7d50e783602f9cea423bf9c8f3d50168a4bebf2c81f0099460f1ec729"
+  },
+  "compliance": {
+    "read_only_dirs_untouched": true,
+    "zero_relabel": true,
+    "api_keys_included": false,
+    "model_scope_uploaded": false
+  }
+}

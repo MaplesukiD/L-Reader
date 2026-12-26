@@ -42,6 +42,7 @@ import com.github.maplesukid.lreader.core.data.ReplaceRule
 import com.github.maplesukid.lreader.core.data.ScriptConverter
 import com.github.maplesukid.lreader.hearbook.audio.SentenceStartsCache
 import com.github.maplesukid.lreader.hearbook.audio.SleepTimer
+import com.github.maplesukid.lreader.hearbook.audio.SpeakerV5ClusterDecoder
 import com.github.maplesukid.lreader.core.data.TxtParser
 
 /**
@@ -405,6 +406,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         ttsVoice = pr.ttsVoice()
         dialogVoice = pr.dialogVoice()
         dialogFemaleVoice = pr.dialogFemaleVoice()
+        t.setSpeakerPreset(SpeakerV5ClusterDecoder.Preset.fromId(pr.speakerPreset()))
         _voice.value = VoiceState(ttsModel, ttsVoice, dialogVoice, dialogFemaleVoice)
 
         // 默认阅读模式：每次冷启动先进入阅读模式，听书作为用户主动切换的独立模式
@@ -532,10 +534,26 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     /** 当前模型文件是否缺失：缺失就提示切系统引擎，而不是只报加载失败 */
     override fun isCurrentModelMissing(): Boolean = tts?.isCurrentModelMissing() ?: false
 
-    /** 前台听书正在紧急起播等音频（Preparing / WaitingAudio）：后台批量 worker 应让路 */
+    /**
+     * 前台听书是否正处于紧急起播或低缓冲阶段（Preparing / WaitingAudio，或正在播放当前章且超前缓冲不足 2 段）：
+     * 仅在紧急窗口内让后台 NER/性别扫描让路，一旦已起播且缓冲领先 >= 2 段立即放行，避免冷启动整章被饿死成旁白。
+     */
     fun isForegroundPlaybackWaiting(): Boolean {
-        val ph = _play.value.phase
-        return hearOn && (ph == PlaybackPhase.Preparing || ph == PlaybackPhase.WaitingAudio)
+        if (!hearOn) return false
+        val st = _play.value
+        if (st.phase == PlaybackPhase.Preparing || st.phase == PlaybackPhase.WaitingAudio) return true
+        val curTotal = reading.curRanges.size
+        if (
+            st.playing &&
+            tts?.isSynthesizing == true &&
+            st.chapter == reading.curCh &&
+            curTotal > 0 &&
+            st.readyGroups < curTotal
+        ) {
+            val bufferedAhead = (st.readyGroups - st.curGroup).coerceAtLeast(0)
+            if (bufferedAhead < 2) return true
+        }
+        return false
     }
 
     /** 换音色：先停掉在途合成避免新音色写进旧签名桶，再写设置重算签名；仅切旁白时默认保留已选男/女对白 */
@@ -577,6 +595,14 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             scheduler.refreshReady()
             _status.value = "朗读选项已更新，旧音频会按新规则重新生成"
         }
+    }
+
+    /** 切换 Speaker v5.4 多角色识别档位：热更新内存解码配置并作废在途任务（不动磁盘已生成音频） */
+    fun onSpeakerPresetChanged(presetId: String) {
+        val preset = SpeakerV5ClusterDecoder.Preset.fromId(presetId)
+        tts?.setSpeakerPreset(preset)
+        invalidateWorkers()
+        _status.value = "角色识别档位已切至「${preset.label}」，后续新生成对白即时生效"
     }
 
     /** 移除模型包前调用：封锁新扫描并等待全部在途自动/手动扫描与合成退出，杜绝删文件与 ORT 推理竞态 */
@@ -662,7 +688,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     internal fun isRoleModelsReady(): Boolean = tts?.isRoleModelsReady() == true
 
     /** 读取指定书维护的单一干净角色表 JSON */
-    internal suspend fun loadBookCharacters(bid: String, includeUnspoken: Boolean = false): List<BookCharacterEntry> =
+    internal suspend fun loadBookCharacters(bid: String, includeUnspoken: Boolean = true): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
             if (bid.isBlank()) return@withContext emptyList()
@@ -685,7 +711,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
      */
     internal fun startFullBookCharacterScan(
         bid: String,
-        includeUnspoken: Boolean = false,
+        includeUnspoken: Boolean = true,
         onUpdated: (List<BookCharacterEntry>) -> Unit = {},
     ) {
         val t = tts ?: return
@@ -825,7 +851,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         bid: String,
         name: String,
         role: DialogRole,
-        includeUnspoken: Boolean = false,
+        includeUnspoken: Boolean = true,
     ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
@@ -842,7 +868,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     internal suspend fun clearBookCharacterOverride(
         bid: String,
         name: String,
-        includeUnspoken: Boolean = false,
+        includeUnspoken: Boolean = true,
     ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
@@ -860,7 +886,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         bid: String,
         alias: String,
         targetCanonical: String,
-        includeUnspoken: Boolean = false,
+        includeUnspoken: Boolean = true,
     ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
@@ -877,7 +903,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     internal suspend fun splitBookCharacterAlias(
         bid: String,
         alias: String,
-        includeUnspoken: Boolean = false,
+        includeUnspoken: Boolean = true,
     ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
@@ -894,7 +920,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     internal suspend fun removeBookCharacter(
         bid: String,
         name: String,
-        includeUnspoken: Boolean = false,
+        includeUnspoken: Boolean = true,
     ): List<BookCharacterEntry> =
         withContext(Dispatchers.IO) {
             val t = tts ?: return@withContext emptyList()
@@ -950,7 +976,7 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
     ): BookOpener.SigState {
         val t = tts ?: return BookOpener.SigState("", false)
         val skip = progress?.skipBrackets() ?: true
-        t.configure(ttsModel, ttsVoice, skip, dialogVoice, dialogFemaleVoice)
+        t.configure(ttsModel, ttsVoice, skip, dialogVoice, dialogFemaleVoice, presetId = progress?.speakerPreset())
         // 纯阅读模式不加载语音模型；开听书/播放时再按需加载
         val ready = hearOn && t.ensure()
         return BookOpener.SigState(

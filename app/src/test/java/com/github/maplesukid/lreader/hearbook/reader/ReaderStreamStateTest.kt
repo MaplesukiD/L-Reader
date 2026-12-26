@@ -342,4 +342,58 @@ class ReaderStreamStateTest {
             latestVisibleIndex in 1 until addedItems,
         )
     }
+
+    @Test
+    fun edgeAutoScrollDeltaScalesSmoothlyAtTopAndBottomHotZones() {
+        // 视口 [100, 900]，热区 100px，单帧最大步长 20px
+        assertEquals(0f, computeEdgeAutoScrollDelta(500f, 100f, 900f, 100f, 20f), 1e-4f)
+        assertEquals(0f, computeEdgeAutoScrollDelta(200f, 100f, 900f, 100f, 20f), 1e-4f)
+        assertEquals(0f, computeEdgeAutoScrollDelta(800f, 100f, 900f, 100f, 20f), 1e-4f)
+
+        val slowDown = computeEdgeAutoScrollDelta(820f, 100f, 900f, 100f, 20f)
+        val fastDown = computeEdgeAutoScrollDelta(900f, 100f, 900f, 100f, 20f)
+        assertTrue("进入底部热区必须返回正向向下滚动量", slowDown > 0f)
+        assertTrue("越贴近底部边缘滚动越快", fastDown > slowDown)
+        assertEquals(20f, fastDown, 1e-3f)
+
+        val slowUp = computeEdgeAutoScrollDelta(180f, 100f, 900f, 100f, 20f)
+        val fastUp = computeEdgeAutoScrollDelta(100f, 100f, 900f, 100f, 20f)
+        assertTrue("进入顶部热区必须返回负向向上滚动量", slowUp < 0f)
+        assertTrue("越贴近顶部边缘向上滚动越快", fastUp < slowUp)
+        assertEquals(-20f, fastUp, 1e-3f)
+    }
+
+    @Test
+    fun streamSelectionSupportsMultiParagraphAndCrossChapterExtraction() {
+        val ch39 = StreamChapter(
+            chapter = 39,
+            title = "第40章 物资",
+            sentences = listOf("周晓晓眼神之中闪过失望。", "“怎么都是这些啊！”"),
+            paras = listOf(0..0, 1..1),
+        )
+        val ch40 = StreamChapter(
+            chapter = 40,
+            title = "第41章 分配物资",
+            sentences = listOf("陈野分到了两条华子。", "“陈野，你的烟抽完了来找我换！”"),
+            paras = listOf(0..0, 1..1),
+        )
+        val stream = listOf(ch39, ch40)
+        val start = StreamTextPos(39, 0, 3) // 从“眼神之中闪过失望。”开始
+        val end = StreamTextPos(40, 1, 6)   // 到下一章第 2 段““陈野，你的”结束
+
+        val ranges = streamSelectionRanges(start, end, stream)
+        assertEquals(setOf(39, 40), ranges.keys)
+        assertEquals(listOf(3 until 12), ranges[39]?.get(0))
+        assertEquals(listOf(0 until 10), ranges[39]?.get(1))
+        assertEquals(listOf(0 until 10), ranges[40]?.get(0))
+        assertEquals(listOf(0 until 6), ranges[40]?.get(1))
+
+        val forwardText = extractStreamSelectionText(start, end, stream)
+        val reversedText = extractStreamSelectionText(end, start, stream)
+        assertEquals("反向拖拽起点终点归一后文本必须完全一致", forwardText, reversedText)
+        assertEquals(
+            "眼神之中闪过失望。\n“怎么都是这些啊！”\n第41章 分配物资\n陈野分到了两条华子。\n“陈野，你的",
+            forwardText,
+        )
+    }
 }

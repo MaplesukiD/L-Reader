@@ -21,7 +21,7 @@ class LexiconAssetsTest {
 
     @Before
     fun injectTestLexicons() {
-        OnnxDialogScriptEngine.setSfxWordsForTest(readAssetFile("sfx_words.txt"))
+        SfxQuoteFilter.setSfxWordsForTest(readAssetFile("sfx_words.txt"))
         GenderScorer.setStrictTitlesForTest(
             female = readAssetFile("gender_titles_female.txt"),
             male = readAssetFile("gender_titles_male.txt"),
@@ -30,13 +30,13 @@ class LexiconAssetsTest {
 
     @After
     fun resetTestLexicons() {
-        OnnxDialogScriptEngine.setSfxWordsForTest(null)
+        SfxQuoteFilter.setSfxWordsForTest(null)
         GenderScorer.setStrictTitlesForTest(null, null)
     }
 
     @Test
     fun bundledLexiconAssetsLoadWithRuntimeGuards() {
-        val sfx = OnnxDialogScriptEngine.loadedSfxWords()
+        val sfx = SfxQuoteFilter.loadedSfxWords()
         val female = GenderScorer.runtimeFemaleTitles
         val male = GenderScorer.runtimeMaleTitles
 
@@ -58,20 +58,20 @@ class LexiconAssetsTest {
 
     @Test
     fun sfxThreeLayersReportDistinctLogReasonsWithoutSwallowingShortDialogue() {
-        assertEquals("sfx_punct", OnnxDialogScriptEngine.classifySfxOrPunctReason("", "……", ""))
+        assertEquals("sfx_punct", SfxQuoteFilter.classifySfxOrPunctReason("", "……", ""))
         for (quote in listOf("叮叮当当——", "咕咚咕咚！", "“噗噜噜……”")) {
-            assertEquals("jieba 核心词表命中应标 sfx_dict：$quote", "sfx_dict", OnnxDialogScriptEngine.classifySfxOrPunctReason("", quote, ""))
-            assertTrue(OnnxDialogScriptEngine.isPurePunctOrSfxQuote(quote))
+            assertEquals("jieba 核心词表命中应标 sfx_dict：$quote", "sfx_dict", SfxQuoteFilter.classifySfxOrPunctReason("", quote, ""))
+            assertTrue(SfxQuoteFilter.isPurePunctOrSfxQuote(quote))
         }
-        assertEquals("sfx_frame", OnnxDialogScriptEngine.classifySfxOrPunctReason("门口传来“", "滋啦", "”的响声。"))
+        assertEquals("sfx_frame", SfxQuoteFilter.classifySfxOrPunctReason("门口传来“", "滋啦", "”的响声。"))
         // 原有最小正则兜底仍保留：呼、呸等不在核心词表，应标 sfx_fallback
-        assertEquals("sfx_fallback", OnnxDialogScriptEngine.classifySfxOrPunctReason("", "呼——", ""))
-        assertEquals("sfx_fallback", OnnxDialogScriptEngine.classifySfxOrPunctReason("", "呸！", ""))
+        assertEquals("sfx_fallback", SfxQuoteFilter.classifySfxOrPunctReason("", "呼——", ""))
+        assertEquals("sfx_fallback", SfxQuoteFilter.classifySfxOrPunctReason("", "呸！", ""))
 
         for (shortLine in listOf("嗯", "嗯。", "好", "好。", "哦", "哦！")) {
-            assertFalse("真实短对白不得误杀：$shortLine", OnnxDialogScriptEngine.isPurePunctOrSfxQuote(shortLine))
+            assertFalse("真实短对白不得误杀：$shortLine", SfxQuoteFilter.isPurePunctOrSfxQuote(shortLine))
         }
-        assertFalse("夹在真实对白里的拟声词不得整句判旁白", OnnxDialogScriptEngine.isPurePunctOrSfxQuote("好，砰！"))
+        assertFalse("夹在真实对白里的拟声词不得整句判旁白", SfxQuoteFilter.isPurePunctOrSfxQuote("好，砰！"))
     }
 
     @Test

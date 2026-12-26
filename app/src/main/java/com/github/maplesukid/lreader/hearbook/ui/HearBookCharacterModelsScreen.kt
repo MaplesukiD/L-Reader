@@ -1,5 +1,6 @@
 package com.github.maplesukid.lreader.hearbook.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,13 +18,16 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +40,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.github.maplesukid.lreader.core.data.AppSettings
+import com.github.maplesukid.lreader.hearbook.audio.SpeakerV5ClusterDecoder
 import com.github.maplesukid.lreader.hearbook.session.HearBookViewModel
 import com.github.maplesukid.tts.local.DialogClassifierStorage
 import kotlinx.coroutines.Dispatchers
@@ -50,11 +56,14 @@ import java.util.Locale
 @Composable
 fun HearBookCharacterModelsScreen() {
     val context = LocalContext.current
+    val settings = remember(context) { AppSettings.get(context) }
     val vm: HearBookViewModel = viewModel()
     val scope = rememberCoroutineScope()
     val packSizeText = remember {
         String.format(Locale.ROOT, "%.1f MB", DialogClassifierStorage.TOTAL_PACK_BYTES / 1024.0 / 1024.0)
     }
+    val presetId by settings.speakerPreset.collectAsState()
+    val activePreset = SpeakerV5ClusterDecoder.Preset.fromId(presetId)
 
     var ready by remember { mutableStateOf(DialogClassifierStorage.isReady(context)) }
     var downloading by remember { mutableStateOf(false) }
@@ -160,6 +169,75 @@ fun HearBookCharacterModelsScreen() {
                                 Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (downloading) "下载中" else "下载")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "speaker_preset_card") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "多角色识别档位",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        if (ready) {
+                            "当前：${activePreset.label} · 切换后对后续新生成对白即时生效"
+                        } else {
+                            "下载角色识别模型后生效，可提前选择偏好档位"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                    )
+                    val presets = SpeakerV5ClusterDecoder.Preset.values()
+                    presets.forEachIndexed { idx, preset ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
+                        }
+                        val selected = preset == activePreset
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (!selected) {
+                                        settings.setSpeakerPreset(preset.id)
+                                        vm.onSpeakerPresetChanged(preset.id)
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = null,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = if (preset == SpeakerV5ClusterDecoder.Preset.DEFAULT) {
+                                        "${preset.label}（推荐）"
+                                    } else {
+                                        preset.label
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                                Text(
+                                    text = preset.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
                             }
                         }
                     }
