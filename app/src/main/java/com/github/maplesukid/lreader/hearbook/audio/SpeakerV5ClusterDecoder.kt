@@ -732,6 +732,7 @@ internal object SpeakerV5ClusterDecoder {
             val prob: Double,
             val marginOverDiag: Double,
             val lseScore: Double,
+            val maxLogit: Double,
             val clusterId: Int,
         )
 
@@ -1001,10 +1002,13 @@ internal object SpeakerV5ClusterDecoder {
                 val stats = ArrayList<CandidateClusterStat>(groups.size)
                 for ((cj, js) in groups) {
                     var prob = 0.0
+                    var maxLogit = Double.NEGATIVE_INFINITY
                     val logitList = ArrayList<Double>(js.size)
                     for (j in js) {
                         prob += ex[j]
-                        logitList.add(row[j])
+                        val v = row[j]
+                        if (v > maxLogit) maxLogit = v
+                        logitList.add(v)
                     }
                     val lse = logSumExp(logitList)
                     stats.add(
@@ -1012,6 +1016,7 @@ internal object SpeakerV5ClusterDecoder {
                             prob = prob,
                             marginOverDiag = lse - row[k],
                             lseScore = lse,
+                            maxLogit = maxLogit,
                             clusterId = cj,
                         )
                     )
@@ -1025,22 +1030,29 @@ internal object SpeakerV5ClusterDecoder {
                     it.prob >= config.corefTh.toDouble() && it.marginOverDiag >= config.corefMargin.toDouble()
                 } ?: continue
 
-                // comp_margin：只检验 Top-1 胜出幅度，不过线保持单簇，严禁退选 C2
-                val others = stats.filter { it.clusterId != c1.clusterId && it.prob > 0.0 }
-                val score2 = others.maxOfOrNull { it.lseScore }
+                // comp_margin：只检验 Top-1 胜出幅度，不过线保持单簇，严禁退选 C2。
+                // 防孤岛雪崩分裂：若对手簇 R 无任何显式锚点且其单句最高 logit 严格弱于 c1（仅是同人连段独白被切碎的残片），
+                // 不得将 R 视作“异人竞争者”卡死 c1；凡有显式锚点或单句最高 logit >= c1 的无锚点对手（真异人轮替）仍严格竞争。
+                val othersAll = stats.filter { it.clusterId != c1.clusterId && it.prob > 0.0 }
+                val compRivals = othersAll.filter { rival ->
+                    val rivalAnchored = clusters[rival.clusterId]?.anchors?.isNotEmpty() == true
+                    rivalAnchored || rival.maxLogit >= c1.maxLogit
+                }
+                val score2 = compRivals.maxOfOrNull { it.lseScore }
                 val compMargin = config.compMargin
                 if (compMargin != null && score2 != null) {
                     if (c1.lseScore - score2 < compMargin.toDouble()) continue
                 }
 
-                // Fix-5: 显式锚点句尝试回并到无锚点纯隐式簇
+                // Fix-5: 显式锚点句尝试回并到无锚点纯隐式簇（始终使用全量 othersAll 严格竞争）
                 if (accepted) {
                     val target = clusters[c1.clusterId]
                     if (target != null && target.anchors.isEmpty()) {
+                        val backScore2 = othersAll.maxOfOrNull { it.lseScore }
                         when (config.backAnchor) {
                             BackAnchorMode.OFF -> continue
                             BackAnchorMode.STRICT -> {
-                                val compOk = score2 == null || (c1.lseScore - score2) >= 1.5
+                                val compOk = backScore2 == null || (c1.lseScore - backScore2) >= 1.5
                                 if (!(c1.prob >= 0.70 && c1.marginOverDiag >= 2.5 && compOk)) continue
                             }
                         }

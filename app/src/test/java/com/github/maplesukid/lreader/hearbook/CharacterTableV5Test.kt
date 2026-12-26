@@ -634,6 +634,63 @@ class CharacterTableV5Test {
     }
 
     @Test
+    fun coldStartThreeBucketInterleaveEarlyStopAndGenderPriorityWork() {
+        // 1. 3 桶交错重排：前 9 条即均匀覆盖全书前/中/后三段，且任意长度均无丢漏
+        val seq30 = (0 until 30).toList()
+        val interleaved30 = GenderScorer.interleaveThreeBuckets(seq30)
+        assertEquals(30, interleaved30.size)
+        assertEquals(seq30.toSet(), interleaved30.toSet())
+        assertEquals(listOf(0, 10, 20, 1, 11, 21, 2, 12, 22), interleaved30.take(9))
+        for (len in listOf(0, 1, 2, 3, 5, 10, 29)) {
+            val src = (0 until len).toList()
+            val out = GenderScorer.interleaveThreeBuckets(src)
+            assertEquals("len=$len 交错后元素集合必须严格守恒", src, out.sorted())
+        }
+
+        // 2. 强共识安全早停边界：单边 10:0 高置信早停；含噪音/摇摆/低权重绝不早停
+        assertFalse("不足 10 条有效推理不得早停", GenderScorer.hasEarlyStopConsensus(9, 15.0f, 9.0f, 9, 0))
+        assertTrue("10:0 压倒性女声共识应安全早停", GenderScorer.hasEarlyStopConsensus(10, 15.0f, 8.5f, 10, 0))
+        assertTrue("0:10 压倒性男声共识应安全早停", GenderScorer.hasEarlyStopConsensus(10, -15.0f, 8.5f, 0, 10))
+        assertFalse("9:1 含反对票且未满 12 条不得早停", GenderScorer.hasEarlyStopConsensus(10, 14.0f, 8.5f, 9, 1))
+        assertFalse("11:1 净差比 0.833 < 0.85 不得早停", GenderScorer.hasEarlyStopConsensus(12, 14.0f, 9.0f, 11, 1))
+        assertTrue("13:1 净差比 0.857 >= 0.85 应安全早停", GenderScorer.hasEarlyStopConsensus(14, 16.0f, 10.5f, 13, 1))
+        assertFalse("8:6 摇摆角色绝不得早停", GenderScorer.hasEarlyStopConsensus(14, 4.0f, 10.0f, 8, 6))
+        assertFalse("有效权重 effSum < 8.0 绝不得早停", GenderScorer.hasEarlyStopConsensus(12, 15.0f, 6.0f, 12, 0))
+        assertFalse("绝对分值 |scoreSum| < 12.0 绝不得早停", GenderScorer.hasEarlyStopConsensus(12, 9.5f, 10.0f, 12, 0))
+
+        // 3. 冷启动扫描优先级：UNKNOWN 角色按本章出场顺序排最前，已有称谓性别（长腿少女/阿宝叔）排后面复核
+        val store = BookCharacterGenderStore()
+        val bid = "book-cold-start"
+        val chContent = "对于长腿少女的行为，褚澈嘴角抽搐。结果被娜娜喝了。陈野看呆了。阿宝叔站在旁边。周岚和周晓晓走了过来。"
+        store.recordNerChapterEntities(
+            bid,
+            0,
+            listOf("长腿少女", "褚澈", "娜娜", "陈野", "阿宝叔", "周岚", "周晓晓").mapIndexed { idx, nm ->
+                NerChunkTokenizer.BioSpan(nm, nm, idx * 4, idx * 4 + nm.length, 0.96f, nm.length)
+            },
+        )
+        assertTrue("自带女性称谓应判为已解析", store.hasResolvedGender(bid, "长腿少女"))
+        assertTrue("自带男性称谓应判为已解析", store.hasResolvedGender(bid, "阿宝叔"))
+        assertFalse("无称谓未知角色应判为未解析", store.hasResolvedGender(bid, "娜娜"))
+        assertFalse("无称谓未知角色应判为未解析", store.hasResolvedGender(bid, "褚澈"))
+
+        val ordered = store.untargetedConfirmedSpeakers(bid, limit = 15)
+            .sortedWith(
+                compareBy<String> { store.hasResolvedGender(bid, it) }
+                    .thenBy { nm -> chContent.indexOf(nm).let { p -> if (p >= 0) p else Int.MAX_VALUE } }
+            )
+        assertEquals(listOf("褚澈", "娜娜", "陈野", "周岚", "周晓晓", "长腿少女", "阿宝叔"), ordered)
+
+        // 娜娜一旦完成性别写入，hasResolvedGender 立刻翻 true
+        store.replaceGenderEvidence(
+            bid,
+            "娜娜",
+            List(10) { GenderScorer.EvidenceDelta(false, 1.5f, 0.85f, 0.05f, 0.05f, 0.90f) },
+        )
+        assertTrue(store.hasResolvedGender(bid, "娜娜"))
+    }
+
+    @Test
     fun ttsModelNamesUseDashSeparatorWithoutParentheses() {
         assertTrue(TtsModels.all.isNotEmpty())
         for (m in TtsModels.all) {

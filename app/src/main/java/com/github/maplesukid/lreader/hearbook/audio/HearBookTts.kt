@@ -444,10 +444,15 @@ class HearBookTts(context: Context) {
     internal fun untargetedConfirmedSpeakers(bookId: String, limit: Int = 15): List<String> =
         characterStore.untargetedConfirmedSpeakers(bookId, limit)
 
+    internal fun hasResolvedCharacterGender(bookId: String, name: String): Boolean =
+        characterStore.hasResolvedGender(bookId, name)
+
     /**
      * 单遍/两遍流式全书 3 桶定向性别采样（供后台调度使用，不将整本小说一次性读进内存）。
      * - 仅遍历章节一遍，所有说话人共享同一次磁盘读取；
-     * - 对样本数 >=5 且成功率不足一半的角色保留旧证据不替换，防止模型抖动/ teardown 污染角色表。
+     * - 采用前/中/后 3 桶交错推理 + 压倒性单边共识安全早停（[GenderScorer.hasEarlyStopConsensus]），
+     *   每完成 1 名角色立即写入角色表并刷新剧本缓存（`<1ms` 复用窗口 logits），消除冷启动整批阻塞；
+     * - 对尝试样本数 >=5 且成功率不足一半的角色保留旧证据不替换，防止模型抖动/teardown 污染角色表。
      */
     internal suspend fun targetedScanSpeakersStreaming(
         bookId: String,
@@ -458,6 +463,7 @@ class HearBookTts(context: Context) {
         shouldPause: () -> Boolean = { false },
         readChapterBatch: (suspend (List<Int>) -> Map<Int, String>)? = null,
         externalBusy: (() -> Boolean)? = null,
+        intraOpThreads: Int = OnnxGenderClassifier.DEFAULT_INTRA_OP_THREADS,
     ): Int {
         val names = speakerNames.filter { it.isNotBlank() }.distinct()
         if (bookId.isBlank() || names.isEmpty() || chapterCount <= 0 || !DialogClassifierStorage.isReady(appContext)) return 0
@@ -480,6 +486,7 @@ class HearBookTts(context: Context) {
             context = appContext,
             onInfo = { info -> HearBookLog.info("性别", info) },
             onError = { err -> HearBookLog.error("性别", err) },
+            intraOpThreads = intraOpThreads,
         )
         var scannedSpeakers = 0
         var emptyMarkedSpeakers = 0
@@ -487,40 +494,66 @@ class HearBookTts(context: Context) {
         try {
             for (name in names) {
                 if (shouldPause()) break
-                val samples = sampledBySpeaker[name].orEmpty()
-                if (samples.isEmpty()) {
+                val rawSamples = sampledBySpeaker[name].orEmpty()
+                if (rawSamples.isEmpty()) {
                     characterStore.markTargetedGenderScanned(bookId, name)
                     emptyMarkedSpeakers++
                     continue
                 }
+                val samples = GenderScorer.interleaveThreeBuckets(rawSamples)
                 val deltas = ArrayList<GenderScorer.EvidenceDelta>(samples.size)
+                var attempted = 0
+                var validCount = 0
+                var scoreSum = 0f
+                var effSum = 0f
+                var femaleVotes = 0
+                var maleVotes = 0
                 var aborted = false
                 for (m in samples) {
                     if (!awaitForegroundIdle(shouldPause, externalBusy)) {
                         aborted = true
                         break
                     }
+                    if (intraOpThreads == 1 && isSynthesizing) {
+                        delay(12L)
+                        if (shouldPause()) {
+                            aborted = true
+                            break
+                        }
+                    }
+                    attempted++
                     val gEnc = GenderScorer.encodeMention(wp, m.prevCtx, m.target, m.nextCtx)
                     val gLogits = genderClf.predictGenderLogits(
                         inputIds = gEnc.inputIds,
                         attentionMask = gEnc.attentionMask,
                         markerPositions = gEnc.markerPositions,
                     ) ?: continue
-                    deltas.add(GenderScorer.scoreLogits(gLogits))
+                    val delta = GenderScorer.scoreLogits(gLogits)
+                    deltas.add(delta)
+                    if (!delta.skipped) {
+                        validCount++
+                        scoreSum += delta.scoreDelta
+                        effSum += delta.effWeight
+                        if (delta.scoreDelta > 0f) femaleVotes++
+                        else if (delta.scoreDelta < 0f) maleVotes++
+                        if (GenderScorer.hasEarlyStopConsensus(validCount, scoreSum, effSum, femaleVotes, maleVotes)) {
+                            break
+                        }
+                    }
                 }
                 if (aborted) break
-                val minRequired = if (samples.size >= 5) (samples.size + 1) / 2 else 1
+                val minRequired = if (attempted >= 5) (attempted + 1) / 2 else 1
                 if (deltas.size < minRequired) {
-                    HearBookLog.info("角色", "定向全书采样跳过：$name（成功 ${deltas.size}/${samples.size}，低于最小可靠阈值 $minRequired，保留旧证据）")
+                    HearBookLog.info("角色", "定向全书采样跳过：$name（成功 ${deltas.size}/$attempted，低于最小可靠阈值 $minRequired，保留旧证据）")
                     continue
                 }
-                // A1-Clean-Drop 对齐口径 prior_weight = 0.0，不再累加 priorDeltaSum
+                // A1-Clean-Drop 对齐口径 prior_weight = 0.0，不再累加 priorDeltaSum；每完成 1 人立即刷新剧本缓存
                 characterStore.replaceGenderEvidence(bookId, name, deltas, priorDeltaSum = 0f)
+                invalidateBookScriptCache(bookId)
                 touched.add(name)
                 scannedSpeakers++
             }
             if (scannedSpeakers > 0) {
-                invalidateBookScriptCache(bookId)
                 val summary = characterStore.formatEvidenceSummary(bookId, touched, limit = scannedSpeakers)
                 val emptyNote = if (emptyMarkedSpeakers > 0) "，无样本已跳过 $emptyMarkedSpeakers 人" else ""
                 HearBookLog.info("角色", "定向全书流式采样完成：+$scannedSpeakers 人（每角色最多 $sampleCount 句$emptyNote）；$summary")
@@ -560,6 +593,7 @@ class HearBookTts(context: Context) {
         shouldPause: () -> Boolean = { false },
         runGenderPass: Boolean = true,
         externalBusy: (() -> Boolean)? = null,
+        intraOpThreads: Int = OnnxNerClassifier.DEFAULT_INTRA_OP_THREADS,
     ): Int {
         if (bookId.isBlank() || chapters.isEmpty() || !DialogClassifierStorage.isReady(appContext)) return 0
         if (!awaitForegroundIdle(shouldPause, externalBusy)) return 0
@@ -570,12 +604,14 @@ class HearBookTts(context: Context) {
             context = appContext,
             onInfo = { info -> HearBookLog.info("NER", info) },
             onError = { err -> HearBookLog.error("NER", err) },
+            intraOpThreads = intraOpThreads,
         )
         val genderClf = if (runGenderPass) {
             OnnxGenderClassifier(
                 context = appContext,
                 onInfo = { info -> HearBookLog.info("性别", info) },
                 onError = { err -> HearBookLog.error("性别", err) },
+                intraOpThreads = intraOpThreads,
             )
         } else null
         var scanned = 0

@@ -912,6 +912,89 @@ class SpeakerV54AcceptanceTest {
             assertEquals(2, clearRes.clusters.size)
             assertEquals(DialogRole.FEMALE, clearRes.quotes.getValue(2).predVoice)
         }
+
+        // 7.7 compMargin 防孤岛雪崩分裂回归（复现真实 xlgl_ch126 Q23 / Ch42 Q12 + 反向异人安全守卫 dfdg_ch045 Q18）
+        run {
+            val resolver = SceneTableSpanResolver(
+                characterGenders = mapOf("铁狮" to CharacterGender.MALE, "周晓晓" to CharacterGender.FEMALE),
+            )
+            // 场景 C1（xlgl_ch126 Q23 真例）：q0 为无锚点残留孤岛，q1/q2 为显式“铁狮”同簇，
+            // q3 对铁狮簇单句最高 logit(2.68) 严格高于无锚点孤岛 q0(2.44)，虽 LSE 差 0.85 < 1.20，
+            // 但弱无锚点孤岛不得卡死有锚点主簇，q3 必须顺利并入“铁狮”男声簇！
+            val qTextsC1 = mapOf(0 to "家里人多。", 1 to "后来我爸生病了。", 2 to "很多人都得了这病。", 3 to "矿上给了一笔钱。")
+            val winC1 = WindowPredictionInput(
+                windowIndex = 0,
+                start = 0,
+                end = 4,
+                actualOverlap = 0,
+                quoteQIdx = intArrayOf(0, 1, 2, 3),
+                quotes = listOf(
+                    RawQuotePrediction(0, 0.01f, false, null, -1, -1, Float.NEGATIVE_INFINITY),
+                    RawQuotePrediction(1, 0.01f, false, "铁狮", 0, 2, 12.0f),
+                    RawQuotePrediction(2, 0.01f, false, "铁狮", 10, 12, 12.0f),
+                    RawQuotePrediction(3, 0.01f, false, null, -1, -1, Float.NEGATIVE_INFINITY),
+                ),
+                corefLogits = arrayOf(
+                    floatArrayOf(2.0f, -1e4f, -1e4f, -1e4f),
+                    floatArrayOf(-5.0f, 2.0f, -1e4f, -1e4f),
+                    floatArrayOf(-5.0f, 3.0f, 0.0f, -1e4f),
+                    floatArrayOf(2.44f, 2.68f, 2.51f, 0.0f),
+                ),
+            )
+            val resC1 = SpeakerV5ClusterDecoder.decodeScene(qTextsC1, "", listOf(winC1), resolver, Config.STRICT_93)
+            assertEquals("弱无锚点孤岛不得卡死显式铁狮簇", resC1.quotes.getValue(1).clusterId, resC1.quotes.getValue(3).clusterId)
+            assertEquals(DialogRole.MALE, resC1.quotes.getValue(3).predVoice)
+
+            // 场景 C2（反向安全守卫，复现 dfdg_ch045 Q18）：q0/q1 为“周晓晓”(FEMALE)，q2 为无锚点真异人（男），
+            // q3 对无锚点异人 q2 的单句最高 logit(4.32) >= 周晓晓簇最高单句 logit(4.31)，
+            // 说明模型真心怀疑 q3 是无锚点异人说的话，compMargin 必须严格拦截防播错男女声！
+            val qTextsC2 = mapOf(0 to "怎么老往那边看。", 1 to "你说吧。", 2 to "我有些遗憾。", 3 to "怎么不会禁言术呢。")
+            val winC2 = WindowPredictionInput(
+                windowIndex = 0,
+                start = 0,
+                end = 4,
+                actualOverlap = 0,
+                quoteQIdx = intArrayOf(0, 1, 2, 3),
+                quotes = listOf(
+                    RawQuotePrediction(0, 0.01f, false, "周晓晓", 0, 3, 12.0f),
+                    RawQuotePrediction(1, 0.01f, false, "周晓晓", 10, 13, 12.0f),
+                    RawQuotePrediction(2, 0.01f, false, null, -1, -1, Float.NEGATIVE_INFINITY),
+                    RawQuotePrediction(3, 0.01f, false, null, -1, -1, Float.NEGATIVE_INFINITY),
+                ),
+                corefLogits = arrayOf(
+                    floatArrayOf(2.0f, -1e4f, -1e4f, -1e4f),
+                    floatArrayOf(3.0f, 0.0f, -1e4f, -1e4f),
+                    floatArrayOf(-5.0f, -5.0f, 2.0f, -1e4f),
+                    floatArrayOf(4.31f, 4.08f, 4.32f, 0.0f),
+                ),
+            )
+            val resC2 = SpeakerV5ClusterDecoder.decodeScene(qTextsC2, "", listOf(winC2), resolver, Config.STRICT_93)
+            assertEquals("无锚点异人单句 logit >= c1 时 compMargin 必须严格拦截防错播女声", 3, resC2.clusters.size)
+            assertEquals(DialogRole.NARRATION, resC2.quotes.getValue(3).predVoice)
+
+            // 场景 C3（Ch42 Q10/Q11/Q12 连段独白）：两个无锚点孤岛 q0/q1 存在时，q2(3.64 vs 3.46) 不再被弱孤岛 q1 互卡裂成 3 簇
+            val qTextsC3 = mapOf(0 to "算了，物资分了吧。", 1 to "铁狮还没醒。", 2 to "就由老李代替。")
+            val winC3 = WindowPredictionInput(
+                windowIndex = 0,
+                start = 0,
+                end = 3,
+                actualOverlap = 0,
+                quoteQIdx = intArrayOf(0, 1, 2),
+                quotes = listOf(
+                    RawQuotePrediction(0, 0.01f, false, null, -1, -1, Float.NEGATIVE_INFINITY),
+                    RawQuotePrediction(1, 0.01f, false, null, -1, -1, Float.NEGATIVE_INFINITY),
+                    RawQuotePrediction(2, 0.01f, false, null, -1, -1, Float.NEGATIVE_INFINITY),
+                ),
+                corefLogits = arrayOf(
+                    floatArrayOf(2.0f, -1e4f, -1e4f),
+                    floatArrayOf(-5.0f, 2.0f, -1e4f),
+                    floatArrayOf(3.64f, 3.46f, 0.0f),
+                ),
+            )
+            val resC3 = SpeakerV5ClusterDecoder.decodeScene(qTextsC3, "", listOf(winC3), resolver, Config.STRICT_93)
+            assertEquals("连段无锚点独白 q2 应并入主簇 q0 而非雪崩分裂", resC3.quotes.getValue(0).clusterId, resC3.quotes.getValue(2).clusterId)
+            assertEquals(2, resC3.clusters.size)
+        }
     }
 
     // -------------------------------------------------------------------------

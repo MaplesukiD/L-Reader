@@ -1426,6 +1426,16 @@ internal class BookCharacterGenderStore {
     }
 
     /**
+     * 该角色当前是否已有明确解析性别（含手动项、模型/规则已决性别或称谓直判，如“长腿少女”“阿宝叔”），
+     * 供冷启动定向性别采样把尚未确定性别的角色排在最前、避免被已知称谓角色堵住首章对白。
+     */
+    internal fun hasResolvedGender(bookId: String, rawName: String): Boolean {
+        val name = sanitizeName(rawName)
+        if (bookId.isBlank() || name.isEmpty()) return false
+        return lookupRole(bookId, name) != null || directTitleRole(name) != null
+    }
+
+    /**
      * 安全解析 Stage 1 抽出的说话人 Span，并返回诚实三态结果、规范名与判定来源供日志和状态机使用：
      * - 严禁 `span in key` 子串查表（杜绝 `青舟` 误命中 `青舟大姐`）；
      * - 经确定性别名映射后查表；未确认角色诚实返回 `role = null, source = "unknown"`（播放期统一退回旁白）。

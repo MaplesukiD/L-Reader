@@ -43,6 +43,16 @@ internal object GenderScorer {
     const val T_DECIDE = 0.2f
     private const val EPS = 1e-6
 
+    // 全书 3 桶定向采样强共识早停阈值（须已交错覆盖前/中/后 3 桶）：
+    // - 零反对票：至少 10 条有效高置信推理、effSum >= 8.0、|scoreSum| >= 12.0；
+    // - 极少噪音票：至少 12 条有效高置信推理且净差比 |F-M|/(F+M) >= 0.85（≈92.5%+ 单边压倒性共识）；
+    // - 摇摆/低证据角色绝不触发早停，跑满全部采样样本保证精度。
+    internal const val EARLY_STOP_MIN_VALID = 10
+    internal const val EARLY_STOP_MIN_VALID_WITH_NOISE = 12
+    internal const val EARLY_STOP_MIN_EFF = 8.0f
+    internal const val EARLY_STOP_MIN_ABS_SCORE = 12.0f
+    internal const val EARLY_STOP_MIN_NET_MARGIN = 0.85f
+
     /** Round 2 扩展的显式称谓/自称先验词表（用于模型给出 UNKNOWN 时的保守兜底救援） */
     val FEMALE_PRIOR: List<String> = listOf(
         "姑娘", "小姐", "夫人", "娘子", "仙子", "郡主", "公主", "女侠", "师姐", "师妹",
@@ -554,6 +564,48 @@ internal object GenderScorer {
             result[name] = outBySpeaker[name]!!.sortedBy { it.first }.map { it.second }
         }
         return result
+    }
+
+    /**
+     * 将按全书位置升序排列的样本划分为前/中/后 3 段并轮转交错重排，
+     * 使前 9–12 次推理即已均匀覆盖全书前、中、后 3 桶，配合 [hasEarlyStopConsensus] 在压倒性单边共识下安全早停。
+     */
+    internal fun <T> interleaveThreeBuckets(items: List<T>): List<T> {
+        val n = items.size
+        if (n <= 3) return items
+        val b0End = (n + 2) / 3
+        val b1End = b0End + (n + 1) / 3
+        val b0 = items.subList(0, b0End)
+        val b1 = items.subList(b0End, b1End)
+        val b2 = items.subList(b1End, n)
+        val maxLen = maxOf(b0.size, maxOf(b1.size, b2.size))
+        val out = ArrayList<T>(n)
+        for (i in 0 until maxLen) {
+            if (i < b0.size) out.add(b0[i])
+            if (i < b1.size) out.add(b1[i])
+            if (i < b2.size) out.add(b2[i])
+        }
+        return out
+    }
+
+    /**
+     * 判断经 3 桶交错推理后的累积证据是否已达成压倒性单边共识，可安全早停省去剩余重复推理。
+     */
+    internal fun hasEarlyStopConsensus(
+        validCount: Int,
+        scoreSum: Float,
+        effSum: Float,
+        femaleVotes: Int,
+        maleVotes: Int,
+    ): Boolean {
+        if (validCount < EARLY_STOP_MIN_VALID) return false
+        if (effSum < EARLY_STOP_MIN_EFF || abs(scoreSum) < EARLY_STOP_MIN_ABS_SCORE) return false
+        val totalVotes = femaleVotes + maleVotes
+        if (totalVotes < EARLY_STOP_MIN_VALID) return false
+        if (minOf(femaleVotes, maleVotes) == 0) return true
+        if (validCount < EARLY_STOP_MIN_VALID_WITH_NOISE) return false
+        val netMargin = abs(femaleVotes - maleVotes).toFloat() / totalVotes.toFloat()
+        return netMargin >= EARLY_STOP_MIN_NET_MARGIN
     }
 
     /** 按聚合后的 scoreSum / effSum 给出三态结果 */

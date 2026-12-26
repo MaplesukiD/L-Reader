@@ -316,8 +316,17 @@ class GenerationScheduler(
                     if (shouldPauseScan()) pausedOrFailed = true
 
                     if (!pausedOrFailed) {
+                        // 阶段 A 优先扫本章尚未确定性别（UNKNOWN）的角色并按本章首次出场顺序排最前，
+                        // 已自带性别称谓（如“长腿少女”“阿宝叔”）排在后面复核，避免开篇真角色被堵死成旁白。
                         val curSpeakers = t.untargetedConfirmedSpeakers(bid, limit = 15)
                             .filter { curContent.isEmpty() || it in curContent }
+                            .sortedWith(
+                                compareBy<String> { t.hasResolvedCharacterGender(bid, it) }
+                                    .thenBy { name ->
+                                        if (curContent.isEmpty()) 0
+                                        else curContent.indexOf(name).let { pos -> if (pos >= 0) pos else Int.MAX_VALUE }
+                                    }
+                            )
                         if (curSpeakers.isNotEmpty()) {
                             runCatching {
                                 val scannedCnt = t.targetedScanSpeakersStreaming(
@@ -329,6 +338,7 @@ class GenerationScheduler(
                                     shouldPause = shouldPauseScan,
                                     readChapterBatch = readBatch,
                                     externalBusy = { deps.isForegroundWaiting },
+                                    intraOpThreads = 1,
                                 )
                                 if (scannedCnt > 0) dirty = true
                             }.onFailure {
@@ -343,7 +353,7 @@ class GenerationScheduler(
                     }
                     if (shouldPauseScan()) pausedOrFailed = true
 
-                    // 阶段 B（邻章预热）：批量读取 ch+1 / ch-1 跑 NER-only，释放 NER 后补齐剩余未定向角色（优先下一章出场）
+                    // 阶段 B（邻章预热）：批量读取 ch+1 / ch-1 跑单线程 NER-only，释放 NER 后补齐剩余未定向角色
                     var nextContent = ""
                     if (!pausedOrFailed) {
                         val adjIndices = ArrayList<Int>(2)
@@ -369,6 +379,7 @@ class GenerationScheduler(
                                         shouldPause = shouldPauseScan,
                                         runGenderPass = false,
                                         externalBusy = { deps.isForegroundWaiting },
+                                        intraOpThreads = 1,
                                     )
                                     if (n > 0) dirty = true
                                 }.onFailure {
@@ -382,13 +393,16 @@ class GenerationScheduler(
 
                     val rawSpeakers = if (!pausedOrFailed) t.untargetedConfirmedSpeakers(bid, limit = 15) else emptyList()
                     val todoSpeakers = if (rawSpeakers.size > 1) {
-                        rawSpeakers.sortedByDescending { name ->
-                            when {
-                                curContent.isNotEmpty() && name in curContent -> 2
-                                nextContent.isNotEmpty() && name in nextContent -> 1
-                                else -> 0
-                            }
-                        }
+                        rawSpeakers.sortedWith(
+                            compareBy<String> { t.hasResolvedCharacterGender(bid, it) }
+                                .thenByDescending { name ->
+                                    when {
+                                        curContent.isNotEmpty() && name in curContent -> 2
+                                        nextContent.isNotEmpty() && name in nextContent -> 1
+                                        else -> 0
+                                    }
+                                }
+                        )
                     } else rawSpeakers
                     if (todoSpeakers.isNotEmpty()) {
                         runCatching {
@@ -401,6 +415,7 @@ class GenerationScheduler(
                                 shouldPause = shouldPauseScan,
                                 readChapterBatch = readBatch,
                                 externalBusy = { deps.isForegroundWaiting },
+                                intraOpThreads = 1,
                             )
                             if (scannedCnt > 0) dirty = true
                         }.onFailure {
