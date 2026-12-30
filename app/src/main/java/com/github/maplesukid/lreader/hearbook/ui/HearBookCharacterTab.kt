@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.github.maplesukid.lreader.hearbook.audio.BookCharacterEntry
 import com.github.maplesukid.lreader.hearbook.audio.CharacterGender
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
+import com.github.maplesukid.tts.local.TtsModels
 
 private enum class CharacterFilter { ALL, UNKNOWN, FEMALE, MALE, MANUAL }
 
@@ -76,20 +77,38 @@ internal fun BookCharacterTab(
     onPauseFullScan: () -> Unit = {},
     onMergeAlias: (alias: String, targetCanonical: String) -> Unit = { _, _ -> },
     onSplitAlias: (alias: String) -> Unit = {},
+    availableVoices: List<Pair<String, String>> = emptyList(),
+    onSetVoice: (name: String, modelId: String?) -> Unit = { _, _ -> },
+    onRemoveBatch: ((names: List<String>) -> Unit)? = null,
+    regenerateChapterIndex: Int? = null,
+    onRegenerateChapter: () -> Unit = {},
+    onDismissRegenerate: () -> Unit = {},
 ) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(CharacterFilter.ALL) }
+    var showMinor by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showCleanMinorDialog by remember { mutableStateOf(false) }
     var mergingEntry by remember { mutableStateOf<BookCharacterEntry?>(null) }
 
-    val unknownCount = remember(characters) { characters.count { it.gender == CharacterGender.UNKNOWN } }
-    val femaleCount = remember(characters) { characters.count { it.gender == CharacterGender.FEMALE } }
-    val maleCount = remember(characters) { characters.count { it.gender == CharacterGender.MALE } }
-    val manualCount = remember(characters) { characters.count { it.isManual } }
+    val minorEntries = remember(characters) { characters.filter { it.isMinor } }
+    val coreEntries = remember(characters) { characters.filterNot { it.isMinor } }
+    val hasMinor = minorEntries.isNotEmpty()
+    // 有核心角色且未展开次要项时，默认只展示核心角色，屏蔽未开口路人/泛称噪音
+    val activePool = remember(characters, coreEntries, showMinor) {
+        if (hasMinor && !showMinor && coreEntries.isNotEmpty()) coreEntries else characters
+    }
+
+    val unknownCount = remember(activePool) { activePool.count { it.gender == CharacterGender.UNKNOWN } }
+    val femaleCount = remember(activePool) { activePool.count { it.gender == CharacterGender.FEMALE } }
+    val maleCount = remember(activePool) { activePool.count { it.gender == CharacterGender.MALE } }
+    val manualCount = remember(activePool) { activePool.count { it.isManual } }
 
     val trimmed = query.trim()
-    val filtered = remember(characters, filter, trimmed) {
-        val base = characters.filter { entry ->
+    val filtered = remember(characters, activePool, filter, trimmed) {
+        // 搜索框输入关键字时跨全表检索（含折叠的次要条目），防止搜不到
+        val sourceList = if (trimmed.isNotEmpty()) characters else activePool
+        val base = sourceList.filter { entry ->
             val matchFilter = when (filter) {
                 CharacterFilter.ALL -> true
                 CharacterFilter.UNKNOWN -> entry.gender == CharacterGender.UNKNOWN
@@ -104,7 +123,12 @@ internal fun BookCharacterTab(
         }
         // 「待确认」页签按发言频次降序置顶，方便用户花 10–30 秒优先点完高频主角
         if (filter == CharacterFilter.UNKNOWN) {
-            base.sortedWith(compareByDescending<BookCharacterEntry> { it.speakerCount }.thenBy { it.name })
+            base.sortedWith(
+                compareBy<BookCharacterEntry> { it.isMinor }
+                    .thenByDescending { it.speakerCount }
+                    .thenByDescending { it.mentionCount }
+                    .thenBy { it.name }
+            )
         } else {
             base
         }
@@ -120,7 +144,7 @@ internal fun BookCharacterTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "更正仅对新生成音频生效 · 手动优先",
+                "点击角色可管别名与专属音色 · 手动优先",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -150,6 +174,52 @@ internal fun BookCharacterTab(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
+        if (regenerateChapterIndex != null && regenerateChapterIndex >= 0) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "角色表已更新 · 重合成第 ${regenerateChapterIndex + 1} 章？",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "立即刷新",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onRegenerateChapter)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        "稍后",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onDismissRegenerate)
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -238,7 +308,7 @@ internal fun BookCharacterTab(
                 FilterChip(
                     selected = filter == CharacterFilter.ALL,
                     onClick = { filter = CharacterFilter.ALL },
-                    label = { Text("全部 ${characters.size}") },
+                    label = { Text(if (hasMinor && !showMinor && coreEntries.isNotEmpty()) "核心 ${activePool.size}" else "全部 ${activePool.size}") },
                 )
                 if (unknownCount > 0 || filter == CharacterFilter.UNKNOWN) {
                     FilterChip(
@@ -262,6 +332,20 @@ internal fun BookCharacterTab(
                         selected = filter == CharacterFilter.MANUAL,
                         onClick = { filter = CharacterFilter.MANUAL },
                         label = { Text("已更正 $manualCount") },
+                    )
+                }
+                if (hasMinor && coreEntries.isNotEmpty()) {
+                    FilterChip(
+                        selected = showMinor,
+                        onClick = { showMinor = !showMinor },
+                        label = { Text(if (showMinor) "隐藏次要 ${minorEntries.size}" else "次要 ${minorEntries.size}") },
+                    )
+                }
+                if (hasMinor && onRemoveBatch != null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { showCleanMinorDialog = true },
+                        label = { Text("清理次要") },
                     )
                 }
             }
@@ -350,14 +434,95 @@ internal fun BookCharacterTab(
             },
         )
     }
+    if (showCleanMinorDialog && onRemoveBatch != null) {
+        val namesToClean = minorEntries.map { it.name }
+        AlertDialog(
+            onDismissRequest = { showCleanMinorDialog = false },
+            title = { Text("一键清理次要条目") },
+            text = {
+                val preview = namesToClean.take(8).joinToString("、") +
+                    if (namesToClean.size > 8) " 等 ${namesToClean.size} 项" else ""
+                Text(
+                    "将屏蔽 ${namesToClean.size} 条未开口的次要泛称或单次路人（$preview），屏蔽后不再自动扫出，随时可点右上角「添加」恢复。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = namesToClean.isNotEmpty(),
+                    onClick = {
+                        showCleanMinorDialog = false
+                        showMinor = false
+                        onRemoveBatch(namesToClean)
+                    },
+                ) { Text("确认清理") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleanMinorDialog = false }) { Text("取消") }
+            },
+        )
+    }
     mergingEntry?.let { cur ->
         var targetName by remember(cur.name) { mutableStateOf("") }
         val cleanTarget = targetName.trim()
+        val quickTargets = remember(cur.name, characters) {
+            characters.asSequence()
+                .filter { it.name != cur.name && !it.isMinor }
+                .filter {
+                    cur.gender == CharacterGender.UNKNOWN ||
+                        it.gender == CharacterGender.UNKNOWN ||
+                        cur.gender == it.gender
+                }
+                .sortedWith(
+                    compareByDescending<BookCharacterEntry> { cand ->
+                        cand.name.any { ch -> ch in cur.name }
+                    }.thenByDescending { it.speakerCount * 4 + it.mentionCount }
+                        .thenBy { it.name }
+                )
+                .take(5)
+                .map { it.name }
+                .toList()
+        }
         AlertDialog(
             onDismissRequest = { mergingEntry = null },
-            title = { Text("管理别名 · ${cur.name}") },
+            title = { Text("管理别名与音色 · ${cur.name}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (availableVoices.isNotEmpty()) {
+                        Text(
+                            "专属离线音色（未指定则跟随默认男/女声）：",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FilterChip(
+                                selected = cur.voiceModelId == null,
+                                onClick = {
+                                    if (cur.voiceModelId != null) {
+                                        onSetVoice(cur.name, null)
+                                        mergingEntry = cur.copy(voiceModelId = null)
+                                    }
+                                },
+                                label = { Text("跟随默认") },
+                            )
+                            availableVoices.forEach { (modelId, label) ->
+                                FilterChip(
+                                    selected = cur.voiceModelId == modelId,
+                                    onClick = {
+                                        val next = if (cur.voiceModelId == modelId) null else modelId
+                                        onSetVoice(cur.name, next)
+                                        mergingEntry = cur.copy(voiceModelId = next)
+                                    },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
                     if (cur.aliases.isNotEmpty()) {
                         Text(
                             "当前已归并别名（点击拆分）：",
@@ -378,6 +543,28 @@ internal fun BookCharacterTab(
                                         mergingEntry = null
                                     },
                                     label = { Text("$alias ×") },
+                                )
+                            }
+                        }
+                    }
+                    if (quickTargets.isNotEmpty()) {
+                        Text(
+                            "快捷选择并入主名：",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            quickTargets.forEach { cand ->
+                                FilterChip(
+                                    selected = cleanTarget == cand,
+                                    onClick = { targetName = cand },
+                                    label = { Text(cand) },
+                                    modifier = Modifier.semantics { contentDescription = "快捷并入$cand" },
                                 )
                             }
                         }
@@ -447,23 +634,29 @@ private fun CharacterGenderRow(
                 }
             }
             Spacer(Modifier.height(2.dp))
-            val subtitle = when {
+            val baseSubtitle = when {
                 entry.isManual && entry.hasAutoVotes -> "已手动指定"
                 entry.isManual -> "已手动添加"
                 entry.hasConflict ->
                     if (entry.speakerCount > 0) "证据冲突 · 待确认 · 发言 ${entry.speakerCount} 次"
+                    else if (entry.mentionCount > 0) "证据冲突 · 待确认 · 提及 ${entry.mentionCount} 次"
                     else "证据冲突 · 待确认"
                 entry.gender == CharacterGender.UNKNOWN ->
                     if (entry.speakerCount > 0) "待确认 · 暂用旁白 · 发言 ${entry.speakerCount} 次"
+                    else if (entry.mentionCount > 0) "待确认 · 暂用旁白 · 提及 ${entry.mentionCount} 次"
                     else "待确认 · 暂用旁白"
                 entry.speakerCount > 0 -> "发言 ${entry.speakerCount} 次"
+                entry.mentionCount > 0 -> "提及 ${entry.mentionCount} 次"
                 else -> "自动判定"
             }
+            val minorSuffix = if (entry.isMinor) "$baseSubtitle · 次要" else baseSubtitle
+            val voicePrefix = entry.voiceModelId?.let { "专属：${TtsModels.shortName(it)}" }
+            val subtitle = if (voicePrefix != null) "$voicePrefix · $minorSuffix" else minorSuffix
             Text(
                 subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = when {
-                    entry.isManual -> MaterialTheme.colorScheme.primary
+                    entry.isManual || entry.voiceModelId != null -> MaterialTheme.colorScheme.primary
                     entry.hasConflict || entry.gender == CharacterGender.UNKNOWN -> MaterialTheme.colorScheme.tertiary
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },

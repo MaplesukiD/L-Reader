@@ -3,7 +3,7 @@
 > 用途：记录**已经讨论但尚未实施**的改动，避免口头约定丢失。
 > 每完成一项，把 `[ ]` 改成 `[x]` 并注明提交时间。
 
-最后更新：2026-11-27
+最后更新：2026-12-29
 
 ---
 
@@ -35,26 +35,15 @@
 
 ---
 
-### [ ] 2. 翻页动画：真正的仿真（卷页）
+### [x] 2. 翻页动画：真正的仿真（卷页） —— **已完成**
 
-当前 `仿真` 已按需求删除，翻页方式只剩：滚动 / 覆盖 / 平移 / 无动画。
-若要恢复，需实现：
-
-- 页面渲染到 `GraphicsLayer` → `toImageBitmap()` 抓图（**只在拖动开始时抓一次**，不要每帧）
-- `Canvas.drawIntoCanvas { nativeCanvas.drawBitmapMesh(bitmap, 20, 10, verts, ...) }`
-- 折线两侧画 `LinearGradient` 阴影
-- 放弃 `HorizontalPager` 的手势，自绘
-
-工作量约 350–500 行，且必须真机调手感。
+已通过 `SimulationPageCurl.kt` 与 `HearBookPagedReader.kt` 落地起点/翻书风格贝塞尔仿真翻页。
 
 ---
 
-### [ ] 3. 阅读位置在“退出阅读/切章”时主动落一次盘
+### [x] 3. 阅读位置在“退出阅读/切章”时主动落一次盘 —— **已完成**
 
-目前落盘依赖 UI 侧的 4 个调用点（`saveReadingPosition`）。
-如果在页面销毁前一帧恰好没触发，最后几百字的位置可能丢。
-建议：`HearBookSession.closeReader()` / `backToShelf()` 里补一次，
-需要 Session 记住“最后可见句子”（新增 `lastVisibleSentence` 字段）。
+已在 `HearBookReaderPane.kt` 通过 `DisposableEffect` + `LifecycleEventObserver(ON_PAUSE)` 与 `onDispose` 兜底落盘当前章与句号。
 
 ---
 
@@ -66,10 +55,9 @@
 
 ---
 
-### [ ] 5. 音量键焦点被抢
+### [x] 5. 音量键焦点被抢 —— **已完成**
 
-打开搜索框 / 设置二级页后，`FocusRequester` 可能失效，音量键会变成调系统音量。
-建议在抽屉关闭、二级页返回时重新 `requestFocus()`。
+已改为 `MainActivity.dispatchKeyEvent` 按 `vm.volumeKeysArmed` 统一拦截，不再依赖 `FocusRequester`。
 
 ---
 

@@ -29,7 +29,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +51,7 @@ import java.util.Locale
 /**
  * 全局「角色识别模型」管理页（与「离线语音包」严格分离）：
  * 仅维护单一正式版离线模型包（识别角色、区分旁白与对话、自动判断男女声），未下载时使用内置规则。
+ * 下载走应用级后台作用域，离开页面/转屏不中断，支持取消后保留 `.part` 断点续传。
  */
 @Composable
 fun HearBookCharacterModelsScreen() {
@@ -64,12 +64,14 @@ fun HearBookCharacterModelsScreen() {
     }
     val presetId by settings.speakerPreset.collectAsState()
     val activePreset = SpeakerV5ClusterDecoder.Preset.fromId(presetId)
+    val dl by DialogClassifierStorage.progress.collectAsState()
+    val roleGen by DialogClassifierStorage.generation.collectAsState()
 
-    var ready by remember { mutableStateOf(DialogClassifierStorage.isReady(context)) }
-    var downloading by remember { mutableStateOf(false) }
+    val ready = remember(roleGen) { DialogClassifierStorage.isReady(context) }
+    val hasPartial = remember(roleGen, dl.downloading, dl.downloadedBytes) {
+        !ready && DialogClassifierStorage.hasPartialDownload(context)
+    }
     var removing by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var error by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -92,83 +94,97 @@ fun HearBookCharacterModelsScreen() {
                     )
                     Text(
                         when {
-                            downloading -> "$packSizeText · 下载中"
+                            dl.downloading -> "$packSizeText · 下载中"
                             ready -> "$packSizeText · 已启用"
+                            hasPartial -> "$packSizeText · 已暂停（可断点续传）"
                             else -> "$packSizeText · 未下载"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (ready || dl.downloading) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        "离线识别书中角色、区分旁白与对话并自动判断男女声。未下载时使用内置规则。",
+                        "离线识别书中角色、区分旁白与对话并自动判断男女声。支持断点续传，离开页面也会继续后台下载。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (downloading) {
-                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                    }
-                    if (error != null) {
-                        Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    if (dl.downloading) {
+                        LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
+                        val pct = (dl.fraction * 100).toInt()
+                        val doneMb = dl.downloadedBytes / 1024.0 / 1024.0
+                        val totalMb = dl.totalBytes / 1024.0 / 1024.0
+                        val fileHint = if (dl.currentFile.isNotEmpty()) " · ${dl.currentFile}" else ""
+                        Text(
+                            String.format(Locale.ROOT, "正在下载 %d%%（%.1f / %.1f MB）%s", pct, doneMb, totalMb, fileHint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    } else {
+                        val errMsg = dl.error
+                        if (!errMsg.isNullOrEmpty()) {
+                            Text(errMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
                     }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (ready) {
-                            OutlinedButton(onClick = {}, enabled = false) { Text("已启用") }
-                            TextButton(
-                                enabled = !removing,
-                                onClick = {
-                                    removing = true
-                                    scope.launch {
-                                        try {
-                                            vm.beginModelPackTeardown()
-                                            withContext(Dispatchers.IO) { DialogClassifierStorage.delete(context) }
-                                            vm.applyDialogClassifierChange()
-                                            ready = DialogClassifierStorage.isReady(context)
-                                            error = null
-                                        } finally {
-                                            removing = false
-                                        }
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (removing) "移除中" else "移除", color = MaterialTheme.colorScheme.error)
+                        when {
+                            dl.downloading -> {
+                                OutlinedButton(onClick = { vm.cancelRoleModelsDownload() }) {
+                                    Text("取消下载")
+                                }
                             }
-                        } else {
-                            Button(
-                                enabled = !downloading && !removing,
-                                onClick = {
-                                    downloading = true
-                                    progress = 0f
-                                    error = null
-                                    scope.launch {
-                                        var lastReported = -1f
-                                        var lastReportedMs = 0L
-                                        val res = DialogClassifierStorage.download(context.applicationContext) { p ->
-                                            val now = android.os.SystemClock.elapsedRealtime()
-                                            if (p >= 1f || lastReported < 0f || kotlin.math.abs(p - lastReported) >= 0.01f || now - lastReportedMs >= 100L) {
-                                                lastReported = p
-                                                lastReportedMs = now
-                                                progress = p
+                            ready -> {
+                                OutlinedButton(onClick = {}, enabled = false) { Text("已启用") }
+                                TextButton(
+                                    enabled = !removing,
+                                    onClick = {
+                                        removing = true
+                                        scope.launch {
+                                            try {
+                                                vm.beginModelPackTeardown()
+                                                withContext(Dispatchers.IO) { DialogClassifierStorage.delete(context) }
+                                                vm.applyDialogClassifierChange()
+                                            } finally {
+                                                removing = false
                                             }
                                         }
-                                        downloading = false
-                                        if (res.isSuccess) {
-                                            val ok = DialogClassifierStorage.isReady(context)
-                                            if (ok) vm.applyDialogClassifierChange()
-                                            ready = ok
-                                        } else {
-                                            error = res.exceptionOrNull()?.message ?: "下载失败"
-                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (removing) "移除中" else "移除", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            else -> {
+                                Button(
+                                    enabled = !removing,
+                                    onClick = { vm.startRoleModelsDownload() },
+                                ) {
+                                    Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (hasPartial || dl.error != null) "断点续传" else "下载")
+                                }
+                                if (hasPartial) {
+                                    TextButton(
+                                        enabled = !removing,
+                                        onClick = {
+                                            removing = true
+                                            scope.launch {
+                                                try {
+                                                    withContext(Dispatchers.IO) { DialogClassifierStorage.delete(context) }
+                                                } finally {
+                                                    removing = false
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("清理残留", color = MaterialTheme.colorScheme.error)
                                     }
-                                },
-                            ) {
-                                Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (downloading) "下载中" else "下载")
+                                }
                             }
                         }
                     }

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.github.maplesukid.tts.local.DialogClassifierStorage
 import com.github.maplesukid.tts.local.SystemTtsEngine
 import com.github.maplesukid.tts.local.TtsModelStorage
 import com.github.maplesukid.tts.local.TtsModels
@@ -645,6 +646,21 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
         scope.launch { applyDialogClassifierChange() }
     }
 
+    /** 启动（或复用）角色识别模型包应用级后台下载，完成后自动激活并刷新剧本引擎 */
+    fun startRoleModelsDownload() {
+        val ctx = appContext ?: return
+        DialogClassifierStorage.startDownload(ctx) { ok ->
+            if (ok && DialogClassifierStorage.isReady(ctx)) {
+                applyDialogClassifierChange()
+            }
+        }
+    }
+
+    /** 取消角色识别模型包下载（保留 `.part` 供下次断点续传） */
+    fun cancelRoleModelsDownload() {
+        DialogClassifierStorage.cancelDownload()
+    }
+
     data class CharacterScanProgress(
         val bookId: String = "",
         val active: Boolean = false,
@@ -864,6 +880,87 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
         }
 
+    /** 手动绑定或清除某角色的专属离线音色并落盘 */
+    internal suspend fun setBookCharacterVoice(
+        bid: String,
+        name: String,
+        modelId: String?,
+        includeUnspoken: Boolean = true,
+    ): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            if (bid.isBlank()) return@withContext emptyList()
+            val file = characterTableFile(bid)
+            if (file != null) t.loadBookCharacterCache(bid, file)
+            if (t.setBookCharacterVoice(bid, name, modelId) && file != null) {
+                t.saveBookCharacterCache(bid, file)
+            }
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+        }
+
+    /**
+     * 角色表修改后一键重合成指定章：
+     * - 先等待在途合成/扫描任务完全静默（[quiesceAudioTasks]），再清理该章音频缓存与句起点索引，彻底消除文件写回竞态；
+     * - 听书模式下自动重开/续播或高优先级入队重合成；纯阅读模式下诚实提示仅清理旧缓存、下次听书时再生。
+     */
+    fun regenerateChapterAudio(bid: String, chapter: Int) {
+        val r = repo ?: return
+        if (bid.isBlank() || chapter < 0) return
+        val isCurrentBook = bid == bookId
+        val snap = _play.value
+        val isActiveListenChapter = isCurrentBook && hearOn && snap.chapter == chapter
+        val wasPlayingThis = isActiveListenChapter && (snap.playing || snap.preparing)
+        val resumeGroup = if (isActiveListenChapter) snap.curGroup.coerceAtLeast(0) else 0
+        scope.launch(Dispatchers.IO) {
+            quiesceAudioTasks()
+            if (isActiveListenChapter) {
+                withContext(Dispatchers.Main) {
+                    player?.reset()
+                }
+            }
+            r.clearChapterAudio(bid, chapter)
+            sentenceStartsCache.invalidate(bid, chapter)
+            tts?.invalidateBookScriptCache(bid)
+            playback.clearTasks()
+            scheduler.refreshReady()
+            when {
+                wasPlayingThis -> {
+                    withContext(Dispatchers.Main) {
+                        opener.openChapter(
+                            chapter = chapter,
+                            autoPlayGroup = resumeGroup,
+                            autoPlayOffsetMs = 0,
+                            navigateToReader = false,
+                        )
+                    }
+                    _status.value = "第 ${chapter + 1} 章正在按最新角色表重新生成"
+                }
+                isActiveListenChapter -> {
+                    withContext(Dispatchers.Main) {
+                        opener.openChapter(
+                            chapter = chapter,
+                            autoPlayGroup = null,
+                            autoPlayOffsetMs = 0,
+                            navigateToReader = false,
+                        )
+                    }
+                    _status.value = "第 ${chapter + 1} 章已按最新角色表重新生成"
+                }
+                isCurrentBook && hearOn -> {
+                    scheduler.request(chapter, AudioTaskManager.Prio.HIGH, startFrom = 0)
+                    _status.value = "第 ${chapter + 1} 章已加入队列按最新角色表重合成"
+                }
+                else -> {
+                    _status.value = "已清除第 ${chapter + 1} 章旧音频缓存，下次听书时将按最新角色表生成"
+                }
+            }
+            HearBookLog.info(
+                "角色",
+                "已处理第 ${chapter + 1} 章角色表刷新（hearOn=$hearOn, wasPlaying=$wasPlayingThis, group=$resumeGroup）",
+            )
+        }
+    }
+
     /** 撤销某角色的手动更正（恢复自动识别结果） */
     internal suspend fun clearBookCharacterOverride(
         bid: String,
@@ -928,6 +1025,23 @@ object HearBookSession : GenerationScheduler.Deps, PlaybackController.ControlDep
             val file = characterTableFile(bid)
             if (file != null) t.loadBookCharacterCache(bid, file)
             if (t.removeBookCharacter(bid, name) && file != null) {
+                t.saveBookCharacterCache(bid, file)
+            }
+            t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+        }
+
+    /** 批量删除并屏蔽多条角色记录（如一键清理未开口的次要泛称/路人噪音） */
+    internal suspend fun removeBookCharacters(
+        bid: String,
+        names: Collection<String>,
+        includeUnspoken: Boolean = true,
+    ): List<BookCharacterEntry> =
+        withContext(Dispatchers.IO) {
+            val t = tts ?: return@withContext emptyList()
+            if (bid.isBlank() || names.isEmpty()) return@withContext t.listBookCharacters(bid, includeUnspoken = includeUnspoken)
+            val file = characterTableFile(bid)
+            if (file != null) t.loadBookCharacterCache(bid, file)
+            if (t.removeBookCharacters(bid, names) > 0 && file != null) {
                 t.saveBookCharacterCache(bid, file)
             }
             t.listBookCharacters(bid, includeUnspoken = includeUnspoken)

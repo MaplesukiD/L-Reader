@@ -120,20 +120,27 @@ fun HearBookSettingsPane(
     var confirmClearCache by remember { mutableStateOf(false) }
     var audioBytes by remember { mutableStateOf(0L) }
     var modelBytes by remember { mutableStateOf(0L) }
+    var roleModelBytes by remember { mutableStateOf(0L) }
     var tip by remember { mutableStateOf("") }
     val modelGen by TtsModelStorage.generation.collectAsState()
+    val roleModelGen by DialogClassifierStorage.generation.collectAsState()
 
     fun refreshSize() {
         scope.launch {
-            val (a, m) = withContext(Dispatchers.IO) {
-                repo.totalAudioBytesCached() to TtsModelStorage.totalModelsBytes(context)
+            val (a, m, r) = withContext(Dispatchers.IO) {
+                Triple(
+                    repo.totalAudioBytesCached(),
+                    TtsModelStorage.totalModelsBytes(context),
+                    DialogClassifierStorage.totalBytes(context),
+                )
             }
             audioBytes = a
             modelBytes = m
+            roleModelBytes = r
         }
     }
 
-    LaunchedEffect(Unit, modelGen) { refreshSize() }
+    LaunchedEffect(Unit, modelGen, roleModelGen) { refreshSize() }
 
     // 操作提示 4 秒后自动消失，不长期挂在页面底部
     LaunchedEffect(tip) {
@@ -199,7 +206,10 @@ fun HearBookSettingsPane(
             val speakerPresetId by settings.speakerPreset.collectAsState()
             val engineLabel = TtsModels.shortName(voiceState.modelId)
             val roleModelStatus = if (DialogClassifierStorage.isReady(context)) {
-                "已启用 · ${SpeakerV5ClusterDecoder.Preset.fromId(speakerPresetId).label}"
+                val sizeSuffix = if (roleModelBytes > 0) " · ${fmtBytes(roleModelBytes)}" else ""
+                "已启用 · ${SpeakerV5ClusterDecoder.Preset.fromId(speakerPresetId).label}$sizeSuffix"
+            } else if (roleModelBytes > 0) {
+                "断点缓存 ${fmtBytes(roleModelBytes)} · 点击继续下载"
             } else {
                 "内置规则"
             }
@@ -310,10 +320,15 @@ fun HearBookSettingsPane(
             val totalCacheBytes = audioBytes + modelBytes
             NavRow(
                 title = "清理缓存",
-                subtitle = if (totalCacheBytes > 0) {
-                    "音频缓存 ${fmtBytes(audioBytes)} · 语音包 ${fmtBytes(modelBytes)}"
-                } else {
-                    "暂无音频或语音包缓存"
+                subtitle = when {
+                    totalCacheBytes > 0 && roleModelBytes > 0 ->
+                        "音频 ${fmtBytes(audioBytes)} · 语音包 ${fmtBytes(modelBytes)} · 角色模型 ${fmtBytes(roleModelBytes)}"
+                    totalCacheBytes > 0 ->
+                        "音频缓存 ${fmtBytes(audioBytes)} · 语音包 ${fmtBytes(modelBytes)}"
+                    roleModelBytes > 0 ->
+                        "暂无音频/语音包缓存（角色识别模型占 ${fmtBytes(roleModelBytes)}）"
+                    else ->
+                        "暂无音频或语音包缓存"
                 },
                 icon = Icons.Rounded.DeleteSweep,
                 chevron = false,
@@ -499,6 +514,13 @@ fun HearBookSettingsPane(
                     Spacer(Modifier.height(10.dp))
                     Text("• 章节音频缓存：${fmtBytes(audioBytes)}")
                     Text("• 已下载语音包：${fmtBytes(modelBytes)}")
+                    if (roleModelBytes > 0) {
+                        Text(
+                            "• 角色识别模型：${fmtBytes(roleModelBytes)}（独立管理，请前往「角色识别模型」页移除）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (modelBytes > 0) {
                         Spacer(Modifier.height(6.dp))
                         Text(

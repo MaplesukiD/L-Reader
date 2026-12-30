@@ -786,7 +786,9 @@ class GenerationScheduler(
                         "合成",
                         "第${ch + 1}章 中断于第 ${i + 1}/$total 段，已完成 $haveAudio 段"
                     )
-                    if (metas.isNotEmpty()) r.writeGroups(bid, ch, metas, bucket)
+                    if (taskQueue.generation() == myGen && metas.isNotEmpty()) {
+                        r.writeGroups(bid, ch, metas, bucket)
+                    }
                     flushDirtyCharacterCache(t, r, bid)
                     playback.publishTask(ch, haveAudio, total, HearBookSession.TaskState.QUEUED)
                     // 被更高优先级抢占：把本章按原优先级放回队列，从断点继续；
@@ -821,7 +823,11 @@ class GenerationScheduler(
                     val jumpSentences = (startSent..range.last).map { sentences.getOrNull(it).orEmpty() }
                     val chKey = "$bid#$ch"
                     t.prepareChapterScript(chKey, sentences, rawChapterText = chapter.content)
-                    val parsedPieces = t.parseGroupPieces(jumpSentences, chapterKey = chKey)
+                    val parsedPieces = t.parseGroupPieces(
+                        groupSentences = jumpSentences,
+                        chapterKey = chKey,
+                        groupStartSentenceIndex = startSent,
+                    )
                     val batches = packJumpPieceBatches(parsedPieces)
                     if (batches.isNotEmpty()) {
                         val leadBatch = batches.first()
@@ -852,7 +858,7 @@ class GenerationScheduler(
                             return
                         }
                         try {
-                            val durL = t.synthesizePreparsedPieces(leadBatch, leadOut)
+                            val durL = t.synthesizePreparsedPieces(leadBatch, leadOut, chapterKey = chKey)
                             if (taskQueue.generation() != myGen) {
                                 runCatching { leadOut.delete() }
                                 return
@@ -877,7 +883,7 @@ class GenerationScheduler(
                                 if (taskQueue.shouldAbort(myGen, ch, i)) break
                                 val tag = "T$tIdx"
                                 val tailOut = File(tmpDir, "${ch}_${i}_g${myGen}_${tag}.wav")
-                                val durT = t.synthesizePreparsedPieces(tailBatch, tailOut)
+                                val durT = t.synthesizePreparsedPieces(tailBatch, tailOut, chapterKey = chKey)
                                 if (taskQueue.generation() != myGen) {
                                     runCatching { tailOut.delete() }
                                     return
@@ -942,6 +948,7 @@ class GenerationScheduler(
                             }
                         },
                         chapterKey = chKey,
+                        groupStartSentenceIndex = range.first,
                     )
                 }
                 val file = if (exists) resolved else r.resolvedGroupFile(bid, ch, i, bucket)

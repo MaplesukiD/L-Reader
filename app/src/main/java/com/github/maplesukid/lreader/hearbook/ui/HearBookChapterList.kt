@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,6 +79,8 @@ import com.github.maplesukid.lreader.core.data.HearBookmark
 import com.github.maplesukid.lreader.core.data.ScriptConverter
 import com.github.maplesukid.lreader.core.data.TxtParser
 import com.github.maplesukid.lreader.hearbook.reader.splitChapterTitle
+import com.github.maplesukid.tts.local.TtsModelStorage
+import com.github.maplesukid.tts.local.TtsModels
 
 /** 目录展示行：搜索时只有 Item；分组时 Header + Item 交错 */
 internal sealed interface DirRow {
@@ -182,6 +185,14 @@ internal fun ChapterPane(
     // 正在写备注的划线：非空时弹出编辑框
     var editingNote by remember { mutableStateOf<HearAnnotation?>(null) }
     val paneScope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val modelGen by TtsModelStorage.generation.collectAsState()
+    val availableVoices = remember(modelGen) {
+        TtsModels.all
+            .filter { it.id != TtsModels.SYSTEM && TtsModelStorage.isModelReady(ctx, it.id) }
+            .map { it.id to TtsModels.shortName(it.id) }
+    }
+    var pendingRegenerateChapter by remember(book.id) { mutableStateOf<Int?>(null) }
 
     val charScanProgress by vm.charScanProgress.collectAsState()
     LaunchedEffect(book.id, textProgress) {
@@ -238,9 +249,14 @@ internal fun ChapterPane(
         )
 
         // 目录 / 角色 / 标注 / 书签 全宽分页签，不再和音色/继续提示挤在一行
+        val coreCharCount = remember(characters) { characters.count { !it.isMinor } }
         val tabTitles = listOf(
             "目录",
-            if (characters.isNotEmpty()) "角色 ${characters.size}" else "角色",
+            when {
+                coreCharCount > 0 -> "角色 $coreCharCount"
+                characters.isNotEmpty() -> "角色 ${characters.size}"
+                else -> "角色"
+            },
             if (annotations.isNotEmpty()) "标注 ${annotations.size}" else "标注",
             if (bookmarks.isNotEmpty()) "书签 ${bookmarks.size}" else "书签",
         )
@@ -313,21 +329,31 @@ internal fun ChapterPane(
 
         if (tab == 1) {
             val scanForBook = charScanProgress.takeIf { it.bookId == book.id }
+            val activeChapter = playingChapter.takeIf { it >= 0 } ?: textProgress?.first
+            fun markCharacterChanged() {
+                val ch = activeChapter
+                if (ch != null && ch >= 0 && (ch in readySet || ch == playingChapter || ch in tasks)) {
+                    pendingRegenerateChapter = ch
+                }
+            }
             BookCharacterTab(
                 characters = characters,
                 onSetRole = { name, role ->
                     paneScope.launch {
                         characters = vm.setBookCharacterRole(book.id, name, role)
+                        markCharacterChanged()
                     }
                 },
                 onClearOverride = { name ->
                     paneScope.launch {
                         characters = vm.clearBookCharacterOverride(book.id, name)
+                        markCharacterChanged()
                     }
                 },
                 onRemove = { name ->
                     paneScope.launch {
                         characters = vm.removeBookCharacter(book.id, name)
+                        markCharacterChanged()
                     }
                 },
                 m1Ready = vm.isRoleModelsReady(),
@@ -347,13 +373,35 @@ internal fun ChapterPane(
                 onMergeAlias = { alias, target ->
                     paneScope.launch {
                         characters = vm.mergeBookCharacterAlias(book.id, alias, target)
+                        markCharacterChanged()
                     }
                 },
                 onSplitAlias = { alias ->
                     paneScope.launch {
                         characters = vm.splitBookCharacterAlias(book.id, alias)
+                        markCharacterChanged()
                     }
                 },
+                availableVoices = availableVoices,
+                onSetVoice = { name, modelId ->
+                    paneScope.launch {
+                        characters = vm.setBookCharacterVoice(book.id, name, modelId)
+                        markCharacterChanged()
+                    }
+                },
+                onRemoveBatch = { names ->
+                    paneScope.launch {
+                        characters = vm.removeBookCharacters(book.id, names)
+                        markCharacterChanged()
+                    }
+                },
+                regenerateChapterIndex = pendingRegenerateChapter,
+                onRegenerateChapter = {
+                    val ch = pendingRegenerateChapter
+                    pendingRegenerateChapter = null
+                    if (ch != null) vm.regenerateChapterAudio(book.id, ch)
+                },
+                onDismissRegenerate = { pendingRegenerateChapter = null },
                 modifier = Modifier.weight(1f),
             )
         } else if (tab == 2) {

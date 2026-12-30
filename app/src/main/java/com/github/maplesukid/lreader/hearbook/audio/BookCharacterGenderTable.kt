@@ -1,6 +1,7 @@
 package com.github.maplesukid.lreader.hearbook.audio
 
 import com.github.maplesukid.lreader.hearbook.audio.DialogScriptParser.DialogRole
+import com.github.maplesukid.tts.local.TtsModels
 import java.io.File
 import kotlin.math.abs
 import kotlinx.serialization.json.Json
@@ -41,6 +42,12 @@ internal data class BookCharacterEntry(
     val source: String = "rule",
     val hasConflict: Boolean = false,
     val kind: String = "PER",
+    /** 手动绑定的专属离线音色 ID（如 `wnj_male`）；null 表示跟随默认男/女对白音色 */
+    val voiceModelId: String? = null,
+    /** NER 统计的全书提及次数（用于排序与核心/次要分级） */
+    val mentionCount: Int = 0,
+    /** 是否为次要/路人条目（如未开口的泛称/修饰称谓或仅单次路过的低频条目），供角色表 UI 默认折叠净化 */
+    val isMinor: Boolean = false,
 )
 
 /**
@@ -112,6 +119,7 @@ internal class BookCharacterGenderStore {
         val explicitlyNamed = HashSet<String>()
         val votes = HashMap<String, GenderVotes>()
         val manualOverrides = HashMap<String, DialogRole>()
+        val manualVoices = HashMap<String, String>()
         val ignoredNames = HashSet<String>()
         val manualAliases = HashMap<String, String>() // alias -> canonical
         val cannotLink = HashSet<String>() // normalized "a\u0000b"
@@ -168,6 +176,9 @@ internal class BookCharacterGenderStore {
 
     fun isDirty(bookId: String): Boolean =
         synchronized(lock) { books[bookId]?.dirty == true }
+
+    internal fun dirtyVersionOf(bookId: String): Long =
+        synchronized(lock) { books[bookId]?.dirtyVersion ?: 0L }
 
     fun modelPackIdOf(bookId: String): String =
         synchronized(lock) { books[bookId]?.modelPackId.orEmpty() }
@@ -274,6 +285,7 @@ internal class BookCharacterGenderStore {
             val nerScanned = root["nerScannedChapters"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
             val targetedScanned = root["targetedGenderScanned"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotEmpty) }.orEmpty()
             val overridesObj = root["manualOverrides"]?.jsonObject
+            val manualVoicesObj = root["manualVoices"]?.jsonObject
             val ignoredArr = root["ignoredNames"]?.jsonArray
             val cannotLinkArr = root["cannotLink"]?.jsonArray
             val manualAliasObj = root["manualAliases"]?.jsonObject
@@ -300,6 +312,16 @@ internal class BookCharacterGenderStore {
                     }
                     if (name.isNotEmpty() && role != null && name !in entry.ignoredNames) {
                         entry.manualOverrides[name] = role
+                    }
+                }
+                manualVoicesObj?.forEach { (k, v) ->
+                    val name = sanitizeName(k)
+                    val rawModel = v.jsonPrimitive.content.trim()
+                    if (name.isNotEmpty() && rawModel.isNotEmpty() && name !in entry.ignoredNames) {
+                        val normModel = TtsModels.normalizeId(rawModel)
+                        if (normModel != TtsModels.SYSTEM) {
+                            entry.manualVoices[name] = normModel
+                        }
                     }
                 }
                 cannotLinkArr?.forEach { el ->
@@ -436,6 +458,19 @@ internal class BookCharacterGenderStore {
                     }
                 }
             )
+            if (entry.manualVoices.isNotEmpty()) {
+                put(
+                    "manualVoices",
+                    buildJsonObject {
+                        entry.manualVoices.entries.sortedBy { it.key }.forEach { (k, modelId) ->
+                            val clean = sanitizeName(k)
+                            if (clean.isNotEmpty() && modelId.isNotBlank() && clean !in entry.ignoredNames) {
+                                put(clean, modelId)
+                            }
+                        }
+                    }
+                )
+            }
             put("ignoredNames", buildJsonArray { entry.ignoredNames.sorted().forEach { add(JsonPrimitive(it)) } })
             put(
                 "cannotLink",
@@ -780,9 +815,20 @@ internal class BookCharacterGenderStore {
                         canon !in entry.targetedGenderScanned &&
                         members.any { isConfirmedCharacter(entry, it) }
                 }
-                .sortedByDescending { canon ->
-                    membersOfLocked(membersByCanon, canon).sumOf { (entry.onnxSpeakerCounts[it] ?: 0) * 10 + (entry.nerEntities[it]?.mentionCount ?: 0) }
-                }
+                .sortedWith(
+                    compareBy<String> { canon ->
+                        val members = membersOfLocked(membersByCanon, canon)
+                        val spk = members.sumOf { effectiveSpeakerCountLocked(entry, it) }
+                        val mentions = members.sumOf { entry.nerEntities[it]?.mentionCount ?: 0 }
+                        val chapters = members.flatMapTo(HashSet()) { entry.nerEntities[it]?.chapters.orEmpty() }.size
+                        val kind = if (members.any { entry.nerEntities[it]?.kind == "PER" }) "PER"
+                        else entry.nerEntities[canon]?.kind ?: "PER"
+                        val minor = spk == 0 && (kind == "ROLE" || isDescriptiveGenericTitle(canon) || (mentions < 2 && chapters < 2))
+                        if (minor) 1 else 0
+                    }.thenByDescending { canon ->
+                        membersOfLocked(membersByCanon, canon).sumOf { (entry.onnxSpeakerCounts[it] ?: 0) * 10 + (entry.nerEntities[it]?.mentionCount ?: 0) }
+                    }
+                )
                 .take(limit)
                 .toList()
         }
@@ -802,6 +848,10 @@ internal class BookCharacterGenderStore {
             // 清除环或旧二级映射指向 alias 的条目
             for ((k, v) in entry.manualAliases.entries.toList()) {
                 if (v == alias) entry.manualAliases[k] = resolvedTarget
+            }
+            val movedVoice = entry.manualVoices.remove(alias)
+            if (movedVoice != null && resolvedTarget !in entry.manualVoices) {
+                entry.manualVoices[resolvedTarget] = movedVoice
             }
             entry.cannotLink.remove(cannotLinkKey(alias, resolvedTarget))
             entry.markDirty()
@@ -937,21 +987,145 @@ internal class BookCharacterGenderStore {
         if (name.isEmpty()) return false
         synchronized(lock) {
             val entry = getOrCreateBookLocked(bookId)
-            entry.manualOverrides.remove(name)
-            entry.votes.remove(name)
-            entry.regexSpeakerCounts.remove(name)
-            entry.onnxSpeakerCounts.remove(name)
-            entry.explicitlyNamed.remove(name)
-            entry.nerEntities.remove(name)
-            entry.genderEvidence.remove(name)
-            entry.targetedGenderScanned.remove(name)
-            entry.manualAliases.remove(name)
-            entry.manualAliases.entries.removeAll { it.value == name }
-            entry.ignoredNames.add(name)
+            val aliasMap = buildAliasMapLocked(entry)
+            val targets = LinkedHashSet<String>(4).apply {
+                add(name)
+                for ((a, c) in aliasMap) {
+                    if (c == name) add(a)
+                }
+            }
+            for (t in targets) {
+                entry.manualOverrides.remove(t)
+                entry.manualVoices.remove(t)
+                entry.votes.remove(t)
+                entry.regexSpeakerCounts.remove(t)
+                entry.onnxSpeakerCounts.remove(t)
+                entry.explicitlyNamed.remove(t)
+                entry.nerEntities.remove(t)
+                entry.genderEvidence.remove(t)
+                entry.targetedGenderScanned.remove(t)
+                entry.manualAliases.remove(t)
+                entry.manualAliases.entries.removeAll { it.value == t }
+                entry.ignoredNames.add(t)
+            }
             entry.markDirty()
             entry.invalidateCache()
         }
         return true
+    }
+
+    /** 批量删除并屏蔽多条角色记录（连带清理其下自动归并别名，防止删完次要主名后别名重新冒出） */
+    fun removeCharacters(bookId: String, rawNames: Collection<String>): Int {
+        if (bookId.isBlank() || rawNames.isEmpty()) return 0
+        val cleanNames = rawNames.map { sanitizeName(it) }.filter { it.isNotEmpty() }.distinct()
+        if (cleanNames.isEmpty()) return 0
+        var removed = 0
+        synchronized(lock) {
+            val entry = getOrCreateBookLocked(bookId)
+            val aliasMap = buildAliasMapLocked(entry)
+            val toPurge = LinkedHashSet<String>(cleanNames.size * 2)
+            for (name in cleanNames) {
+                toPurge.add(name)
+                for ((a, c) in aliasMap) {
+                    if (c == name) toPurge.add(a)
+                }
+            }
+            for (name in toPurge) {
+                entry.manualOverrides.remove(name)
+                entry.manualVoices.remove(name)
+                entry.votes.remove(name)
+                entry.regexSpeakerCounts.remove(name)
+                entry.onnxSpeakerCounts.remove(name)
+                entry.explicitlyNamed.remove(name)
+                entry.nerEntities.remove(name)
+                entry.genderEvidence.remove(name)
+                entry.targetedGenderScanned.remove(name)
+                entry.manualAliases.remove(name)
+                entry.manualAliases.entries.removeAll { it.value == name }
+                entry.ignoredNames.add(name)
+            }
+            removed = cleanNames.size
+            if (removed > 0) {
+                entry.markDirty()
+                entry.invalidateCache()
+            }
+        }
+        return removed
+    }
+
+    /** 手动绑定或清除某角色的专属离线音色（传入 null/空串表示取消绑定，恢复跟随默认男/女对白音色） */
+    fun setManualVoice(bookId: String, rawName: String, modelId: String?): Boolean {
+        if (bookId.isBlank()) return false
+        val name = sanitizeName(rawName)
+        if (name.isEmpty()) return false
+        val cleanModel = modelId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { TtsModels.normalizeId(it) }
+            ?.takeIf { it != TtsModels.SYSTEM }
+        synchronized(lock) {
+            val entry = if (cleanModel == null) {
+                books[bookId] ?: return false
+            } else {
+                getOrCreateBookLocked(bookId)
+            }
+            val canon = buildAliasMapLocked(entry)[name] ?: name
+            if (cleanModel == null) {
+                val removedDirect = entry.manualVoices.remove(name) != null
+                val removedCanon = if (canon != name) entry.manualVoices.remove(canon) != null else false
+                if (!removedDirect && !removedCanon) return false
+            } else {
+                entry.ignoredNames.remove(name)
+                entry.ignoredNames.remove(canon)
+                entry.manualVoices[canon] = cleanModel
+                if (canon != name) entry.manualVoices.remove(name)
+            }
+            entry.markDirty()
+            entry.invalidateCache()
+        }
+        return true
+    }
+
+    /** 查询指定角色名（支持别名归并）是否绑定了专属离线音色 ID */
+    fun lookupVoiceModel(bookId: String, rawName: String): String? {
+        val name = sanitizeName(rawName)
+        if (bookId.isBlank() || name.isEmpty()) return null
+        return synchronized(lock) {
+            val entry = books[bookId] ?: return@synchronized null
+            if (name in entry.ignoredNames) return@synchronized null
+            entry.manualVoices[name]?.let { return@synchronized it }
+            val canon = buildAliasMapLocked(entry)[name] ?: return@synchronized null
+            if (canon in entry.ignoredNames) return@synchronized null
+            entry.manualVoices[canon]
+        }
+    }
+
+    /** 本书是否至少有一个角色绑定了专属离线音色 */
+    fun hasAnyManualVoice(bookId: String): Boolean {
+        if (bookId.isBlank()) return false
+        return synchronized(lock) { books[bookId]?.manualVoices?.isNotEmpty() == true }
+    }
+
+    /** 返回本书所有生效的角色专属音色映射（含别名展开），供剧本引擎和合成路由快速查表 */
+    fun resolvedVoiceModelsMap(bookId: String): Map<String, String> {
+        if (bookId.isBlank()) return emptyMap()
+        return synchronized(lock) {
+            val entry = books[bookId] ?: return@synchronized emptyMap()
+            if (entry.manualVoices.isEmpty()) return@synchronized emptyMap()
+            val aliasMap = buildAliasMapLocked(entry)
+            val out = HashMap<String, String>(entry.manualVoices.size * 2)
+            for ((name, modelId) in entry.manualVoices) {
+                if (name in entry.ignoredNames) continue
+                val canon = aliasMap[name] ?: name
+                if (canon in entry.ignoredNames) continue
+                out[name] = modelId
+                out[canon] = modelId
+            }
+            for ((alias, canon) in aliasMap) {
+                if (alias in entry.ignoredNames || canon in entry.ignoredNames) continue
+                val modelId = out[canon] ?: entry.manualVoices[canon]
+                if (modelId != null) out[alias] = modelId
+            }
+            out
+        }
     }
 
     internal fun directTitleRole(name: String): DialogRole? = directTitleRoleStatic(name)
@@ -1049,6 +1223,25 @@ internal class BookCharacterGenderStore {
                 val rescued = if (effectivePrior > 0f) CharacterGender.FEMALE else CharacterGender.MALE
                 return rescued to false
             }
+            // 仅允许「手动归并别名」或「完整主名+称谓后缀」（如 许七安公子 / 林清寒师姐）反推救援主名性别；
+            // 严禁单姓自动归并别名参与反推，杜绝冷启动阶段把未知性别主角误反转为异性
+            val memberTitleRoles = members.asSequence()
+                .filter { m ->
+                    m != canonicalName && (
+                        m in entry.manualAliases ||
+                            (m.startsWith(canonicalName) && m.length > canonicalName.length)
+                        )
+                }
+                .mapNotNull { directTitleRole(it) }
+                .distinct()
+                .toList()
+            if (memberTitleRoles.size == 1 && !isModelSwing) {
+                return when (memberTitleRoles[0]) {
+                    DialogRole.FEMALE -> CharacterGender.FEMALE to false
+                    DialogRole.MALE -> CharacterGender.MALE to false
+                    DialogRole.NARRATION -> CharacterGender.UNKNOWN to false
+                }
+            }
         }
 
         return CharacterGender.UNKNOWN to (hasRuleConflict || isModelSwing)
@@ -1061,31 +1254,148 @@ internal class BookCharacterGenderStore {
         return resolveCombinedGenderLocked(entry, listOf(name), name).first
     }
 
-    private fun aliasCoreCandidate(alias: String, candidates: Set<String>): List<String> {
-        val matches = ArrayList<String>(2)
-        // 规则 1：阿X / 小X / 老X <-> 完整名以 X 结尾（长度 2..4，如 阿澈 <-> 褚澈）
+    /**
+     * 六重高精度确定性别名候选匹配（每条均受“全书唯一 + 性别不冲突 + 不在 cannotLink”三重保护）：
+     * 1. 昵称前缀：`阿X / 小X / 老X` -> 唯一以 `X` 结尾的 2..4 字人名（如 `阿澈` -> `褚澈`）；
+     * 2. 完整名+称谓/职业后缀：`林清寒师姐` / `许七安大人` / `陈野峰主` -> 已在池中的完整名（及 `宝叔` -> `阿宝叔`）；
+     * 3. 唯一 2 字尾名：`清寒` -> `林清寒`、`七安` -> `许七安`、`晓晓` -> `周晓晓`；
+     * 4. 唯一“单姓+称谓/官职”：`林师姐` / `林姑娘` -> `林清寒`、`许大人` / `许银锣` -> `许七安`、`魏公` -> `魏渊`；
+     * 5. 外文译名中点简称：`克莱恩` -> `克莱恩·莫雷蒂`、`奥黛丽` -> `奥黛丽·霍尔`；
+     * 6. NER 低频 2 字前缀切碎残片吸收：`许七`（极低频）-> 主导 3 字全名 `许七安`（仅当全书唯一且主导频次 >= 3x）。
+     */
+    private fun aliasCoreCandidateLocked(
+        entry: BookEntry,
+        alias: String,
+        candidates: Set<String>,
+        includeSurnameTitle: Boolean = true,
+    ): List<String> {
+        val gAlias = resolvedGenderForRawLocked(entry, alias)
+        fun isCompatible(cand: String): Boolean {
+            if (cand == alias) return false
+            if (cannotLinkKey(alias, cand) in entry.cannotLink) return false
+            val gCand = resolvedGenderForRawLocked(entry, cand)
+            if (gAlias != CharacterGender.UNKNOWN && gCand != CharacterGender.UNKNOWN && gAlias != gCand) return false
+            return true
+        }
+        fun isBareFullPersonName(c: String): Boolean =
+            c.length in 2..4 &&
+                c.all(::isCjk) &&
+                c[0] !in NICKNAME_PREFIXES &&
+                !isPureGenericTitle(c) &&
+                !isDescriptiveGenericTitle(c) &&
+                directTitleRoleStatic(c) == null &&
+                !SURNAME_TITLE_ALIAS_REGEX.matches(c)
+
+        // 规则 1：阿X / 小X / 老X -> 完整名以 X 结尾（长度 2..4，如 阿澈 -> 褚澈）
         if (alias.length == 2 && alias[0] in NICKNAME_PREFIXES) {
             val tail = alias[1]
+            val matches = ArrayList<String>(2)
             for (c in candidates) {
-                if (c != alias && c.length in 2..4 && c.endsWith(tail) && c[0] !in NICKNAME_PREFIXES) {
+                if (c != alias && c.length in 2..4 && c.endsWith(tail) && c[0] !in NICKNAME_PREFIXES &&
+                    !isPureGenericTitle(c) && !isDescriptiveGenericTitle(c) && isCompatible(c)
+                ) {
                     matches.add(c)
                 }
             }
+            if (matches.isNotEmpty()) return matches
         }
-        // 规则 2：剥离中性/亲属称谓后缀（如 陈哥 <-> 陈野、林师姐 <-> 林清寒、宝叔 <-> 阿宝叔）
-        if (matches.isEmpty()) {
-            val stripped = NEUTRAL_TITLE_SUFFIX_REGEX.replace(alias, "")
-            if (stripped != alias && stripped.length >= 2 && stripped in candidates) {
-                matches.add(stripped)
-            } else if (alias.length == 2) {
-                for (c in candidates) {
-                    if (c != alias && c.length == 3 && c.endsWith(alias) && c[0] in NICKNAME_PREFIXES) {
+
+        // 规则 2：完整名 + 称谓/职业后缀（如 林清寒师姐 -> 林清寒、陈野峰主 -> 陈野、宝叔 -> 阿宝叔）
+        val stripped = EXPANDED_TITLE_SUFFIX_REGEX.replace(alias, "")
+        if (stripped != alias && stripped.length >= 2 && stripped in candidates && isCompatible(stripped)) {
+            return listOf(stripped)
+        }
+        if (alias.length == 2 && alias.last() in KINSHIP_SUFFIXES) {
+            val matches = ArrayList<String>(2)
+            for (c in candidates) {
+                if (c != alias && c.length == 3 && c.endsWith(alias) && c[0] in NICKNAME_PREFIXES && isCompatible(c)) {
+                    matches.add(c)
+                }
+            }
+            if (matches.isNotEmpty()) return matches
+        }
+
+        // 规则 3：全书唯一 2 字尾名 -> 3 字完整人名（如 清寒 -> 林清寒、七安 -> 许七安、晓晓 -> 周晓晓）
+        if (alias.length == 2 && alias.all(::isCjk) && alias[0] !in NICKNAME_PREFIXES &&
+            !isPureGenericTitle(alias) && directTitleRoleStatic(alias) == null && !SURNAME_TITLE_ALIAS_REGEX.matches(alias)
+        ) {
+            val matches = ArrayList<String>(2)
+            for (c in candidates) {
+                if (c.length == 3 && c.endsWith(alias) && isBareFullPersonName(c) && isCompatible(c)) {
+                    matches.add(c)
+                }
+            }
+            if (matches.size == 1) return matches
+        }
+
+        // 规则 4：全书唯一“单姓 + 称谓/尊称/官职” -> 同姓 2..3 字完整人名（如 林师姐 -> 林清寒、许大人 -> 许七安、魏公 -> 魏渊）
+        // 安全锁：若称谓自身带明确性别（如 林师姐=女 / 许公子=男），严格要求目标主名已具备同性别确认（拒绝与 UNKNOWN 盲并），
+        // 彻底杜绝冷启动期同姓异性配角（林师姐）误并到尚未定性的男主角（林动）身上！
+        if (includeSurnameTitle) {
+            val surnameMatch = SURNAME_TITLE_ALIAS_REGEX.matchEntire(alias)
+            if (surnameMatch != null && !isPureGenericTitle(alias) && !isDescriptiveGenericTitle(alias)) {
+                val surname = surnameMatch.groupValues[1][0]
+                if (surname in COMMON_SURNAMES) {
+                    val titleGender = when (directTitleRoleStatic(alias)) {
+                        DialogRole.FEMALE -> CharacterGender.FEMALE
+                        DialogRole.MALE -> CharacterGender.MALE
+                        DialogRole.NARRATION, null -> CharacterGender.UNKNOWN
+                    }
+                    val matches = ArrayList<String>(2)
+                    for (c in candidates) {
+                        if (c.length in 2..3 && c[0] == surname && isBareFullPersonName(c) && isCompatible(c)) {
+                            if (titleGender != CharacterGender.UNKNOWN &&
+                                resolvedGenderForRawLocked(entry, c) != titleGender
+                            ) {
+                                continue
+                            }
+                            matches.add(c)
+                        }
+                    }
+                    if (matches.size == 1) return matches
+                }
+            }
+        }
+
+        // 规则 5：外文译名中点简称 -> 唯一完整译名（如 克莱恩 -> 克莱恩·莫雷蒂、奥黛丽 -> 奥黛丽·霍尔）
+        if (alias.length >= 2 && '·' !in alias && '・' !in alias) {
+            val matches = ArrayList<String>(2)
+            for (c in candidates) {
+                if (('·' in c || '・' in c) && isCompatible(c)) {
+                    val segs = c.split('·', '・')
+                    if (segs.any { it == alias }) {
                         matches.add(c)
                     }
                 }
             }
+            if (matches.size == 1) return matches
         }
-        return matches
+
+        // 规则 6：NER 2 字前缀切碎残片吸收（如 许七 -> 许七安；仅当全书唯一 3 字前缀匹配且低频残片 score <= 2、主名主导 >= 3x）
+        if (alias.length == 2 && alias.all(::isCjk) &&
+            alias !in entry.manualOverrides && alias !in entry.manualVoices &&
+            alias[0] !in NICKNAME_PREFIXES && !isPureGenericTitle(alias) &&
+            directTitleRoleStatic(alias) == null && !SURNAME_TITLE_ALIAS_REGEX.matches(alias)
+        ) {
+            val aliasScore = effectiveSpeakerCountLocked(entry, alias) * 4 + (entry.nerEntities[alias]?.mentionCount ?: 0)
+            if (aliasScore in 1..2) {
+                val prefixCandidates = ArrayList<String>(2)
+                for (c in candidates) {
+                    if (c.length == 3 && c.startsWith(alias) && isBareFullPersonName(c)) {
+                        prefixCandidates.add(c)
+                    }
+                }
+                if (prefixCandidates.size == 1) {
+                    val only = prefixCandidates[0]
+                    val targetScore = effectiveSpeakerCountLocked(entry, only) * 4 + (entry.nerEntities[only]?.mentionCount ?: 0)
+                    if (targetScore >= maxOf(4, aliasScore * 3) && isCompatible(only)) {
+                        return listOf(only)
+                    }
+                }
+            }
+        }
+
+        return emptyList()
     }
 
     /** 计算确定性别名归并映射（manualAliases 优先；自动合并须同时满足：唯一候选 + 性别不冲突 + 不在 cannotLink） */
@@ -1100,6 +1410,7 @@ internal class BookCharacterGenderStore {
         val pool = LinkedHashSet<String>()
         val nerActive = entry.nerScannedChapters.isNotEmpty()
         pool.addAll(entry.manualOverrides.keys)
+        pool.addAll(entry.manualVoices.keys)
         pool.addAll(entry.onnxSpeakerCounts.keys)
         pool.addAll(entry.nerEntities.keys)
         if (!nerActive) {
@@ -1107,24 +1418,64 @@ internal class BookCharacterGenderStore {
             pool.addAll(entry.explicitlyNamed)
         }
         pool.removeAll(entry.ignoredNames)
+
+        fun resolveRoot(start: String): String {
+            var cur = start
+            val seen = HashSet<String>(4)
+            while (seen.add(cur)) {
+                cur = result[cur] ?: break
+            }
+            return cur
+        }
+
         if (pool.size >= 2) {
+            // Pass 1：先执行高确定性结构归并（昵称前缀 / 完整名后缀 / 2字尾名 / 外文译名中点 / NER 2字切碎前缀吸收），
+            // 确保诸如「许七 -> 许七安」「许七安大人 -> 许七安」先收敛为单一规范主名，避免干扰 Pass 2 的单姓称谓匹配。
             for (name in pool) {
                 if (name in result || name in entry.manualOverrides) continue
-                val targets = aliasCoreCandidate(name, pool)
+                val targets = aliasCoreCandidateLocked(entry, name, pool, includeSurnameTitle = false)
+                    .map { resolveRoot(it) }
+                    .distinct()
                 if (targets.size != 1) continue // 候选不唯一（如林澈与褚澈共存），严禁误并！
-                val rawTarget = targets[0]
-                val target = result[rawTarget] ?: rawTarget
+                val target = targets[0]
                 if (target == name || cannotLinkKey(name, target) in entry.cannotLink) continue
                 val gA = resolvedGenderForRawLocked(entry, name)
                 val gB = resolvedGenderForRawLocked(entry, target)
                 if (gA != CharacterGender.UNKNOWN && gB != CharacterGender.UNKNOWN && gA != gB) continue
-                // 主名优先选更长且非昵称前缀的完整名
                 val nameScore = effectiveSpeakerCountLocked(entry, name) + (entry.nerEntities[name]?.mentionCount ?: 0)
                 val targetScore = effectiveSpeakerCountLocked(entry, target) + (entry.nerEntities[target]?.mentionCount ?: 0)
-                val targetIsFull = target.length >= name.length && target[0] !in NICKNAME_PREFIXES
+                val nameIsTitledOrNick = name[0] in NICKNAME_PREFIXES ||
+                    SURNAME_TITLE_ALIAS_REGEX.matches(name) ||
+                    EXPANDED_TITLE_SUFFIX_REGEX.containsMatchIn(name)
+                val targetIsFull = (target.length >= name.length && target[0] !in NICKNAME_PREFIXES) || nameIsTitledOrNick
                 if (targetIsFull || targetScore >= nameScore) {
                     result[name] = target
                 }
+            }
+            for (k in result.keys.toList()) {
+                val root = resolveRoot(k)
+                if (root != k) result[k] = root
+            }
+
+            // Pass 2：在已收敛的活跃规范主名集合上执行「单姓 + 称谓/官职」归并（如 许银锣/许公子 -> 许七安、林师姐 -> 林清寒）
+            val activeRoots = pool.filterTo(LinkedHashSet(pool.size)) { it !in result }
+            for (name in activeRoots) {
+                if (name in result || name in entry.manualOverrides || !SURNAME_TITLE_ALIAS_REGEX.matches(name)) continue
+                val targets = aliasCoreCandidateLocked(entry, name, activeRoots, includeSurnameTitle = true)
+                    .map { resolveRoot(it) }
+                    .distinct()
+                if (targets.size != 1) continue
+                val target = targets[0]
+                if (target == name || cannotLinkKey(name, target) in entry.cannotLink) continue
+                val gA = resolvedGenderForRawLocked(entry, name)
+                val gB = resolvedGenderForRawLocked(entry, target)
+                if (gA != CharacterGender.UNKNOWN && gB != CharacterGender.UNKNOWN && gA != gB) continue
+                result[name] = target
+            }
+            // 拍平传递链（确保 alias -> 最终规范主名，一步直达）
+            for (k in result.keys.toList()) {
+                val root = resolveRoot(k)
+                if (root != k) result[k] = root
             }
         }
         entry.autoAliasCache = result
@@ -1190,6 +1541,7 @@ internal class BookCharacterGenderStore {
             val nerActive = entry.nerScannedChapters.isNotEmpty()
             val allNames = LinkedHashSet<String>()
             allNames.addAll(entry.manualOverrides.keys)
+            allNames.addAll(entry.manualVoices.keys)
             allNames.addAll(entry.onnxSpeakerCounts.keys)
             allNames.addAll(entry.nerEntities.keys)
             if (!nerActive) {
@@ -1205,9 +1557,13 @@ internal class BookCharacterGenderStore {
                 val members = listOf(name) + (groupedAliases[name]?.sorted().orEmpty())
                 val totalSpeakerCount = members.sumOf { effectiveSpeakerCountLocked(entry, it) }
                 val isManual = name in entry.manualOverrides
-                val qualified = isManual || members.any { isConfirmedCharacter(entry, it) }
+                val boundVoice = entry.manualVoices[name]
+                    ?: members.firstNotNullOfOrNull { entry.manualVoices[it] }
+                val qualified = isManual || boundVoice != null || members.any { isConfirmedCharacter(entry, it) }
                 if (!qualified) continue
-                mentionWeight[name] = members.sumOf { entry.nerEntities[it]?.mentionCount ?: 0 }
+                val totalMentionCount = members.sumOf { entry.nerEntities[it]?.mentionCount ?: 0 }
+                val totalChapters = members.flatMapTo(HashSet()) { entry.nerEntities[it]?.chapters.orEmpty() }.size
+                mentionWeight[name] = totalMentionCount
 
                 val manual = entry.manualOverrides[name]
                 var sf = 0
@@ -1243,6 +1599,11 @@ internal class BookCharacterGenderStore {
                 }
                 val kind = if (members.any { entry.nerEntities[it]?.kind == "PER" }) "PER"
                 else entry.nerEntities[name]?.kind ?: "PER"
+                val isDescriptive = isDescriptiveGenericTitle(name)
+                val isMinor = !isManual &&
+                    boundVoice == null &&
+                    totalSpeakerCount == 0 &&
+                    (kind == "ROLE" || isDescriptive || (nerActive && totalMentionCount < 2 && totalChapters < 2))
                 result.add(
                     BookCharacterEntry(
                         name = name,
@@ -1258,11 +1619,15 @@ internal class BookCharacterGenderStore {
                         source = src,
                         hasConflict = conflict && !isManual,
                         kind = kind,
+                        voiceModelId = boundVoice,
+                        mentionCount = totalMentionCount,
+                        isMinor = isMinor,
                     )
                 )
             }
             result.sortWith(
-                compareByDescending<BookCharacterEntry> { it.isManual }
+                compareByDescending<BookCharacterEntry> { it.isManual || it.voiceModelId != null }
+                    .thenBy { it.isMinor }
                     .thenByDescending { it.speakerCount * 4 + (mentionWeight[it.name] ?: 0) + it.strongFemale + it.weakFemale + it.strongMale }
                     .thenBy { it.name }
             )
@@ -1611,13 +1976,40 @@ internal class BookCharacterGenderStore {
             "莫非", "管理", "景色", "夏天", "苏醒", "许久", "许多", "陈旧", "陆续", "胡说",
             "胡乱", "江边", "江湖", "石块", "石头", "田野", "钱财", "毛病", "雷鸣", "大声",
             "冷声", "低声", "轻声", "沉声", "抱怨",
+            "白衣", "白袍", "白裙", "白发", "白雾", "白雪", "黑衣", "黑袍", "黑影", "黑雾",
+            "黑夜", "红衣", "红袍", "红光", "红颜", "青衣", "青袍", "青衫", "青铜", "青石",
+            "青山", "金丹", "金币", "金银", "金牌", "黄袍", "黄金", "黄河", "马车", "马匹",
+            "马蹄", "马背", "周遭", "四周", "高处", "高空", "高手", "高墙", "高山", "高速",
+            "高楼", "张嘴", "张口", "张望", "张开", "王国", "王府", "王宫", "王座", "王冠",
+            "王位", "石碑", "石门", "石柱", "石阶", "石桌", "石凳", "石壁", "石室", "林中",
+            "林木", "林海", "钱庄", "钱袋", "钱包", "金钱", "田地", "田间", "叶落", "叶片",
+            "江河", "江水", "江面", "江山", "水面", "水流", "水花", "水滴", "风云", "风暴",
+            "风声", "雷电", "雷声", "雷霆", "阳光", "日光", "月光", "月色", "星光", "星空",
+            "火光", "火焰", "云雾", "云层", "云端", "山峰", "山谷", "山门", "山顶", "山下",
+            "山上", "方才", "方向", "方面", "方法", "方式", "时间", "时候", "时刻", "柳树",
+            "杨柳", "陈设", "谢礼", "谢谢", "感谢", "胡闹", "胡扯", "万分", "万物", "万里",
+            "万丈", "安稳", "安全", "安静", "安心", "平安", "平时", "平常", "平静", "明白",
+            "明显", "明亮", "明了", "成功", "成就", "成熟", "成长", "成本", "成群", "关门",
+            "关闭", "关键", "关心", "关系", "关于", "和平", "和气", "和尚", "温和", "连连",
+            "连续", "连接", "冷漠", "冷静", "冷风", "冷气", "冷汗", "空旷", "空中", "空气",
+            "空间", "空手", "能够", "能力", "能量", "经过", "经验", "经常", "经理", "相信",
+            "相反", "相同", "相当", "相对", "相连", "相视", "相处", "相见", "家伙", "家族",
+            "家人", "家主", "家丁", "车厢", "车窗", "车门", "车夫", "步伐", "步子", "脚步",
         )
 
         private val PURE_GENERIC_TITLE_REGEX = Regex(
             """^(?:[大二三四五小老]?)(?:少女|姑娘|仙子|小姐|姐姐|妹妹|师姐|师妹|夫人|丫鬟|女修|女侠|女鬼|圣女|魔女|公主|郡主|王妃|皇后|太后|姨娘|师娘|师母|婆婆|老妇|老妪|大姐|大娘|阿姨|女士|太太|娘子|丫头|女子|女孩|女人|美人|少年|男子|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师|大叔|大哥|老弟|男孩|男生|老板|队长|前辈|道友|同学|老太太|小姑娘|小伙子)$"""
         )
 
+        /** 带颜色/外貌/年龄/服饰修饰词的泛称路人（如 白衣少女 / 黑袍老者 / 中年大汉 / 胖掌柜 / 长腿少女） */
+        private val DESCRIPTIVE_GENERIC_TITLE_REGEX = Regex(
+            """^(?:黑衣|白衣|红衣|青衣|蓝衣|紫衣|绿衣|灰衣|黄衣|玄衣|素衣|锦衣|布衣|麻衣|黑袍|白袍|红袍|青袍|紫袍|灰袍|蓝袍|黄袍|长袍|道袍|青衫|白衫|长衫|白裙|红裙|青裙|粉裙|绿裙|紫裙|黑纱|白纱|红纱|金甲|银甲|黑甲|铁甲|白发|黑发|红发|金发|银发|长发|短发|粉毛|黄毛|红毛|蓝毛|银毛|绿毛|长腿|大胸|纤细|年轻|年迈|年老|年幼|年长|中年|老年|高大|魁梧|矮胖|微胖|瘦削|精瘦|清瘦|瘦小|独眼|断臂|瘸腿|秃头|光头|蒙面|神秘|陌生|冷面|冷峻|威严|凶狠|阴鸷|醉酒|持刀|带剑|背剑|黑脸|红脸|白面|俊美|美貌|貌美|绝美|娇小|胖|瘦|矮|高|老|小|大)+(?:少女|姑娘|仙子|小姐|女子|女孩|女人|美人|妇人|老妇|老妪|老太|老太太|婆婆|丫头|丫鬟|少妇|贵妇|魔女|圣女|女修|女侠|少年|男子|男人|男孩|男生|青年|中年|大汉|壮汉|汉子|老者|老人|老头|书生|公子|少爷|老爷|大叔|大爷|小伙|小伙子|小孩|孩子|掌柜|管家|小二|伙计|侍卫|护卫|士兵|兵卒|衙役|捕快|差役|太监|宫女|仆人|下人|奴仆|家丁|门房|车夫|船夫|渔夫|农夫|猎户|樵夫|乞丐|和尚|尼姑|道士|道长|僧人|侠客|剑客|刀客|刺客|杀手|贼人|强盗|山贼|土匪|魔头|魔修|散修|修士|武者|强者|高手|长老|执事|弟子|师兄|师姐|师弟|师妹|人|客|者|徒|贼|匪|兵|卒|卫|女|男)$"""
+        )
+
         internal fun isPureGenericTitle(name: String): Boolean = PURE_GENERIC_TITLE_REGEX.matches(name)
+
+        internal fun isDescriptiveGenericTitle(name: String): Boolean =
+            name.length >= 3 && DESCRIPTIVE_GENERIC_TITLE_REGEX.matches(name)
 
         private val QUOTE_SPAN_REGEX = Regex("""“[^”]*”""")
         private val SENTENCE_SPLIT_REGEX = Regex("""[。！？!?\n]+""")
@@ -1630,6 +2022,16 @@ internal class BookCharacterGenderStore {
             """(?:少年|男子|男人|大汉|老者|老头|师兄|师弟|兄长|公子|少爷|老爷|长老|汉子|壮汉|男修|皇子|王爷|将军|皇帝|大侠|先生|师叔|师伯|道长|和尚|大师|大叔|大哥|老弟|男孩|男生|[\u4e00-\u9fff](?:叔|伯|爷|哥))$"""
         )
         private val NEUTRAL_TITLE_SUFFIX_REGEX = Regex("""(?:等人|身影|本人|峰主|宗主|掌门|阁主|城主|殿主|大人|前辈|道友|同学|队长|老板)$""")
+
+        /** 完整名后接常见称谓/职业后缀（用于归并 `林清寒师姐 -> 林清寒`、`许七安大人 -> 许七安`；刻意不含封号类 公主/王爷/皇后 防误伤独立封号） */
+        private val EXPANDED_TITLE_SUFFIX_REGEX = Regex(
+            """(?:等人|身影|本人|峰主|宗主|掌门|阁主|城主|殿主|谷主|帮主|门主|楼主|堂主|坛主|舵主|家主|族长|村长|镇长|县令|大人|前辈|道友|同学|队长|老板|先生|大师|长老|护法|使者|统领|将军|校尉|银锣|金锣|铜锣|侍郎|尚书|学士|博士|教授|医生|大夫|警官|警长|督察|船长|团长|营长|连长|班长|主任|经理|总监|总裁|董事长|律师|记者|老师|教练|师傅|师父|道长|真人|上人|仙人|圣人|大帝|至尊|老祖|圣女|圣子|神女|神子|师兄|师弟|师姐|师妹|公子|少爷|小姐|姑娘|仙子)$"""
+        )
+
+        /** 单姓 + 称谓/尊称/官职（如 `林师姐` / `林姑娘` / `许大人` / `许银锣` / `魏公` / `陈哥`） */
+        private val SURNAME_TITLE_ALIAS_REGEX = Regex(
+            """^([\u4e00-\u9fff])(?:师姐|师妹|师兄|师弟|姑娘|小姐|仙子|夫人|太太|女士|姐姐|妹妹|大姐|阿姨|公子|少爷|老爷|大爷|先生|大人|长老|宗主|峰主|掌门|阁主|城主|殿主|家主|族长|帮主|门主|老祖|真人|道长|大师|前辈|将军|统领|校尉|银锣|金锣|铜锣|老板|队长|主任|经理|总监|总裁|老师|教授|博士|医生|大夫|警官|警长|公|老|叔|伯|爷|哥|姐|妹|弟|总|导|董)$"""
+        )
 
         internal fun directTitleRoleStatic(name: String): DialogRole? {
             val isMale = DIRECT_MALE_TITLE_REGEX.containsMatchIn(name)

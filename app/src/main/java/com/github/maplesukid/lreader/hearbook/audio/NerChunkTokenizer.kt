@@ -66,15 +66,48 @@ internal class NerChunkTokenizer(
         private val BRACKET_STRIP_REGEX = Regex("[【】\\[\\]]")
 
         private val PRONOUN_STOP_WORDS = setOf(
-            "他", "她", "它", "我", "你", "您", "我们", "你们", "他们", "她们", "它们", "咱们", "自己", "众人", "大家",
+            "他", "她", "它", "我", "你", "您", "我们", "你们", "他们", "她们", "它们", "咱们",
+            "自己", "本人", "对方", "彼此", "人家", "诸位", "各位",
+            "众人", "大家", "大伙", "大伙儿", "所有人", "其他人", "旁人", "外人", "众人等",
         )
 
-        /** 极小范围纯泛称/非人名过滤（仅剔除明显非具体角色词，保留外文名/罕见姓/昵称） */
+        /** 极小范围纯泛称/非人名过滤（剔除明显非具体角色词与常见群像/抽象名词，保留外文名/罕见姓/昵称） */
         private val MINIMAL_GENERIC_STOP_WORDS = setOf(
             "书生", "兄长", "先生", "大师", "女帝", "上苍", "元神", "六神", "京兆府",
             "众人", "大家", "两人", "二人", "三人", "几人", "少年", "少女", "女子", "男子",
             "女人", "男人", "老者", "大汉", "姑娘", "仙子", "丫鬟", "系统", "提示",
+            "青年", "中年", "老人", "老头", "老太", "老太太", "小孩", "孩子", "小伙", "小伙子",
+            "小姑娘", "丫头", "仆人", "下人", "伙计", "掌柜", "小二", "店小二", "侍卫", "护卫",
+            "士兵", "衙役", "捕快", "百姓", "村民", "路人", "食客", "宾客", "观众", "群众",
+            "网友", "太监", "宫女", "车夫", "大夫", "郎中", "黑衣人", "白衣人", "神秘人", "来人",
+            "敌人", "对手", "家伙", "小子", "东西", "玩意", "声音", "身影", "背影", "人物",
+            "角色", "主角", "配角", "反派", "朝廷", "官府", "皇宫", "京城", "宗门", "家族",
+            "学院", "书院", "天地", "苍穹", "世界", "面板", "界面", "任务", "提示音",
         )
+
+        /** 无论 NER 标成 PER 还是 ROLE 都绝不可能是具体角色的非人名/群像/抽象词 */
+        private val ABSTRACT_NON_PERSON_WORDS = setOf(
+            "系统", "提示", "提示音", "面板", "界面", "任务", "天地", "苍穹", "世界",
+            "朝廷", "官府", "皇宫", "京城", "宗门", "学院", "书院", "声音", "身影", "背影",
+            "众人", "大家", "所有人", "其他人", "两人", "二人", "三人", "几人", "人们",
+            "群众", "百姓", "围观群众", "村民", "路人", "东西", "玩意",
+        )
+
+        /**
+         * 指示词+泛称 / 数词+量词群像前缀：
+         * - 拦掉 NER 常见的“一个青年/那个女孩/两名侍卫/这小子/那家伙/所有人”等脏切片；
+         * - 刻意放行数词+排行称谓（如 二小姐/三姑娘/四小姐/五小姐/七姑娘/三老太），避免误杀古言/宅斗高频角色。
+         */
+        private val NOISE_PREFIX_REGEX = Regex(
+            """^(?:(?:这|那|哪|某|每|各|另|别|其|所|众|诸)(?:个|位|名|群|批|伙|帮|拨|对|双|些|众|余|人|男子|女子|男人|女人|少年|少女|青年|中年|老者|老人|老头|老太|姑娘|小姐|家伙|小子|丫头|孩子|小孩|大汉|壮汉|侍卫|黑衣人|白衣人|修士|声音|身影|背影|东西|玩意)|(?:一|两|俩|三|四|五|六|七|八|九|十|几|多|数)(?:个|位|名|群|批|伙|帮|拨|对|双|些|众|余|人|黑衣人|白衣人|侍卫|护卫|士兵|修士|男子|女子|男人|女人|少年|少女|青年|中年|老者|大汉|壮汉|声音|身影|背影|东西|玩意))"""
+        )
+
+        /** 明显动作/身体部位/声音拖尾（拦掉 NER 误把后接谓语或部位词框进实体的脏切片） */
+        private val NOISE_TRAILING_REGEX = Regex(
+            """(?:说道|笑道|问道|答道|喊道|叫道|喝道|叹道|哼道|怒道|骂道|轻笑|冷笑|沉声|低声|轻声|高声|大声|开口|回应|抬头|低头|转身|回头|点头|摇头|看着|望着|盯着|听着|笑着|说着|哭着|走来|过来|过去|出来|进去|起来|下来|手里|手中|身上|身子|脸上|眼里|心中|眼中|耳边|声音|背影|身影|脚步|目光|眼神|眉头|嘴角|双手|拳头)$"""
+        )
+
+        private val TRAILING_PARTICLE_CHARS = "的了着过"
 
         fun fromFile(vocabFile: File): NerChunkTokenizer =
             NerChunkTokenizer(WordPieceTokenizer.fromFile(vocabFile))
@@ -109,14 +142,29 @@ internal class NerChunkTokenizer(
         fun compressQuotes(rawText: String): String =
             compressQuotesWithMap(rawText).second
 
-        /** 最小实体清洗：去括号与首尾空白，过滤单字、纯代词、含标点/引号/空白脏切；保留外文名/罕见姓/昵称 */
+        /** 最小实体清洗：去括号、修剪拖尾助词（的/了/着/过），过滤单字、数字、代词、指示量词脏切与动作拖尾；保留外文名/罕见姓/昵称 */
         fun cleanEntityName(raw: String, kind: EntityKind = EntityKind.PER): String? {
-            val cleaned = BRACKET_STRIP_REGEX.replace(raw, "").trim()
+            var cleaned = BRACKET_STRIP_REGEX.replace(raw, "").trim()
+            while (cleaned.length >= 3 && cleaned.last() in TRAILING_PARTICLE_CHARS) {
+                cleaned = cleaned.substring(0, cleaned.length - 1).trim()
+            }
             if (cleaned.length !in 2..12) return null
-            if (cleaned.any { it.isWhitespace() || it == '“' || it == '”' || it == '，' || it == '。' || it == '！' || it == '？' || it == '；' || it == '：' || it == '\n' }) {
+            if (cleaned.first() == '·' || cleaned.first() == '・' || cleaned.last() == '·' || cleaned.last() == '・') {
                 return null
             }
-            if (cleaned in PRONOUN_STOP_WORDS) return null
+            if (cleaned.any {
+                    it.isWhitespace() || it.isDigit() ||
+                        it == '“' || it == '”' || it == '「' || it == '」' || it == '『' || it == '』' ||
+                        it == '"' || it == '\'' || it == '，' || it == '。' || it == '！' || it == '？' ||
+                        it == '；' || it == '：' || it == '、' || it == ',' || it == '.' || it == '!' ||
+                        it == '?' || it == ';' || it == ':' || it == '\n'
+                }
+            ) {
+                return null
+            }
+            if (cleaned in PRONOUN_STOP_WORDS || cleaned in ABSTRACT_NON_PERSON_WORDS) return null
+            if (NOISE_PREFIX_REGEX.containsMatchIn(cleaned)) return null
+            if (NOISE_TRAILING_REGEX.containsMatchIn(cleaned)) return null
             if (kind == EntityKind.PER && cleaned in MINIMAL_GENERIC_STOP_WORDS) return null
             return cleaned
         }

@@ -266,6 +266,8 @@ class HearBookViewModel(
     suspend fun beginModelPackTeardown() = HearBookSession.beginModelPackTeardown()
     suspend fun applyDialogClassifierChange() = HearBookSession.applyDialogClassifierChange()
     fun onDialogClassifierChanged() = HearBookSession.onDialogClassifierChanged()
+    fun startRoleModelsDownload() = HearBookSession.startRoleModelsDownload()
+    fun cancelRoleModelsDownload() = HearBookSession.cancelRoleModelsDownload()
     internal val charScanProgress = HearBookSession.charScanProgress
     internal fun isRoleModelsReady(): Boolean = HearBookSession.isRoleModelsReady()
     internal suspend fun loadBookCharacters(bookId: String, includeUnspoken: Boolean = true): List<BookCharacterEntry> =
@@ -282,6 +284,14 @@ class HearBookViewModel(
         role: DialogRole,
         includeUnspoken: Boolean = true,
     ): List<BookCharacterEntry> = HearBookSession.setBookCharacterRole(bookId, name, role, includeUnspoken)
+    internal suspend fun setBookCharacterVoice(
+        bookId: String,
+        name: String,
+        modelId: String?,
+        includeUnspoken: Boolean = true,
+    ): List<BookCharacterEntry> = HearBookSession.setBookCharacterVoice(bookId, name, modelId, includeUnspoken)
+    fun regenerateChapterAudio(bookId: String, chapter: Int) =
+        HearBookSession.regenerateChapterAudio(bookId, chapter)
     internal suspend fun clearBookCharacterOverride(
         bookId: String,
         name: String,
@@ -303,6 +313,11 @@ class HearBookViewModel(
         name: String,
         includeUnspoken: Boolean = true,
     ): List<BookCharacterEntry> = HearBookSession.removeBookCharacter(bookId, name, includeUnspoken)
+    internal suspend fun removeBookCharacters(
+        bookId: String,
+        names: Collection<String>,
+        includeUnspoken: Boolean = true,
+    ): List<BookCharacterEntry> = HearBookSession.removeBookCharacters(bookId, names, includeUnspoken)
     suspend fun quiesceAudioTasks() = HearBookSession.quiesceAudioTasks()
     fun clearAudioState() = HearBookSession.clearAudioState()
     fun batchChapters(indices: List<Int>) = HearBookSession.batchChapters(indices)

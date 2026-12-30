@@ -220,12 +220,15 @@ fun HearBookVoicePacksScreen() {
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
                             )
-                        } else if (!dl.error.isNullOrEmpty()) {
-                            Text(
-                                dl.error!!,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
+                        } else {
+                            val errMsg = dl.error
+                            if (!errMsg.isNullOrEmpty()) {
+                                Text(
+                                    errMsg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
                     }
 

@@ -173,6 +173,27 @@ class HearBookTts(context: Context) {
             )
         }
 
+        /**
+         * 单片段音色最终解析：
+         * 1. 若该片段带有说话人锚点且角色表绑定了已下载就绪的专属离线音色，优先使用专属音色；
+         * 2. 否则按默认三角色路由（旁白 / 男对白 / 女对白）兜底，绝不因专属音色未下载而报错。
+         */
+        internal fun resolvePieceModel(
+            piece: DialogScriptParser.ScriptPiece,
+            routing: RoleVoiceRouting,
+            lookupCharacterVoice: (String) -> String?,
+            isModelReady: (String) -> Boolean,
+        ): String {
+            val spk = piece.speaker
+            if (!spk.isNullOrBlank()) {
+                val bound = lookupCharacterVoice(spk)
+                    ?.let { TtsModels.normalizeId(it) }
+                    ?.takeIf { it != TtsModels.SYSTEM && isModelReady(it) }
+                if (bound != null) return bound
+            }
+            return routing.modelFor(piece.role)
+        }
+
         /** 兼容已有调用与单测的轻量转发 */
         internal fun splitDialogSpans(text: String, prevContext: String = ""): List<DialogSpan> =
             DialogScriptParser.splitSingleSentence(text, prevContext)
@@ -389,7 +410,8 @@ class HearBookTts(context: Context) {
 
     /** 整章加载后通知当前剧本引擎做预处理（规则模式与 ONNX 模式均接入整书角色表，ONNX 模式额外建完整引号槽位索引） */
     fun prepareChapterScript(chapterKey: String, allSentences: List<String>, rawChapterText: String = "") {
-        if (dialogVoiceId == DIALOG_VOICE_OFF && dialogFemaleVoiceId == DIALOG_VOICE_OFF) return
+        val bookId = chapterKey.substringBefore('#').takeIf { '#' in chapterKey }.orEmpty()
+        if (dialogVoiceId == DIALOG_VOICE_OFF && dialogFemaleVoiceId == DIALOG_VOICE_OFF && !characterStore.hasAnyManualVoice(bookId)) return
         val cacheKey = "$chapterKey|$skipBrackets|${allSentences.size}|${rawChapterText.length}"
         if (cacheKey == lastPreparedChapterKey) return
         val skip = skipBrackets
@@ -760,6 +782,13 @@ class HearBookTts(context: Context) {
         return ok
     }
 
+    /** 手动绑定或清除某角色的专属离线音色，并清空内存中的剧本解析缓存 */
+    internal fun setBookCharacterVoice(bookId: String, name: String, modelId: String?): Boolean {
+        val ok = characterStore.setManualVoice(bookId, name, modelId)
+        if (ok) invalidateBookScriptCache(bookId)
+        return ok
+    }
+
     /** 撤销某角色的手动更正（恢复自动识别） */
     internal fun clearBookCharacterOverride(bookId: String, name: String): Boolean {
         val ok = characterStore.clearManualRole(bookId, name)
@@ -772,6 +801,13 @@ class HearBookTts(context: Context) {
         val ok = characterStore.removeCharacter(bookId, name)
         if (ok) invalidateBookScriptCache(bookId)
         return ok
+    }
+
+    /** 批量删除并屏蔽多条角色记录（供角色表一键清理次要噪音使用） */
+    internal fun removeBookCharacters(bookId: String, names: Collection<String>): Int {
+        val removed = characterStore.removeCharacters(bookId, names)
+        if (removed > 0) invalidateBookScriptCache(bookId)
+        return removed
     }
 
     /** 清空该书在内存里的剧本解析槽位缓存，使后续新生成的音频立刻按最新角色表生效 */
@@ -867,17 +903,19 @@ class HearBookTts(context: Context) {
         val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
             TtsModelStorage.isModelReady(appContext, it)
         }
+        val bookId = chapterKey.substringBefore('#').takeIf { '#' in chapterKey }.orEmpty()
+        val multiEnabled = routing.multiRoleEnabled || characterStore.hasAnyManualVoice(bookId)
         activeSynthCount.incrementAndGet()
         try {
             val pieces = scriptEngine.parseGroup(
                 chapterKey = chapterKey,
                 cleanedSentences = listOf(speakText),
                 maxSegChars = maxSeg,
-                multiRoleEnabled = routing.multiRoleEnabled,
+                multiRoleEnabled = multiEnabled,
                 dualGender = routing.dualGender,
                 splitFn = ::splitSegments,
             )
-            return synthesizePieces(pieces, outFile, previewFile, onPreviewReady)
+            return synthesizePieces(pieces, outFile, previewFile, onPreviewReady, bookId = bookId)
         } finally {
             activeSynthCount.decrementAndGet()
         }
@@ -890,6 +928,7 @@ class HearBookTts(context: Context) {
     internal fun parseGroupPieces(
         groupSentences: List<String>,
         chapterKey: String = "",
+        groupStartSentenceIndex: Int = -1,
     ): List<DialogScriptParser.ScriptPiece> {
         val model = modelId
         val skip = skipBrackets
@@ -897,6 +936,8 @@ class HearBookTts(context: Context) {
         val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
             TtsModelStorage.isModelReady(appContext, it)
         }
+        val bookId = chapterKey.substringBefore('#').takeIf { '#' in chapterKey }.orEmpty()
+        val multiEnabled = routing.multiRoleEnabled || characterStore.hasAnyManualVoice(bookId)
         val cleanedList = groupSentences.map { cleanSentence(it, skip) }
         activeSynthCount.incrementAndGet()
         return try {
@@ -904,8 +945,9 @@ class HearBookTts(context: Context) {
                 chapterKey = chapterKey,
                 cleanedSentences = cleanedList,
                 maxSegChars = maxSeg,
-                multiRoleEnabled = routing.multiRoleEnabled,
+                multiRoleEnabled = multiEnabled,
                 dualGender = routing.dualGender,
+                groupStartSentenceIndex = groupStartSentenceIndex,
                 splitFn = ::splitSegments,
             )
         } finally {
@@ -913,16 +955,18 @@ class HearBookTts(context: Context) {
         }
     }
 
-    /** 直接合成已解析好角色的片段列表（保留男女/旁白角色，不再重复解析） */
+    /** 直接合成已解析好角色的片段列表（保留男女/旁白角色与说话人专属音色，不再重复解析） */
     internal suspend fun synthesizePreparsedPieces(
         pieces: List<DialogScriptParser.ScriptPiece>,
         outFile: File,
+        chapterKey: String = "",
     ): Int {
         if (!ensure()) {
             val err = if (isCurrentModelMissing()) TtsError.ModelMissing else TtsError.Load()
             throw HearBookTtsException(err)
         }
-        return synthesizePieces(pieces, outFile)
+        val bookId = chapterKey.substringBefore('#').takeIf { '#' in chapterKey }.orEmpty()
+        return synthesizePieces(pieces, outFile, bookId = bookId)
     }
 
     /**
@@ -936,6 +980,7 @@ class HearBookTts(context: Context) {
         onPreviewReady: ((file: File, durMs: Int) -> Unit)? = null,
         onSentenceStarts: ((IntArray) -> Unit)? = null,
         chapterKey: String = "",
+        groupStartSentenceIndex: Int = -1,
     ): Int {
         if (!ensure()) {
             val err = if (isCurrentModelMissing()) TtsError.ModelMissing else TtsError.Load()
@@ -947,15 +992,19 @@ class HearBookTts(context: Context) {
         val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
             TtsModelStorage.isModelReady(appContext, it)
         }
+        val resolvedChKey = chapterKey.ifEmpty { outFile.parentFile?.name.orEmpty() }
+        val bookId = resolvedChKey.substringBefore('#').takeIf { '#' in resolvedChKey }.orEmpty()
+        val multiEnabled = routing.multiRoleEnabled || characterStore.hasAnyManualVoice(bookId)
         val cleanedList = groupSentences.map { cleanSentence(it, skip) }
         activeSynthCount.incrementAndGet()
         try {
             val pieces = scriptEngine.parseGroup(
-                chapterKey = chapterKey.ifEmpty { outFile.parentFile?.name.orEmpty() },
+                chapterKey = resolvedChKey,
                 cleanedSentences = cleanedList,
                 maxSegChars = maxSeg,
-                multiRoleEnabled = routing.multiRoleEnabled,
+                multiRoleEnabled = multiEnabled,
                 dualGender = routing.dualGender,
+                groupStartSentenceIndex = groupStartSentenceIndex,
                 splitFn = ::splitSegments,
             )
             var capturedStarts: IntArray? = null
@@ -966,6 +1015,7 @@ class HearBookTts(context: Context) {
                 onPreviewReady = onPreviewReady,
                 sentenceCount = groupSentences.size,
                 onSentenceStarts = { capturedStarts = it },
+                bookId = bookId,
             )
             capturedStarts?.let { onSentenceStarts?.invoke(it) }
             return dur
@@ -981,18 +1031,17 @@ class HearBookTts(context: Context) {
         onPreviewReady: ((file: File, durMs: Int) -> Unit)? = null,
         sentenceCount: Int = 0,
         onSentenceStarts: ((IntArray) -> Unit)? = null,
+        bookId: String = "",
     ): Int {
         activeSynthCount.incrementAndGet()
         try {
             val tStart = SystemClock.elapsedRealtime()
         val model = modelId
         val voice = voiceId
-        val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId) {
-            TtsModelStorage.isModelReady(appContext, it)
-        }
+        val isReadyFn: (String) -> Boolean = { TtsModelStorage.isModelReady(appContext, it) }
+        val routing = resolveVoiceRouting(model, dialogVoiceId, dialogFemaleVoiceId, isReadyFn)
         val extraMaleModel = routing.extraMaleModel
         val extraFemaleModel = routing.extraFemaleModel
-        val hasMultiRole = routing.multiRoleEnabled
         val e = if (model == TtsModels.SYSTEM) system else sherpa
 
         if (pieces.isEmpty()) {
@@ -1002,14 +1051,39 @@ class HearBookTts(context: Context) {
             if (sentenceCount > 0) onSentenceStarts?.invoke(IntArray(sentenceCount))
             return 250
         }
+        val pieceModels = pieces.map { piece ->
+            resolvePieceModel(
+                piece = piece,
+                routing = routing,
+                lookupCharacterVoice = { spk ->
+                    if (bookId.isNotEmpty()) characterStore.lookupVoiceModel(bookId, spk) else null
+                },
+                isModelReady = isReadyFn,
+            )
+        }
+        val hasMultiRole = routing.multiRoleEnabled || pieceModels.any { it != routing.narrationModel }
         val nNarr = pieces.count { it.role == DialogRole.NARRATION }
         val nMale = pieces.count { it.role == DialogRole.MALE }
         val nFem = pieces.count { it.role == DialogRole.FEMALE }
-        if (extraMaleModel != null && (nMale > 0 || (nFem > 0 && extraFemaleModel == extraMaleModel))) {
-            dialogSherpa.prepare(extraMaleModel)
+        val extraModels = LinkedHashSet<String>(3)
+        if (extraMaleModel != null) extraModels.add(extraMaleModel)
+        if (extraFemaleModel != null) extraModels.add(extraFemaleModel)
+        for (pm in pieceModels) {
+            if (pm != routing.narrationModel && pm != TtsModels.SYSTEM) extraModels.add(pm)
         }
-        if (extraFemaleModel != null && extraFemaleModel != extraMaleModel && nFem > 0) {
-            femaleDialogSherpa.prepare(extraFemaleModel)
+        val extraList = extraModels.toList()
+        val slot1Model = extraList.getOrNull(0)
+        val slot2Model = extraList.getOrNull(1)
+        // 当旁白走系统语音时，主离线槽 sherpa 闲置，可直接承接第 3 个离线音色包，零重载且不突破既有 3 引擎上限
+        val slot3Model = if (model == TtsModels.SYSTEM) extraList.getOrNull(2) else null
+        if (slot1Model != null && pieceModels.any { it == slot1Model }) {
+            dialogSherpa.prepare(slot1Model)
+        }
+        if (slot2Model != null && pieceModels.any { it == slot2Model }) {
+            femaleDialogSherpa.prepare(slot2Model)
+        }
+        if (slot3Model != null && pieceModels.any { it == slot3Model }) {
+            sherpa.prepare(slot3Model)
         }
         val chunks = ArrayList<FloatArray>(pieces.size * 2)
         var samples = 0
@@ -1017,6 +1091,8 @@ class HearBookTts(context: Context) {
         val rateHint = e.sampleRate.takeIf { it > 0 } ?: TtsModels.byId(model).sampleRate
         val sentStartSamples = if (sentenceCount > 0) IntArray(sentenceCount) { -1 } else null
         var lastRole: DialogRole? = null
+        var lastModel: String? = null
+        var lastSpeaker: String? = null
         HearBookLog.info(
             "合成",
             "开始 ${pieces.size} 段（旁白$nNarr/男$nMale/女$nFem），narr=$model male=${routing.maleModel} female=${routing.femaleModel}",
@@ -1030,7 +1106,7 @@ class HearBookTts(context: Context) {
             val segChunks = ArrayList<FloatArray>(2)
             try {
                 val rNow = e.sampleRate.takeIf { it > 0 } ?: rateHint
-                val desiredModel = routing.modelFor(piece.role)
+                val desiredModel = pieceModels[idx]
                 val targetEngine: LocalTts
                 val targetRef: VoiceRef
                 when {
@@ -1038,12 +1114,20 @@ class HearBookTts(context: Context) {
                         targetEngine = e
                         targetRef = VoiceRef(model, voice)
                     }
-                    desiredModel == extraMaleModel && dialogSherpa.state.value == EngineState.Ready -> {
+                    desiredModel == slot1Model && dialogSherpa.state.value == EngineState.Ready -> {
                         targetEngine = dialogSherpa
                         targetRef = VoiceRef(desiredModel, 0)
                     }
-                    desiredModel == extraFemaleModel && femaleDialogSherpa.state.value == EngineState.Ready -> {
+                    desiredModel == slot2Model && femaleDialogSherpa.state.value == EngineState.Ready -> {
                         targetEngine = femaleDialogSherpa
+                        targetRef = VoiceRef(desiredModel, 0)
+                    }
+                    desiredModel == slot3Model && sherpa.state.value == EngineState.Ready -> {
+                        targetEngine = sherpa
+                        targetRef = VoiceRef(desiredModel, 0)
+                    }
+                    desiredModel != TtsModels.SYSTEM && dialogSherpa.prepare(desiredModel) -> {
+                        targetEngine = dialogSherpa
                         targetRef = VoiceRef(desiredModel, 0)
                     }
                     else -> {
@@ -1068,8 +1152,13 @@ class HearBookTts(context: Context) {
                         }
                     }
                     if (hasMultiRole) normalizeChunkRms(segChunks)
-                    // 角色切换停顿分级：旁白引导语进对白 55ms（紧凑不卡壳），对白结束或换人 100ms（自然换气）
-                    if (lastRole != null && lastRole != piece.role && samples > 0) {
+                    // 角色/专属音色切换停顿分级：旁白引导语进对白 55ms（紧凑不卡壳），对白结束或换人 100ms（自然换气）
+                    val switched = lastRole != null && (
+                        lastRole != piece.role ||
+                            (lastModel != null && lastModel != desiredModel) ||
+                            (piece.role != DialogRole.NARRATION && !lastSpeaker.isNullOrBlank() && !piece.speaker.isNullOrBlank() && lastSpeaker != piece.speaker)
+                        )
+                    if (switched && samples > 0) {
                         val switchPauseMs = if (lastRole == DialogRole.NARRATION) 55 else 100
                         val padCount = (rNow * switchPauseMs / 1000).coerceAtLeast(1)
                         chunks.add(FloatArray(padCount))
@@ -1078,6 +1167,8 @@ class HearBookTts(context: Context) {
                     smoothFadeIn(segChunks.first(), rNow)
                     smoothFadeOut(segChunks.last(), rNow)
                     lastRole = piece.role
+                    lastModel = desiredModel
+                    lastSpeaker = piece.speaker
                 }
             } catch (ce: CancellationException) {
                 throw ce

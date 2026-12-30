@@ -13,8 +13,9 @@ import coil3.annotation.DelicateCoilApi
 import coil3.request.crossfade
 import com.github.maplesukid.database.hearbook.HearBookDatabase
 import com.github.maplesukid.lreader.hearbook.session.HearBookSession
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlin.properties.Delegates
 
@@ -30,8 +31,10 @@ class App : Application() {
         val context: Context by lazy { instance }
     }
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @SuppressLint("SdCardPath")
-    @OptIn(DelicateCoroutinesApi::class, DelicateCoilApi::class)
+    @OptIn(DelicateCoilApi::class)
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -59,7 +62,7 @@ class App : Application() {
 
         // 一期不兼容旧数据：一次性清掉旧的 systts.db 与文件时代的 hearbook 目录
         // 上次进程被杀留下的半成品导入（chapterCount == 0）在这里清掉
-        GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        appScope.launch {
             runCatching { com.github.maplesukid.lreader.core.data.AppSettings.get(this@App) }
             runCatching { HearBookDatabase.get(this@App).dao().cleanupIncompleteImports() }
         }
